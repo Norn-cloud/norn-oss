@@ -441,6 +441,7 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         && (inherited.contract.additivity.is_undeclared()
             || own.contract.additivity == inherited.contract.additivity)
         && (!inherited.contract.non_blank || own.contract.non_blank)
+        && inherited.contract.personal == own.contract.personal
         && inherited.prose == own.prose
         && inherited.snapshot == own.snapshot
 }

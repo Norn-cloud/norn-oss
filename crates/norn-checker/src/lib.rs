@@ -46,6 +46,7 @@ pub mod lifecycle_writes;
 pub mod lifecycles;
 mod markings;
 pub(crate) mod membership;
+pub(crate) mod personal;
 pub mod metric_interchange;
 pub mod naming_series;
 pub mod object_types;

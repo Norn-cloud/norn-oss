@@ -132,6 +132,12 @@ pub(super) struct Door {
     pub(super) sign_ins: SignIns,
 }
 
+impl<E: SqlEngine> DevHost<E> {
+    pub(crate) const fn opened(&self) -> u64 {
+        self.door.id
+    }
+}
+
 impl Door {
     pub(super) fn new(clock: Arc<ManualClock>, reached: Arc<AtomicU64>) -> Self {
         Self {

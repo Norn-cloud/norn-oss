@@ -1,0 +1,317 @@
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, PERSONAL_TEXT_MAX_BYTES, PersonalText, SEALED_TEXT_MAX_BYTES,
+    V2_EXTENSION_SLOT,
+};
+use serde_json::{Map, Value, json};
+
+use crate::Diagnostic;
+use crate::entity_scopes::scopes_overlap;
+
+const DECLARATION: &str = "personal.admission.declaration";
+const USE: &str = "personal.admission.use";
+
+const WRITTEN_FOR_PEOPLE: [&str; 3] = ["title", "description", "summary"];
+
+struct Personal<'a> {
+    artifact: &'a ArtifactEnvelope,
+    object_type: String,
+    property: String,
+}
+
+struct Read<'a> {
+    artifact: &'a ArtifactEnvelope,
+    payload: Value,
+}
+
+pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let replaced = |held: &&ArtifactEnvelope| {
+        !artifacts
+            .iter()
+            .any(|artifact| artifact.artifact_id == held.artifact_id)
+    };
+    let read: Vec<Read<'_>> = artifacts
+        .iter()
+        .chain(base.iter().filter(replaced))
+        .map(|artifact| Read {
+            artifact,
+            payload: whole(artifact),
+        })
+        .collect();
+    let mut out = Vec::new();
+    let personal: Vec<Personal<'_>> = read
+        .iter()
+        .filter(|held| held.artifact.kind() == ArtifactKind::Entity)
+        .flat_map(|held| declared(held, &mut out))
+        .collect();
+    for one in &personal {
+        for held in &read {
+            if !scopes_overlap(&one.artifact.scope, &held.artifact.scope) {
+                continue;
+            }
+            if let Some(pointer) = other_use(held, one) {
+                out.push(Diagnostic::artifact_error(
+                    USE,
+                    format!(
+                        "a personal property is used where only its own text may be written or shown: {:?} of {} at {pointer} in {}",
+                        one.property, one.object_type, held.artifact.artifact_id
+                    ),
+                    held.artifact,
+                    format!("/payload{pointer}"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn whole(artifact: &ArtifactEnvelope) -> Value {
+    serde_json::to_string(artifact.payload.as_object_map())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn at<'v>(value: &'v Value, path: &[&str]) -> Option<&'v Value> {
+    path.iter().try_fold(value, |held, name| held.get(*name))
+}
+
+fn at_mut<'v>(value: &'v mut Value, path: &[&str]) -> Option<&'v mut Value> {
+    path.iter()
+        .try_fold(value, |held, name| held.get_mut(*name))
+}
+
+fn declared<'a>(held: &Read<'a>, out: &mut Vec<Diagnostic>) -> Vec<Personal<'a>> {
+    let object = at(&held.payload, &["objectType"]);
+    let typed = at(&held.payload, &["extensions", V2_EXTENSION_SLOT, "object"]);
+    let Some(object_type) = object
+        .and_then(|object| object.get("name"))
+        .and_then(Value::as_str)
+    else {
+        return Vec::new();
+    };
+    let stated = object
+        .and_then(|object| object.get("properties"))
+        .and_then(Value::as_array);
+    let in_program = typed
+        .and_then(|typed| typed.get("properties"))
+        .and_then(Value::as_object);
+    let mut found = Vec::new();
+    for (index, property) in stated.into_iter().flatten().enumerate() {
+        let Some(name) = property.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let same = in_program.and_then(|all| all.get(name));
+        if property.get("personal").is_none()
+            && same.is_none_or(|own| own.get("personal").is_none())
+        {
+            continue;
+        }
+        let fault = fault(property, same).or_else(|| {
+            (names_itself(object) || names_itself(typed)).then_some(
+                "its type has a naming series, so the caller does not give the record id",
+            )
+        });
+        if let Some(fault) = fault {
+            out.push(Diagnostic::artifact_error(
+                DECLARATION,
+                format!(
+                    "a personal property is declared in a way Norn cannot keep private: {name:?} of {object_type}: {fault}"
+                ),
+                held.artifact,
+                format!("/payload/objectType/properties/{index}"),
+            ));
+        }
+        found.push(Personal {
+            artifact: held.artifact,
+            object_type: object_type.to_owned(),
+            property: name.to_owned(),
+        });
+    }
+    found
+}
+
+fn names_itself(object: Option<&Value>) -> bool {
+    object.is_some_and(|object| {
+        object.get("namingSeries").is_some_and(|own| !own.is_null())
+            || object
+                .get("keys")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|key| key.get("namingSeries").is_some())
+    })
+}
+
+fn only(object: Option<&Map<String, Value>>, allowed: &[&str]) -> bool {
+    object.is_some_and(|object| object.keys().all(|key| allowed.contains(&key.as_str())))
+}
+
+fn sealed_text(ty: &Value) -> bool {
+    let sealed = json!({ "kind": "text", "maxBytes": SEALED_TEXT_MAX_BYTES });
+    *ty == sealed || *ty == json!({ "kind": "option", "inner": sealed })
+}
+
+fn fault(property: &Value, same: Option<&Value>) -> Option<&'static str> {
+    let limit = |value: &Value| {
+        serde_json::from_value::<PersonalText>(value.get("personal")?.clone())
+            .ok()
+            .filter(|text| (1..=PERSONAL_TEXT_MAX_BYTES).contains(&text.max_bytes))
+    };
+    let Some(stated) = limit(property) else {
+        return Some("it needs a limit from 1 to 16382 bytes");
+    };
+    let Some(same) = same else {
+        return Some("its type is not written with Norn.object");
+    };
+    if limit(same) != Some(stated) {
+        return Some("its two definitions state different limits");
+    }
+    let plain = property.get("type") == Some(&json!({ "kind": "text" }))
+        && same.get("type").is_some_and(sealed_text);
+    if !plain {
+        return Some("it is not plain text");
+    }
+    let constraints = property.get("constraints");
+    let bare = only(
+        property.as_object(),
+        &[
+            "id",
+            "description",
+            "type",
+            "constraints",
+            "personal",
+            "immutableAfterCreate",
+        ],
+    ) && (constraints.is_none()
+        || only(constraints.and_then(Value::as_object), &["nullable"]))
+        && only(same.as_object(), &["type", "personal", "createOnly"]);
+    (!bare).then_some("it has a marking, a pattern, a default, an origin or a computed value")
+}
+
+fn other_use(held: &Read<'_>, one: &Personal<'_>) -> Option<String> {
+    if held.artifact.kind() == ArtifactKind::Labels || !mentions(&held.payload, &one.property) {
+        return None;
+    }
+    let mut rest = held.payload.clone();
+    if held.artifact.artifact_id == one.artifact.artifact_id {
+        without_declaration(&mut rest, one);
+    }
+    without_columns(&mut rest, one);
+    without_write(&mut rest, one);
+    place(&rest, &one.property)
+}
+
+fn without_declaration(rest: &mut Value, one: &Personal<'_>) {
+    if let Some(all) = at_mut(rest, &["objectType", "properties"]).and_then(Value::as_array_mut) {
+        all.retain(|property| property.get("id").and_then(Value::as_str) != Some(&one.property));
+    }
+    if let Some(all) = at_mut(
+        rest,
+        &["extensions", V2_EXTENSION_SLOT, "object", "properties"],
+    )
+    .and_then(Value::as_object_mut)
+    {
+        all.remove(&one.property);
+    }
+}
+
+fn without_columns(rest: &mut Value, one: &Personal<'_>) {
+    let shown = json!({ "kind": "field", "path": { "property": one.property } });
+    let views = at_mut(rest, &["extensions", V2_EXTENSION_SLOT, "views"]);
+    for view in views.and_then(Value::as_array_mut).into_iter().flatten() {
+        if view.get("from").and_then(Value::as_str) != Some(&one.object_type) {
+            continue;
+        }
+        if let Some(columns) = view.get_mut("select").and_then(Value::as_array_mut) {
+            columns.retain(|column| {
+                !(only(column.as_object(), &["name", "ty", "value"])
+                    && column.get("name").and_then(Value::as_str) == Some(&one.property)
+                    && column.get("ty").is_some_and(sealed_text)
+                    && column.get("value") == Some(&shown))
+            });
+        }
+    }
+}
+
+fn without_write(rest: &mut Value, one: &Personal<'_>) {
+    let action = ["extensions", V2_EXTENSION_SLOT, "action"];
+    let Some(writes) = at_mut(rest, &action)
+        .and_then(|action| action.get_mut("writes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let Some(index) = writes.iter().position(|write| copies_input(write, one)) else {
+        return;
+    };
+    writes.remove(index);
+    if let Some(inputs) = at_mut(rest, &action)
+        .and_then(|action| action.get_mut("inputSchema"))
+        .and_then(Value::as_object_mut)
+    {
+        inputs.remove(&one.property);
+    }
+    let Some(input) = at_mut(rest, &["inputSchema", "properties", "input"]) else {
+        return;
+    };
+    if let Some(all) = input.get_mut("properties").and_then(Value::as_object_mut) {
+        all.remove(&one.property);
+    }
+    if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|name| name.as_str() != Some(&one.property));
+    }
+}
+
+fn copies_input(write: &Value, one: &Personal<'_>) -> bool {
+    let property = one.property.as_str();
+    let Some(rule) = write.get("rule") else {
+        return false;
+    };
+    let Some(ty) = rule.get("output").filter(|ty| sealed_text(ty)) else {
+        return false;
+    };
+    let copied = json!({
+        "body": { "lets": [{ "id": 0, "op": { "kind": "param", "param": 0 }, "ty": ty }], "result": 0 },
+        "params": [{ "name": property, "ty": ty }],
+    });
+    only(
+        write.as_object(),
+        &["binding", "objectType", "property", "rule"],
+    ) && write.get("objectType").and_then(Value::as_str) == Some(&one.object_type)
+        && write.get("property").and_then(Value::as_str) == Some(property)
+        && only(
+            rule.as_object(),
+            &["output", "params", "program", "ruleId", "ruleVersion"],
+        )
+        && rule.get("params") == Some(&json!({ property: ty }))
+        && rule.get("program") == Some(&copied)
+}
+
+fn mentions(value: &Value, property: &str) -> bool {
+    place(value, property).is_some()
+}
+
+fn place(value: &Value, property: &str) -> Option<String> {
+    match value {
+        Value::String(text) => named_in(text, property).then(String::new),
+        Value::Array(items) => items.iter().enumerate().find_map(|(index, item)| {
+            place(item, property).map(|inner| format!("/{index}{inner}"))
+        }),
+        Value::Object(members) => members.iter().find_map(|(key, held)| {
+            let step = key.replace('~', "~0").replace('/', "~1");
+            if named_in(key, property) {
+                return Some(format!("/{step}"));
+            }
+            if WRITTEN_FOR_PEOPLE.contains(&key.as_str()) && held.is_string() {
+                return None;
+            }
+            place(held, property).map(|inner| format!("/{step}{inner}"))
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => None,
+    }
+}
+
+fn named_in(text: &str, property: &str) -> bool {
+    text.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
+        .any(|word| word == property)
+}

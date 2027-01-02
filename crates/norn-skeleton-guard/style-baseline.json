@@ -766,10 +766,6 @@
       "reader_pin_registry_protects_gc_until_guard_drops",
       "rejects_reserved_manifest_path_and_zero_superseded_gc_candidate"
     ],
-    "crates/norn-cell/src/sealed_fields.rs": [
-      "seal_unseal_roundtrip_and_tamper_detection",
-      "subject_key_redacts_debug_and_vault_shred_works"
-    ],
     "crates/norn-cell/src/search/tests.rs": [
       "can_prune_matches_ieee_float_comparison_across_special_values",
       "cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones",

@@ -427,6 +427,7 @@ fn kernel_record_type(name: &str, text: &[&str], json: &[&str]) -> ObjectTypeDef
         computed: None,
         currency_field: None,
         semantic_unit: None,
+        personal: None,
     };
     let properties = text
         .iter()
@@ -552,6 +553,7 @@ fn push_action_call_prop(
             computed: None,
             currency_field: None,
             semantic_unit: None,
+            personal: None,
         });
     }
     types

@@ -221,6 +221,30 @@ pub(crate) fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
     v2_declaration(action).map(|decl| decl.contract)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn written_properties(action: &ActionRoot) -> Vec<(String, String, String)> {
+    let Some(V2ActionDecl {
+        contract, writes, ..
+    }) = v2_declaration(action)
+    else {
+        return Vec::new();
+    };
+    writes
+        .into_iter()
+        .filter_map(|write| {
+            let bound = contract
+                .bindings
+                .iter()
+                .find(|bound| bound.name == write.binding)?;
+            Some((
+                write.binding,
+                bound.object_type.as_str().to_owned(),
+                write.property.as_str().to_owned(),
+            ))
+        })
+        .collect()
+}
+
 pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
     let bindings = v2_contract(action)?.bindings;
     BindingMode::PRIMARY_ORDER

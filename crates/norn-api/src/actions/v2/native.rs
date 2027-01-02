@@ -1,4 +1,5 @@
 pub(super) mod capacity;
+mod personal;
 pub(super) mod review;
 
 use std::collections::BTreeMap;
@@ -36,7 +37,9 @@ pub(super) fn http<E: SqlEngine>(
     now: u64,
     preview: bool,
 ) -> (StatusCode, String) {
-    response(run(host, actor, action, body, now, preview, None))
+    response(crate::personal::directly(|| {
+        run(host, actor, action, body, now, preview, None)
+    }))
 }
 
 fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, String) {
@@ -327,13 +330,47 @@ fn execute<E: SqlEngine>(
         )
     })?;
     let action = artifact.root()?;
-    let Asked { msg, seen, outcome } = msg;
+    let Asked {
+        mut msg,
+        seen,
+        outcome,
+    } = msg;
+    let given = personal::inputs(
+        host,
+        &cell,
+        action,
+        (&msg.ids, &mut msg.input),
+        matches!(mode, Execution::Preview),
+    )?;
     let confidential = confidential::has_confidential_outcome(action);
     let opens = if matches!(mode, Execution::Preview) {
         None
     } else {
         confidential::opened(host, &retained.policy, action, &subject, outcome)?
     };
+    if let personal::Inputs::Checked(inputs) = given {
+        let called = format!("{action_id}/{}", msg.idempotency_key);
+        let recorded = cell
+            .owner()
+            .read()
+            .version(
+                norn_cell::MAIN_WORLD,
+                norn_kernel::ACTION_CALL_TYPE,
+                &called,
+            )
+            .map_err(Refusal::host)?
+            != 0;
+        let call = build_call(
+            host,
+            artifact,
+            action,
+            msg,
+            (subject, cell.owner().world()),
+            now,
+        );
+        let checked = checked(host, &mut cell, &retained, &call)?;
+        return Err(personal::needed(host, inputs, recorded, checked));
+    }
     let (seen, _sight) = match mode {
         Execution::Commit => {
             let found = subjects(&cell, action, &msg.ids);
@@ -415,7 +452,14 @@ fn execute<E: SqlEngine>(
                 cell, &catalog, &call, &authority,
             )
             .map(Some),
-            Execution::Commit => commit_action(cell, &catalog, &call, &authority).map(Some),
+            Execution::Commit => match given {
+                personal::Inputs::Sealed(keys) => cell.directly(keys, |cell| {
+                    commit_action(cell, &catalog, &call, &authority).map(Some)
+                }),
+                personal::Inputs::Plain | personal::Inputs::Checked(_) => {
+                    commit_action(cell, &catalog, &call, &authority).map(Some)
+                }
+            },
         })
         .map_err(Refusal::host)?
         .map_err(|err| {
@@ -477,6 +521,36 @@ fn execute<E: SqlEngine>(
         )));
     }
     receipt(host, &cell, &retained, &call, outcome, key.as_slice()).map(Some)
+}
+
+fn checked<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &mut ActionCell<E>,
+    retained: &RetainedActions,
+    call: &ActionCall<'_>,
+) -> Result<Result<(), Refusal>, Refusal> {
+    let model = cell.owner().model().clone();
+    let authority = KernelAuthorizer(
+        host.authorizer.as_ref(),
+        host.scope(),
+        Some(&retained.policy),
+        None,
+    );
+    let detail = super::may_disclose(host, &call.actor, &call.action.action_id);
+    Ok(cell
+        .with_definitions_version(retained.version, |cell| {
+            norn_kernel::action_commit::preflight_action(
+                cell,
+                &model.action_catalog(),
+                call,
+                &authority,
+            )
+        })
+        .map_err(Refusal::host)?
+        .map_err(|error| {
+            Refusal::from_action_host_error(&error)
+                .unwrap_or_else(|| Refusal::from_kernel(error.refusal(), detail))
+        }))
 }
 
 fn subjects<E: SqlEngine>(

@@ -22,6 +22,8 @@ decls! {
     "ontology_link.validation.invalid_payload", T2, Error, "ontology link is invalid at {path}: {detail}", "0.1.0";
     "ontology_pack.validation.invalid_payload", T2, Error, "ontology pack is invalid at {path}: {detail}", "0.1.0";
     "ontology_registry.validation.invalid_payload", T3, Error, "ontology registry is inconsistent at {path}: {detail}", "0.1.0";
+    "personal.admission.declaration", T2, Error, "a personal property is declared in a way Norn cannot keep private: {detail}", "0.2.0";
+    "personal.admission.use", T2, Error, "a personal property is used where only its own text may be written or shown: {detail}", "0.2.0";
     "policy.validation.invalid_payload", T2, Error, "PolicyIR payload is invalid at {path}: {detail}", "0.1.0";
     "project.policy.shared_renderer", T3, Warning, "norn.json sets renderer to true, so renderer source and host runtime modules do not refuse the project", "0.2.0";
     "property_type.validation.bound_exceeds_scale", T2, Error, "{member} {bound} has more fraction digits than the declared scale {scale}", "0.1.0";

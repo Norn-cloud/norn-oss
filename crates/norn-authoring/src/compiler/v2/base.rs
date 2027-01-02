@@ -190,7 +190,9 @@ fn parse_base_object(
                     return None;
                 }
                 let prev_non_blank = field.contract.non_blank;
+                let personal = field.contract.personal;
                 field.contract = resolved.contract;
+                field.contract.personal = personal;
                 field.contract.non_blank |= prev_non_blank;
                 extend_markings(&mut field.markings, resolved.markings);
                 if property
@@ -379,6 +381,7 @@ fn parse_v2_properties(
         if prop.get("nonBlank").and_then(Value::as_bool) == Some(true) {
             contract.non_blank = true;
         }
+        contract.personal = personal(prop)?;
         properties.insert(
             id.clone(),
             PropertyDecl {
@@ -412,7 +415,8 @@ fn parse_entity_properties(
         let Some(ty_val) = prop.get("type") else {
             continue;
         };
-        let resolved = resolve_property_contract(ty_val, prop.get("constraints"), catalog)?;
+        let mut resolved = resolve_property_contract(ty_val, prop.get("constraints"), catalog)?;
+        resolved.contract.personal = personal(prop)?;
         let mut markings: Vec<MarkingId> = string_list(prop.get("markings"))
             .into_iter()
             .map(MarkingId)
@@ -435,6 +439,12 @@ fn parse_entity_properties(
         );
     }
     Some(out)
+}
+
+fn personal(property: &Value) -> Option<Option<norn_ir::PersonalText>> {
+    property.get("personal").map_or(Some(None), |stated| {
+        serde_json::from_value(stated.clone()).ok().map(Some)
+    })
 }
 
 fn resolve_property_contract<'a>(

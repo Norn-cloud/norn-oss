@@ -11,6 +11,7 @@ pub mod classification;
 mod codec;
 mod compression;
 pub use compression::PayloadLimit;
+mod binding_core;
 mod bucket_sums;
 pub mod compute;
 mod count_groups;
@@ -89,7 +90,8 @@ pub use scrub::ScrubStatus;
 mod saved_versions;
 #[cfg(feature = "native")]
 pub use saved_versions::{ConversionStep, Converted, convert_store, convert_store_with};
-pub(crate) mod sealed_fields;
+mod personal_core;
+mod personal_seal;
 pub mod search;
 mod shown_seal;
 mod sight_core;
@@ -122,6 +124,9 @@ mod suites;
 #[cfg(test)]
 mod test_door;
 pub mod transparency;
+mod subject_key_core;
+#[doc = "`pub mod subject_keys`"]
+pub mod subject_keys;
 mod type_head_core;
 pub mod type_heads;
 mod write;
@@ -156,10 +161,7 @@ pub use restore::{
     HistoryDiagnosis, PrefixBackup, PrefixRestore, RestoreError, RestoreReport, RestoreSights,
     RestoreStop, RestoreTrial, StoreDiagnosis, UnprovenEntry, WithoutSights,
 };
-pub use sealed_fields::{
-    SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
-    SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
-};
+pub use personal_seal::{DataKey, KeyName, KeyOwner, Sealed};
 pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption, CopiedMarkings,

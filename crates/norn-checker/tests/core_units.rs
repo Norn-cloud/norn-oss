@@ -42,6 +42,7 @@ pub(crate) fn catalog_ref_property(
             immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
             currency_field: None,
             semantic_unit: None,
+            personal: None,
         },
         catalog,
     )

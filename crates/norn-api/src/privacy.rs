@@ -275,6 +275,8 @@ fn project<E: SqlEngine>(
         match field.projection {
             projection_core::FieldProjection::Absent => {}
             projection_core::FieldProjection::Unmarked(value) => {
+                let value =
+                    crate::personal::shown((&row.object_type, Some(&row.id)), &property, value);
                 row.values.insert(property, value);
             }
             projection_core::FieldProjection::Masked {

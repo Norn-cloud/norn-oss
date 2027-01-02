@@ -301,8 +301,23 @@ crate::members::ir_types! {
         #[doc = " display and ontology-anchored UI enforcement."]
         #[serde(rename = "semanticUnit")]
         opt pub semantic_unit: String,
+        #[doc = " Text about the person this record is. Every copy outside the answer to"]
+        #[doc = " an authorized reader is encrypted with that person's own key."]
+        opt pub personal: PersonalText,
+    }
+
+    #[doc = " The limit of a personal text, counted before it is encrypted."]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct PersonalText {
+        #[doc = " From 1 to 16382 UTF-8 bytes."]
+        pub max_bytes: u32,
     }
 }
+
+pub const PERSONAL_TEXT_MAX_BYTES: u32 = 16_382;
+
+pub const SEALED_TEXT_MAX_BYTES: u32 = 24_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "bool", into = "bool")]

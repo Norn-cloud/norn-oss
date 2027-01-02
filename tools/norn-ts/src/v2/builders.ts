@@ -88,6 +88,7 @@ export const T = {
   currency: <C extends string = string>(): TypeSpec<Currency<C>> => type("currency"),
   text: (spec: { readonly maxBytes: number; readonly nonBlank?: true }): TypeSpec<string> => type("text", spec),
   prose: (spec: { readonly maxBytes: number }): ProseSpec => type("prose", spec),
+  personal: (spec: { readonly maxBytes: number }): TypeSpec<string, "norn.personal"> => type("personal", spec),
   enum: <const V extends readonly [string, ...string[]]>(values: V): TypeSpec<V[number]> => type("enum", values),
   instant: (): TypeSpec<string> => type("instant"),
   date: (): TypeSpec<CalendarDate> => type("date"),

@@ -195,6 +195,7 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     responder: Responder<C, I>,
     published: Vec<CommitReceipt>,
     attached: Vec<Value>,
+    direct: bool,
     pub(crate) receipts: crate::function_receipt::ReceiptHost,
     events: PhantomData<fn() -> E>,
 }
@@ -227,6 +228,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             responder: Box::new(responder),
             published: Vec::new(),
             attached: Vec::new(),
+            direct: false,
             receipts: crate::function_receipt::ReceiptHost::default(),
             events: PhantomData,
         })
@@ -278,6 +280,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             responder: self.responder,
             published: self.published,
             attached: self.attached,
+            direct: self.direct,
             receipts: self.receipts,
             events: PhantomData,
         }
@@ -344,7 +347,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         self.store.apply_system(
             &at(&self.scope, MAIN_WORLD, self.now.as_millis()),
             SystemWrite::HostEvents {
-                idempotency_key: idempotency_key.to_owned(),
+                idempotency_key: Some(idempotency_key.to_owned()),
                 events,
             },
         )?;
@@ -1094,6 +1097,24 @@ where
         answer
     }
 
+    #[doc = "`pub fn directly<T>(&mut self, keys: Vec<Value>, act: impl FnOnce(&mut Self) -> T) -> T`"]
+    pub fn directly<T>(&mut self, keys: Vec<Value>, act: impl FnOnce(&mut Self) -> T) -> T {
+        self.direct = true;
+        let answer = self.attributed(keys, act);
+        self.direct = false;
+        answer
+    }
+
+    #[doc = "`pub fn move_subject_key(&mut self, event: &SubjectKeyEvent, held: SubjectKeyState) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
+    pub fn move_subject_key(
+        &mut self,
+        event: &crate::subject_keys::SubjectKeyEvent,
+        held: crate::subject_keys::SubjectKeyState,
+    ) -> Result<CommitOutcome, CellError> {
+        self.store
+            .move_subject_key((&self.scope, self.now.as_millis()), event, held)
+    }
+
     fn normalize_commit_values(
         &self,
         commit: &mut CellCommit<E, C, I>,
@@ -1184,6 +1205,13 @@ where
                 "this event type is written only by the timer host".into(),
             )));
         }
+        if batch.events.iter().any(crate::subject_keys::is_key_event)
+            || (!self.direct && self.attached.iter().any(crate::subject_keys::is_key_event))
+        {
+            return Err(CommitError::Host(CellError::ComputeRefused(
+                crate::subject_keys::KEY_MOVED,
+            )));
+        }
         let has_bookkeeping = bookkeeping.is_some();
         let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
             batch.events.push(event);
@@ -1219,6 +1247,7 @@ where
                 )));
             }
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
+            crate::subject_keys::guard_writes(reader, &commit, &batch.events, self.direct)?;
             if let Publication::V2(admitted) = admission {
                 v2_commit::hold_claim_fences(reader, &commit, admitted.fences())?;
                 admitted.check_publication(&commit, |key| {

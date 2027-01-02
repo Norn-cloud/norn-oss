@@ -42,6 +42,7 @@ pub mod object_routes;
 pub mod objects;
 pub mod openapi;
 pub mod pack_registry;
+pub mod personal;
 pub mod policy;
 pub mod principal;
 pub mod privacy;

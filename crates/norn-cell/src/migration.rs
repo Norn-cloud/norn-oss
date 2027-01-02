@@ -340,6 +340,20 @@ fn check_or_apply_columns(
                     next.property.as_str()
                 )));
             }
+            if let ColumnPass::Preflight(previous) = pass {
+                let was = previous
+                    .query_contract(ty)?
+                    .property(name)
+                    .is_some_and(|property| property.personal.is_some());
+                let is = props
+                    .iter()
+                    .any(|property| property.id == next.property && property.personal.is_some());
+                if was != is && table_has_rows(engine, table)? {
+                    return Err(refused(format!(
+                        "cannot change whether `{ty}.{name}` is personal while rows exist"
+                    )));
+                }
+            }
             if prev.nullable
                 && !next.nullable
                 && let ColumnPass::Preflight(previous) = pass
