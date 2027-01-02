@@ -5253,9 +5253,9 @@
           "mode": "proof",
           "faults": {
             "search-model-correct-to-a-hidden-word": {
-              "target": "spelled",
-              "before": "count(term)",
-              "after": "count(term) + 1"
+              "target": "read_as",
+              "before": "readable_counts(world, caller, keys)",
+              "after": "|term: nat| readable_with(world, caller, keys, term) + world.docs.len()"
             }
           }
         },

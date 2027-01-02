@@ -1080,8 +1080,7 @@ verus! {
         matching(probe(term), engine_corpus(world, caller, probe(term), keys)).len()
     }
 
-    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat)
-    {
+    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat) {
         (edits(term), count(term))
     }
 
@@ -1107,6 +1106,17 @@ verus! {
         }
     }
 
+    spec fn readable_counts(world: World, caller: Caller, keys: Seq<nat>) -> spec_fn(nat) -> nat {
+        |term: nat| readable_with(world, caller, keys, term)
+    }
+
+    spec fn read_as(
+        world: World, caller: Caller, keys: Seq<nat>, edits: spec_fn(nat) -> nat, limit: nat, dictionary: Seq<nat>,
+    ) -> Option<nat>
+    {
+        corrected(edits, limit, readable_counts(world, caller, keys), dictionary)
+    }
+
     spec fn lists_readable_words(world: World, caller: Caller, keys: Seq<nat>, dictionary: Seq<nat>) -> bool {
         forall |term: nat| #[trigger] readable_with(world, caller, keys, term) > 0 ==> dictionary.contains(term)
     }
@@ -1123,8 +1133,8 @@ verus! {
             lists_readable_words(left, caller, keys, left_words),
             lists_readable_words(right, caller, keys, right_words),
         ensures
-            corrected(edits, limit, |term: nat| readable_with(left, caller, keys, term), left_words)
-                == corrected(edits, limit, |term: nat| readable_with(right, caller, keys, term), right_words),
+            read_as(left, caller, keys, edits, limit, left_words)
+                == read_as(right, caller, keys, edits, limit, right_words),
     {
         proof fn same_rows(a: World, b: World, c: Caller, q: Query, ks: Seq<nat>)
             requires distinct_places(a), distinct_places(b), agree(a, b, c),
@@ -1164,8 +1174,8 @@ verus! {
                 }
             }
         }
-        let a = |term: nat| readable_with(left, caller, keys, term);
-        let b = |term: nat| readable_with(right, caller, keys, term);
+        let a = readable_counts(left, caller, keys);
+        let b = readable_counts(right, caller, keys);
         assert forall |term: nat| #[trigger] readable_with(left, caller, keys, term)
             == readable_with(right, caller, keys, term) by {
             same_rows(left, right, caller, probe(term), keys);
