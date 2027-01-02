@@ -37,7 +37,7 @@ impl Keys {
         request: &HttpRequest,
     ) -> Result<(u16, Value), Failure> {
         let roles = role.split('+').map(str::to_owned).collect();
-        let person = LocalActor::new(format!("{role}@demo"), roles);
+        let person = LocalActor::new(format!("{role}@demo"), roles).attested();
         let mut fetched = Vec::new();
         for _round in 0..4 {
             let turn = cell.in_personal_turn(self.checked(cell), fetched, |cell| {
