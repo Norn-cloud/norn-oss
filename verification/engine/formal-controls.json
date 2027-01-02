@@ -4438,9 +4438,9 @@
       "name": "places-run-together",
       "law": "information-flow",
       "module": "crates/norn-cell/src/binding_core.rs",
-      "function": "bind",
-      "before": "        bytes.push(last_byte(size >> 24_u32));\n",
-      "after": ""
+      "function": "last_byte",
+      "before": "u8::try_from(byte).unwrap_or_default()",
+      "after": "0"
     },
     {
       "name": "text-of-another-person-saved",
