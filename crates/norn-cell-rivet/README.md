@@ -185,6 +185,11 @@ local tests. The runner listens on `127.0.0.1:8787` by default. Set
 `NORN_LISTEN` to choose another address. Setting just `PORT` listens on all
 IPv4 interfaces.
 
+Keep the engine on a private network that only its own instances, the runners and
+operators can reach. Its token gives full access to every cell, so never hand it
+to a browser or another client. Clients reach cells only through the runner, which
+checks every request.
+
 Set `NORN_JWT_ISSUER` and `NORN_JWKS_URL` together or configure
 `NORN_OIDC_ISSUER` for discovery. The default `NORN_JWT_AUDIENCE` is
 `norn-cell`. A signed request carries matching `norn.org` and `norn.env`
