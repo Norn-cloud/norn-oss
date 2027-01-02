@@ -192,9 +192,12 @@ pub fn convert_store_with(
     after(ConversionStep::Compared)?;
     moving.mark(&from, &stamp)?;
     after(ConversionStep::Marked)?;
+    #[cfg(windows)]
+    from.close()?;
     moving.without_sidecars(path)?;
     moving.renamed(&next, path)?;
     after(ConversionStep::Replaced)?;
+    #[cfg(not(windows))]
     drop(from);
     Ok(Converted { versions, backup })
 }
@@ -224,6 +227,27 @@ fn only_for_the_owner(path: &Path) -> Result<(), CellError> {
         .open(path)
         .map(|_file| ())
         .map_err(|error| failed(&error))
+}
+
+#[cfg(windows)]
+fn not_opened_elsewhere(path: &Path) -> Result<(), CellError> {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    match options.open(path) {
+        Ok(_file) => Ok(()),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(SHARING_VIOLATION | LOCK_VIOLATION)
+            ) =>
+        {
+            Err(stopped(OPENED))
+        }
+        Err(error) => Err(failed(&error)),
+    }
 }
 
 fn rights_of(path: &Path, next: &Path) -> std::io::Result<()> {
@@ -305,10 +329,15 @@ impl Moving {
         if crate::marking_evidence::raised_version(self.held, LAYOUT_VERSION) != LAYOUT_VERSION {
             return Err(backwards());
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .open(path)
-            .map_err(|error| failed(&error))?;
+        #[cfg(windows)]
+        if path.is_dir() {
+            return Ok(());
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        options.write(true);
+        let file = options.open(path).map_err(|error| failed(&error))?;
         file.sync_all().map_err(|error| failed(&error))
     }
 
@@ -359,6 +388,8 @@ impl Moving {
     }
 
     fn locked(&self, path: &Path) -> Result<NativeEngine, CellError> {
+        #[cfg(windows)]
+        not_opened_elsewhere(path)?;
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,

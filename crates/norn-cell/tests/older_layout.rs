@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
 use rusqlite::config::DbConfig;
@@ -397,6 +398,7 @@ fn refusal(desk: &Desk) -> Outcome<String> {
     }
 }
 
+#[cfg(unix)]
 fn only_the_store_may_be_shared(path: &Path, step: ConversionStep, rights: u32) -> Outcome<()> {
     let whole = path.file_name().and_then(|name| name.to_str());
     let whole = whole.ok_or("a name")?;
@@ -504,13 +506,32 @@ fn a_moved_store_answers_as_before(tc: &TestCase, only: Option<ConversionStep>) 
         idle.execute_batch("PRAGMA journal_mode = DELETE")?;
     }
     let _known: i64 = idle.query_row("SELECT COUNT(*) FROM _norn_meta", [], |row| row.get(0))?;
+    #[cfg(windows)]
+    let idle = if full_log {
+        Some(idle)
+    } else {
+        let open_refusal = convert_store(&desk.path)
+            .err()
+            .ok_or("an open handle was ignored")?
+            .to_string();
+        assert!(
+            open_refusal.contains("another process has it open"),
+            "{open_refusal}"
+        );
+        assert!(is_older(&desk.path, storage)?, "an open reader was ignored");
+        drop(idle);
+        None
+    };
     let drawn = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
     let stop = only.unwrap_or(drawn);
+    #[cfg(unix)]
     let rights = *[0o600, 0o640, 0o644]
         .get(draw(tc, 0..3_usize))
         .ok_or("rights")?;
+    #[cfg(unix)]
     std::fs::set_permissions(&desk.path, std::fs::Permissions::from_mode(rights))?;
     let told = convert_store_with(&desk.path, &mut |step| {
+        #[cfg(unix)]
         only_the_store_may_be_shared(&desk.path, step, rights)
             .map_err(|error| CellError::Engine(error.to_string()))?;
         if step == stop { Err(stopped()) } else { Ok(()) }
@@ -521,10 +542,13 @@ fn a_moved_store_answers_as_before(tc: &TestCase, only: Option<ConversionStep>) 
     if full_log {
         assert!(is_older(&desk.path, storage)?, "an open reader was ignored");
     } else if moved {
+        #[cfg(not(windows))]
         assert!(
             idle.execute_batch(A_SAVE).is_err(),
             "a save went to the replaced file"
         );
+        #[cfg(windows)]
+        assert!(!is_older(&desk.path, storage)?);
     } else if stop == ConversionStep::Marked {
         if draw(tc, 0..2_u8) == 0 && storage < FIRST_LAYOUT_VERSION {
             stamped(
@@ -553,6 +577,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase, only: Option<ConversionStep>) 
     assert_eq!(log.is_ok_and(|log| log.len() > 0), full_log);
     if !moved {
         let done = convert_store(&desk.path)?;
+        #[cfg(unix)]
         only_the_store_may_be_shared(&desk.path, ConversionStep::Replaced, rights)?;
         assert_eq!(usize::try_from(done.versions)?, charges.versions.len());
         assert!(is_older(&done.backup, storage)?, "{stop:?}");
