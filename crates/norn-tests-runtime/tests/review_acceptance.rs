@@ -29,7 +29,7 @@ struct Values {
     scan_note: i64,
 }
 
-fn put(cell: &mut Cell, key: &FactKey, values: Value) -> ResultOf<()> {
+fn put(cell: &mut Cell, key: &FactKey, values: Value, links: Vec<LinkWrite>) -> ResultOf<()> {
     let expected = cell.load(key)?.version;
     cell.commit(CellCommit {
         writes: vec![FactWrite {
@@ -39,6 +39,7 @@ fn put(cell: &mut Cell, key: &FactKey, values: Value) -> ResultOf<()> {
                 values: from_value(values)?,
             },
         }],
+        links,
         ..CellCommit::empty()
     })?;
     Ok(())
@@ -56,6 +57,7 @@ fn store(cell: &mut Cell, from: Option<&Values>, to: &Values) -> ResultOf<()> {
             cell,
             &scan,
             json!({"graph": graph.to_string(), "note": to.scan_note}),
+            Vec::new(),
         )?;
     }
     if changed(|a, b| {
@@ -66,6 +68,7 @@ fn store(cell: &mut Cell, from: Option<&Values>, to: &Values) -> ResultOf<()> {
             cell,
             &tariff,
             json!({"fee": to.tariff_fee, "hold": to.tariff_hold, "note": to.tariff_note}),
+            Vec::new(),
         )?;
     }
     if changed(|a, b| {
@@ -73,10 +76,22 @@ fn store(cell: &mut Cell, from: Option<&Values>, to: &Values) -> ResultOf<()> {
             == (b.payment_fee, b.payment_hold, b.payment_note)
     }) {
         let payment = FactKey::new("sample.Payment", "p");
+        let tariff = LinkWrite {
+            key: LinkKey::new(
+                payment.clone(),
+                "tariff",
+                FactKey::new("sample.Tariff", "t"),
+            ),
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: RuntimeObject::new(),
+            },
+        };
         put(
             cell,
             &payment,
             json!({"allocated": 0, "fee": to.payment_fee, "hold": to.payment_hold, "note": to.payment_note}),
+            from.is_none().then_some(tariff).into_iter().collect(),
         )?;
     }
     Ok(())
@@ -97,20 +112,6 @@ fn stored(
     cell.install_definitions(model.clone(), install.clone(), Some(0))?;
     cell.advance_to(LogicalTime::from_millis(100));
     store(&mut cell, None, values)?;
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: LinkKey::new(
-                FactKey::new("sample.Payment", "p"),
-                "tariff",
-                FactKey::new("sample.Tariff", "t"),
-            ),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: RuntimeObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })?;
     Ok(cell)
 }
 
