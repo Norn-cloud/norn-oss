@@ -2348,8 +2348,8 @@ export const Voucher = Norn.object(app, {
     memo: T.text({ maxBytes: 64 }),
   },
 })
-export const not_draft = Norn.refusal(app, { code: "not_draft", category: "conflict" })
-export const not_posted = Norn.refusal(app, { code: "not_posted", category: "conflict" })
+export const not_draft = Norn.refusal(app, { code: "not_draft", status: "conflict" })
+export const not_posted = Norn.refusal(app, { code: "not_posted", status: "conflict" })
 export const record = Norn.action(app, {
   id: "record",
   produces: { ev: AuditEvent },

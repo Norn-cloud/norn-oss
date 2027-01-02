@@ -551,6 +551,7 @@ fn object(
                 ));
             }
             prop.create_only = true;
+            decl.inherited.properties.remove(&field);
         }
     }
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
