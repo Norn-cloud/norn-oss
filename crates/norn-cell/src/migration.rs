@@ -788,7 +788,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     candidate: &Model,
     plan: &MigrationPlan,
     added: &dyn AddedDefaults,
-    repeats: crate::stored_keys::Repeats,
+    (installing, repeats): (u64, crate::stored_keys::Repeats),
 ) -> Result<(), CellError> {
     let run = |sql: String| engine.execute_batch(&sql);
     let drop_tbl = |name: &str| run(format!("DROP TABLE IF EXISTS {}", quote_identifier(name)));
@@ -827,21 +827,9 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .map_or(&[][..], |o| o.properties.as_slice());
             let pass = ColumnPass::Apply(candidate, added);
             check_or_apply_columns(engine, t, &prev.columns, props, pass)?;
-        } else if let Some(create) = t.statements.first() {
-            engine.execute_batch(create)?;
         }
     }
-    for t in &candidate.schema().link_tables {
-        if previous
-            .schema()
-            .link_table(t.source.as_str(), t.link.as_str())
-            .is_none()
-            && let Some(create) = t.statements.first()
-        {
-            engine.execute_batch(create)?;
-        }
-    }
-    crate::stored_keys::settle(engine, previous, candidate, repeats)
+    crate::stored_keys::settle(engine, previous, candidate, Some(installing), repeats)
 }
 
 pub(crate) fn query_invariant_object_page<E: SqlEngine>(

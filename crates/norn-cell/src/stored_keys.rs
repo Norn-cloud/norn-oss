@@ -2,17 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Multiplicity;
 use norn_projections::sqlite_ddl::{
-    SCOPE_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier,
+    ID_COLUMN, SCOPE_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier,
 };
 use norn_projections::{ObjectTable, PropertyColumn};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::identity::subtype::{KeyRows, insert_prefix};
 use crate::migration::refused;
-use crate::store::meta_get;
+use crate::read::active_definition_version;
+use crate::store::{FactWriteRow, LinkChange, meta_get};
 use crate::system::META;
-use crate::{CellError, HostStore, Model};
+use crate::{CellError, CommitBatch, HostStore, Model};
 
 const SETTLED: &str = "stored_keys";
 const UNIQUE: &str = "CREATE UNIQUE INDEX ";
@@ -27,19 +28,58 @@ pub(crate) enum Repeats {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Settled {
+    version: Option<u64>,
     ddl_hash: String,
-    held: BTreeMap<String, u64>,
+    held: BTreeSet<String>,
 }
 
 struct Unique {
     index: String,
     owner: String,
     fields: Vec<String>,
-    count: String,
+    shared: String,
+    link: bool,
+    place: String,
+}
+
+struct Kept<'a> {
+    table: &'a str,
+    cols: Vec<&'a str>,
+}
+
+impl Kept<'_> {
+    fn place(&self, link: bool) -> String {
+        let named = |row: &str, col: &str| format!("{row}.{}", quote_identifier(col));
+        let id: &[&str] = if link {
+            &[WORLD_COLUMN, SOURCE_COLUMN, TARGET_COLUMN]
+        } else {
+            &[WORLD_COLUMN, ID_COLUMN]
+        };
+        let asked = (1..)
+            .zip(id)
+            .map(|(at, col): (usize, _)| format!("{} = ?{at}", named("mine", col)));
+        let alike = self
+            .cols
+            .iter()
+            .map(|col| format!("{} = {}", named("other", col), named("mine", col)));
+        let shown: Vec<_> = self.cols.iter().map(|col| named("mine", col)).collect();
+        let table = quote_identifier(self.table);
+        format!(
+            "SELECT {}, (SELECT COUNT(*) FROM {table} AS other WHERE {}) FROM {table} AS mine WHERE {}",
+            shown.join(", "),
+            alike.collect::<Vec<_>>().join(" AND "),
+            asked.collect::<Vec<_>>().join(" AND "),
+        )
+    }
 }
 
 impl Unique {
-    fn new(index: String, owner: String, fields: Vec<String>, cols: &[String], from: &str) -> Self {
+    fn new(
+        (index, owner, link): (String, &str, bool),
+        fields: Vec<String>,
+        (cols, from): (&[String], &str),
+        kept: &Kept<'_>,
+    ) -> Self {
         let named: Vec<_> = cols
             .iter()
             .enumerate()
@@ -50,24 +90,24 @@ impl Unique {
             .iter()
             .map(|key| format!("{key} IS NOT NULL"))
             .collect();
-        let count = format!(
-            "SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM (SELECT {} FROM {from}) WHERE {} GROUP BY {} HAVING COUNT(*) > 1)",
+        let shared = format!(
+            "SELECT 1 FROM (SELECT {} FROM {from}) WHERE {} GROUP BY {} HAVING COUNT(*) > 1 LIMIT 1",
             named.join(", "),
             filled.join(" AND "),
             keys.join(", "),
         );
         Self {
             index,
-            owner,
+            owner: owner.to_owned(),
             fields,
-            count,
+            shared,
+            link,
+            place: kept.place(link),
         }
     }
 
-    fn repeats<E: SqlEngine>(&self, engine: &E) -> Result<u64, CellError> {
-        let found = engine.query_optional(&self.count, params![], |row| row.get::<i64>(0))?;
-        u64::try_from(found.unwrap_or_default())
-            .map_err(|_negative| CellError::OutOfRange("records with one key"))
+    fn is_shared<E: SqlEngine>(&self, engine: &E) -> Result<bool, CellError> {
+        Ok(!engine.query(&self.shared, params![])?.is_empty())
     }
 
     fn same_rule(&self, other: &Self) -> bool {
@@ -86,7 +126,7 @@ fn object_keys(rows: &Model, target: &Model, added: Missing<'_>) -> Result<Vec<U
             continue;
         };
         for key in &target.def(owner)?.identity {
-            let (_, _, index) = table.identity_storage(&key.name);
+            let (kept, columns, index) = table.identity_storage(&key.name);
             let inherited = table.subtype_keys.iter().any(|t| t.key == key.name);
             let source = KeyRows::new(rows, held, inherited)?;
             let wanted = KeyRows::new(target, table, inherited)?;
@@ -103,13 +143,23 @@ fn object_keys(rows: &Model, target: &Model, added: Missing<'_>) -> Result<Vec<U
                     },
                 );
             }
+            let physical = key.properties.iter().filter_map(|property| {
+                let column = columns.iter().find(|column| column.property == *property);
+                column.and_then(|column| column.column.as_deref())
+            });
+            let kept = Kept {
+                table: kept,
+                cols: [SCOPE_COLUMN, WORLD_COLUMN]
+                    .into_iter()
+                    .chain(physical)
+                    .collect(),
+            };
             let fields = key.properties.iter().map(|p| p.as_str().to_owned());
             found.push(Unique::new(
-                index,
-                owner.to_owned(),
+                (index, owner, false),
                 fields.collect(),
-                &cols,
-                &source.from,
+                (&cols, &source.from),
+                &kept,
             ));
         }
     }
@@ -129,11 +179,20 @@ fn link_ends(rows: &Model, target: &Model) -> Vec<Unique> {
         ] {
             if limit == Multiplicity::One {
                 found.push(Unique::new(
-                    format!("{}/{end}", link.table),
-                    format!("{source}.{name}"),
+                    (
+                        format!("{}/{end}", link.table),
+                        &format!("{source}.{name}"),
+                        true,
+                    ),
                     vec![end.to_owned()],
-                    &[WORLD_COLUMN, column].map(quote_identifier),
-                    &quote_identifier(&held.table),
+                    (
+                        &[WORLD_COLUMN, column].map(quote_identifier),
+                        &quote_identifier(&held.table),
+                    ),
+                    &Kept {
+                        table: &link.table,
+                        cols: vec![WORLD_COLUMN, column],
+                    },
                 ));
             }
         }
@@ -162,7 +221,7 @@ pub(crate) fn preflight<E: SqlEngine>(
         if before.iter().any(|held| held.same_rule(&unique)) {
             continue;
         }
-        if unique.repeats(engine)? > 0 {
+        if unique.is_shared(engine)? {
             return Err(refused(format!(
                 "saved records of `{}` share the same {}; make them differ before this must be unique",
                 unique.owner,
@@ -241,23 +300,21 @@ fn creates(statement: &str, tables: &BTreeSet<String>) -> bool {
     })
 }
 
-fn states(statement: &str, index: &str) -> bool {
-    statement.starts_with(&format!(
-        "{UNIQUE}IF NOT EXISTS {} ON ",
-        quote_identifier(index)
-    ))
+fn unique_index(statement: &str) -> Option<&str> {
+    let named = statement.strip_prefix(UNIQUE)?;
+    let (name, _) = named.strip_prefix("IF NOT EXISTS ")?.split_once(" ON ")?;
+    Some(name)
 }
 
 fn shared<E: SqlEngine>(
     engine: &E,
     model: &Model,
-    unsure: impl Fn(&Unique) -> bool,
-) -> Result<BTreeMap<String, u64>, CellError> {
-    let mut held = BTreeMap::new();
-    for unique in uniques(model, model, None)?.into_iter().filter(unsure) {
-        let count = unique.repeats(engine)?;
-        if count > 0 {
-            held.insert(unique.index, count);
+    sure: impl Fn(&str) -> bool,
+) -> Result<BTreeSet<String>, CellError> {
+    let mut held = BTreeSet::new();
+    for unique in uniques(model, model, None)? {
+        if !sure(&unique.index) && unique.is_shared(engine)? {
+            held.insert(unique.index);
         }
     }
     Ok(held)
@@ -298,6 +355,7 @@ pub(crate) fn settle<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     model: &Model,
+    installing: Option<u64>,
     repeats: Repeats,
 ) -> Result<(), CellError> {
     #[cfg(test)]
@@ -305,10 +363,7 @@ pub(crate) fn settle<E: SqlEngine>(
         for statement in model.schema().statements() {
             engine.execute_batch(statement)?;
         }
-        return engine.execute(
-            &format!("DELETE FROM \"{META}\" WHERE \"key\" = ?1"),
-            params![SETTLED],
-        );
+        return Ok(());
     }
     let keyed: BTreeSet<String> = key_tables(model)
         .map(|(_, key)| key.table.clone())
@@ -320,25 +375,34 @@ pub(crate) fn settle<E: SqlEngine>(
     for statement in tables {
         engine.execute_batch(statement)?;
     }
+    let active = active_definition_version(engine)?;
     let before = settled(engine)?;
     let trusted = before
         .as_ref()
-        .is_some_and(|state| state.ddl_hash == previous.ddl_hash());
+        .is_some_and(|state| state.ddl_hash == previous.ddl_hash() && state.version == active);
     let found = stored(engine)?;
     let present: BTreeSet<&str> = found.iter().map(|part| part.sql.as_str()).collect();
     let held = match repeats {
-        Repeats::Refused => shared(engine, model, |unique| {
-            let enforced = rest.iter().any(|text| {
-                states(text, &unique.index) && present.contains(as_stored(text).as_str())
-            });
-            !enforced || !trusted
-        })?,
-        Repeats::Replayed => BTreeMap::new(),
+        Repeats::Refused => {
+            let enforced: BTreeSet<&str> = rest
+                .iter()
+                .filter(|text| present.contains(as_stored(text).as_str()))
+                .filter_map(|text| unique_index(text))
+                .collect();
+            let filled = |index: &str| trusted || !keyed.iter().any(|key| index.starts_with(key));
+            shared(engine, model, |index| {
+                filled(index) && enforced.contains(quote_identifier(index).as_str())
+            })?
+        }
+        Repeats::Replayed => BTreeSet::new(),
     };
     let wanted: Vec<String> = rest
         .iter()
         .map(|text| {
-            if repeats == Repeats::Replayed || held.keys().any(|index| states(text, index)) {
+            if repeats == Repeats::Replayed
+                || unique_index(text)
+                    .is_some_and(|name| held.iter().any(|index| quote_identifier(index) == name))
+            {
                 plain(text)
             } else {
                 (*text).to_owned()
@@ -355,13 +419,24 @@ pub(crate) fn settle<E: SqlEngine>(
     for (owner, key) in key_tables(model).filter(|(_, key)| !standing.contains(key.table.as_str()))
     {
         let rows = KeyRows::new(model, owner, true)?;
+        let required = key.columns.iter().filter(|column| !column.nullable);
+        let filled: Vec<_> = required
+            .filter_map(|column| rows.property(&column.property))
+            .map(|(_, expression)| format!("{expression} IS NOT NULL"))
+            .collect();
+        let only = if filled.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", filled.join(" AND "))
+        };
         engine.execute_batch(&format!(
-            "{} {}",
+            "{} {}{only}",
             insert_prefix(key),
             rows.physical_key(key)?
         ))?;
     }
     let state = Settled {
+        version: installing.or(active),
         ddl_hash: model.ddl_hash().to_owned(),
         held,
     };
@@ -376,38 +451,97 @@ impl<E: SqlEngine> HostStore<E> {
         let Some(state) = settled(&self.conn)? else {
             return Ok(Vec::new());
         };
-        let stated = uniques(candidate, candidate, None)?.into_iter();
-        Ok(stated
-            .filter(|unique| state.held.contains_key(&unique.index))
-            .map(|unique| format!("{} ({})", unique.owner, unique.fields.join(", ")))
-            .collect())
+        let stated = uniques(candidate, candidate, None)?;
+        let mut found = Vec::new();
+        for unique in uniques(&self.model, &self.model, None)? {
+            if state.held.contains(&unique.index)
+                && stated.iter().any(|next| next.same_rule(&unique))
+                && unique.is_shared(&self.conn)?
+            {
+                found.push(format!("{} ({})", unique.owner, unique.fields.join(", ")));
+            }
+        }
+        Ok(found)
     }
 }
 
 #[cfg(feature = "native")]
 pub(crate) fn held_keys<E: SqlEngine>(engine: &E) -> Result<Vec<String>, CellError> {
     let state = settled(engine)?.unwrap_or_default();
-    Ok(state.held.into_keys().collect())
+    Ok(state.held.into_iter().collect())
 }
 
-pub(crate) fn check_held<E: SqlEngine>(engine: &E, model: &Model) -> Result<(), CellError> {
-    let Some(mut state) = settled(engine)?.filter(|state| !state.held.is_empty()) else {
-        return Ok(());
+pub(crate) type Sharing = BTreeMap<(String, Vec<String>), Vec<SqlValue>>;
+
+pub(crate) fn sharing<E: SqlEngine>(
+    engine: &E,
+    model: &Model,
+    batch: &CommitBatch,
+) -> Result<Sharing, CellError> {
+    let mut found = Sharing::new();
+    let Some(state) = settled(engine)?.filter(|state| !state.held.is_empty()) else {
+        return Ok(found);
     };
-    let mut fewer = false;
+    let facts = batch
+        .facts
+        .iter()
+        .map(crate::write::Writer::<E>::fact_target);
+    let records: BTreeSet<Vec<String>> = batch
+        .writes
+        .iter()
+        .map(FactWriteRow::target)
+        .chain(facts)
+        .map(|(_, id)| vec![batch.world.clone(), id.to_owned()])
+        .collect();
+    let links: BTreeSet<Vec<String>> = batch
+        .links
+        .iter()
+        .map(|change| match change {
+            LinkChange::Add { source, target, .. } | LinkChange::Remove { source, target, .. } => {
+                vec![batch.world.clone(), source.clone(), target.clone()]
+            }
+        })
+        .collect();
     for unique in uniques(model, model, None)? {
-        let Some(allowed) = state.held.get_mut(&unique.index) else {
+        if !state.held.contains(&unique.index) {
             continue;
-        };
-        let count = unique.repeats(engine)?;
-        if count > *allowed {
-            return Err(CellError::UniqueConflict);
         }
-        fewer |= count < *allowed;
-        *allowed = count;
+        for row in if unique.link { &links } else { &records } {
+            let asked: Vec<_> = row
+                .iter()
+                .map(|part| SqlValue::from(part.as_str()))
+                .collect();
+            if let Some(seen) = engine.query(&unique.place, &asked)?.pop() {
+                found.insert((unique.index.clone(), row.clone()), seen);
+            }
+        }
     }
-    if fewer {
-        record(engine, &state)?;
+    Ok(found)
+}
+
+fn stays_shared(before: Option<&Vec<SqlValue>>, now: &[SqlValue]) -> bool {
+    match (before.and_then(|row| row.split_last()), now.split_last()) {
+        (_, Some((SqlValue::Integer(..=1), _))) => true,
+        (Some((SqlValue::Integer(was), old)), Some((SqlValue::Integer(is), new))) => {
+            old == new && is <= was
+        }
+        _ => false,
     }
-    Ok(())
+}
+
+pub(crate) fn refuse_new_sharing<E: SqlEngine>(
+    engine: &E,
+    model: &Model,
+    batch: &CommitBatch,
+    before: &Sharing,
+) -> Result<(), CellError> {
+    let now = sharing(engine, model, batch)?;
+    if now
+        .iter()
+        .all(|(place, row)| stays_shared(before.get(place), row))
+    {
+        Ok(())
+    } else {
+        Err(CellError::UniqueConflict)
+    }
 }

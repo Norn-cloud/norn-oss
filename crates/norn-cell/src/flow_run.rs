@@ -16,6 +16,8 @@ use crate::read::{
     HostReader, IdPage, ObjectRecord, bounded_binding, decode_row, query_projected, to_u64,
 };
 
+const MOST_ALIKE: usize = 1_000;
+
 macro_rules! grid_dto {
     ($( $(#[derive($($d:path),+)])? $(#[serde($($s:meta),+)])? pub struct $n:ident $(<$lt:lifetime>)? { $( $(#[$fm:meta])* $vis:vis $f:ident : $t:ty ),* $(,)? } )*) => {$(
         $(#[derive($($d),+)])?
@@ -246,16 +248,24 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 args.push(SqlValue::from(value.as_str()));
                 let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
             }
-            sql.push_str(" LIMIT 2");
-            let id = match self.conn.query(&sql, &args)?.as_slice() {
-                [] => return Ok(Some(Vec::new())),
-                [row] => match row.as_slice() {
-                    [SqlValue::Text(id)] => id.clone(),
-                    _ => return Err(CellError::OutOfRange("governed key projection")),
-                },
-                _ => return Ok(None),
-            };
-            let rows = self.governed_objects(world, object_type, &[&id])?;
+            let _limited = write!(
+                sql,
+                " ORDER BY {} LIMIT {}",
+                quote_identifier(ID_COLUMN),
+                MOST_ALIKE + 1
+            );
+            let found = self.conn.query(&sql, &args)?;
+            if found.len() > MOST_ALIKE {
+                return Err(CellError::OutOfRange("records with one key"));
+            }
+            let ids: Vec<&str> = found
+                .iter()
+                .filter_map(|row| match row.as_slice() {
+                    [SqlValue::Text(id)] => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let rows = self.governed_objects(world, object_type, &ids)?;
             if !rows.iter().all(|row| {
                 row.scope == scope
                     && fields.iter().all(|(field, value)| {

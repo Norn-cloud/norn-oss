@@ -7,12 +7,15 @@ use norn_cell::{CellError, FactWriteRow, HostStore, Model, StoreOptions, Without
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use serde_json::{Value, json};
 
-use super::builders::{add_link, install_input, links_batch, put_row, writes_batch};
+use super::builders::{
+    add_link, install_input, links_batch, put_row, world_writes_batch, writes_batch,
+};
 use super::common::model_of;
 
 const PARTY: &str = "desk.Party";
 const FIRM: &str = "desk.Firm";
 const SCOPE: &str = "example/a";
+const WORLDS: [&str; 2] = ["main", "other"];
 const FIELDS: [&str; 3] = ["one", "two", "three"];
 const NAMES: [&str; 2] = ["code", "Code"];
 
@@ -21,6 +24,7 @@ struct Rule {
     fields: usize,
     inherited: bool,
     name: usize,
+    apart: bool,
 }
 
 type Row = [String; 3];
@@ -42,12 +46,17 @@ fn artifacts(types: &[Value; 2]) -> Result<String, CellError> {
 }
 
 impl Rule {
-    fn of(number: usize) -> Self {
+    fn of(number: usize, apart: bool) -> Self {
         Self {
+            apart,
             fields: number % 8,
             inherited: number / 8 % 2 == 1,
             name: number / 16 % 2,
         }
+    }
+
+    fn world(self, id: usize) -> &'static str {
+        WORLDS[if self.apart { id % 2 } else { 0 }]
     }
 
     fn fields(self) -> Vec<usize> {
@@ -83,10 +92,18 @@ impl Rule {
         (!fields.is_empty()).then(|| fields.into_iter().map(|at| row[at].as_str()).collect())
     }
 
-    fn surplus(self, held: &BTreeMap<usize, Row>) -> usize {
-        let keys: Vec<_> = held.values().filter_map(|row| self.key(row)).collect();
-        keys.len()
-            .saturating_sub(keys.iter().collect::<BTreeSet<_>>().len())
+    fn alike(self, held: &BTreeMap<usize, Row>, id: usize, row: &Row) -> Vec<usize> {
+        let alike = |(other, saved): &(&usize, &Row)| {
+            self.world(**other) == self.world(id)
+                && self.key(row).is_some()
+                && self.key(saved) == self.key(row)
+        };
+        held.iter().filter(alike).map(|(other, _)| *other).collect()
+    }
+
+    fn is_shared(self, held: &BTreeMap<usize, Row>) -> bool {
+        held.iter()
+            .any(|(id, row)| self.alike(held, *id, row).len() > 1)
     }
 
     fn finds(self, store: &HostStore, held: &BTreeMap<usize, Row>) {
@@ -98,31 +115,34 @@ impl Rule {
             let asked = asked.map(|at| (FIELDS[at].to_owned(), row[at].clone()));
             let found = store
                 .read()
-                .governed_objects_by_text_key("main", SCOPE, FIRM, &asked.collect())
+                .governed_objects_by_text_key(self.world(*id), SCOPE, FIRM, &asked.collect())
                 .expect("look up");
-            let alike = held
-                .values()
-                .filter(|other| self.key(other) == self.key(row));
-            let wanted = (alike.count() == 1).then(|| vec![format!("p{id}")]);
+            let alike = self.alike(held, *id, row).into_iter();
+            let wanted = Some(alike.map(|id| format!("p{id}")).collect::<Vec<_>>());
             let found = found.map(|rows| rows.into_iter().map(|row| row.id).collect::<Vec<_>>());
             assert_eq!(found, wanted, "{self:?} {row:?} {held:?}");
         }
     }
 }
 
-fn put(store: &mut HostStore, at: u64, id: usize, row: &Row) -> Result<(), CellError> {
+fn put(
+    store: &mut HostStore,
+    at: u64,
+    (world, id): (&str, usize),
+    row: &Row,
+) -> Result<(), CellError> {
     let values = FIELDS.iter().zip(row);
     let values =
         values.map(|(field, text)| ((*field).to_owned(), RuntimeValue::from(text.as_str())));
     let row: FactWriteRow = put_row(FIRM, format!("p{id}"), values.collect());
     store
-        .commit(&writes_batch(SCOPE, at, vec![row]))
+        .commit(&world_writes_batch(world, SCOPE, at, vec![row]))
         .map(|_saved| ())
 }
 
-fn restored(rule: Rule, path: &Path, dir: &Path, at: u64) -> HostStore {
-    let [target, staging] = ["restored", "export"].map(|name| dir.join(format!("{name}-{at}")));
-    HostStore::restore_proven_prefix_sync(
+fn restored(types: &[Value; 2], path: &Path, dir: &Path) -> (HostStore, Vec<String>) {
+    let [target, staging] = ["restored", "export"].map(|name| dir.join(name));
+    let report = HostStore::restore_proven_prefix_sync(
         path,
         &target,
         &staging,
@@ -131,7 +151,8 @@ fn restored(rule: Rule, path: &Path, dir: &Path, at: u64) -> HostStore {
         Some(WithoutSights { restored_at: None }),
     )
     .expect("restore");
-    rule.open(&target)
+    let store = HostStore::open(&target, model(types), StoreOptions::default()).expect("open");
+    (store, report.report.shared_keys)
 }
 
 #[hegel::test(cases(64))]
@@ -139,7 +160,8 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     let earlier = draw(&tc, 0usize..6);
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
-    let mut rule = Rule::of(draw(&tc, 0usize..32));
+    let apart = draw(&tc, 0u8..2) == 1;
+    let mut rule = Rule::of(draw(&tc, 0usize..32), apart);
     let mut store = rule.open(&path);
     rule.install(&mut store, 1).expect("install");
     let mut held: BTreeMap<usize, Row> = BTreeMap::new();
@@ -147,7 +169,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     for (step, at) in (0..steps).zip((10_u64..).step_by(10)) {
         let later = at.saturating_add(1);
         if step < earlier {
-            let next = Rule::of(draw(&tc, 0usize..32));
+            let next = Rule::of(draw(&tc, 0usize..32), apart);
             let id = draw(&tc, 0usize..5);
             let row = draw(&tc, (0u8..3, 0u8..3, 0u8..3));
             let row = [row.0, row.1, row.2].map(|n| n.to_string());
@@ -155,7 +177,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
                 if next.install(&mut store, at).is_ok() {
                     rule = next;
                 }
-                if put(&mut store, later, id, &row).is_ok() {
+                if put(&mut store, later, (rule.world(id), id), &row).is_ok() {
                     held.insert(id, row);
                 }
             });
@@ -168,11 +190,11 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         }
         let (number, id, row) = draw(&tc, (0usize..32, 0usize..5, (0u8..3, 0u8..3, 0u8..3)));
         let row = [row.0, row.1, row.2].map(|n| n.to_string());
-        let next = Rule::of(number);
+        let next = Rule::of(number, apart);
         let changes =
             (next.fields, next.inherited, next.name) != (rule.fields, rule.inherited, rule.name);
         let installed = next.install(&mut store, at);
-        let allowed = !changes || next.surplus(&held) == 0;
+        let allowed = !changes || !next.is_shared(&held);
         assert_eq!(
             installed.is_ok(),
             allowed,
@@ -183,8 +205,12 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         }
         let mut after = held.clone();
         after.insert(id, row.clone());
-        let saved = put(&mut store, later, id, &row);
-        let allowed = rule.surplus(&after) <= rule.surplus(&held);
+        let saved = put(&mut store, later, (rule.world(id), id), &row);
+        let others = rule.alike(&after, id, &row).len() > 1;
+        let stays = held
+            .get(&id)
+            .is_some_and(|old| rule.key(old) == rule.key(&row));
+        let allowed = !others || stays;
         assert_eq!(
             saved.is_ok(),
             allowed,
@@ -196,15 +222,23 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
             assert!(matches!(saved, Err(CellError::UniqueConflict)), "{saved:?}");
         }
         rule.finds(&store, &held);
+        let told = store
+            .keys_still_shared(&model(&rule.types()))
+            .expect("keys");
+        assert_eq!(!told.is_empty(), rule.is_shared(&held), "{rule:?} {told:?}");
         drop(store);
         store = rule.open(&path);
         rule.finds(&store, &held);
     }
     drop(store);
-    let mut copy = restored(rule, &path, dir.path(), 1_000);
+    if apart {
+        return;
+    }
+    let (mut copy, told) = restored(&rule.types(), &path, dir.path());
+    assert_eq!(!told.is_empty(), rule.is_shared(&held), "{rule:?} {told:?}");
     rule.finds(&copy, &held);
     for (id, row) in &held {
-        let saved = put(&mut copy, 1_001, id.saturating_add(90), row);
+        let saved = put(&mut copy, 1_001, ("main", id.saturating_add(90)), row);
         assert_eq!(
             saved.is_ok(),
             rule.fields == 0,
@@ -238,11 +272,11 @@ fn install_types(store: &mut HostStore, types: &[Value; 2], at: u64) -> Result<(
         .map(|_installed| ())
 }
 
-fn over_limit(limits: usize, held: &BTreeSet<(usize, usize)>) -> [usize; 2] {
-    let targets: BTreeSet<_> = held.iter().map(|(_, target)| target).collect();
-    let sources: BTreeSet<_> = held.iter().map(|(source, _)| source).collect();
-    let extra = [targets.len(), sources.len()].map(|distinct| held.len().saturating_sub(distinct));
-    [0, 1].map(|at| if limits >> at & 1 == 1 { extra[at] } else { 0 })
+fn alike(limits: usize, held: &BTreeSet<(usize, usize)>, pair: (usize, usize)) -> bool {
+    let same = |other: &(usize, usize)| {
+        limits & 1 == 1 && other.1 == pair.1 || limits & 2 == 2 && other.0 == pair.0
+    };
+    held.iter().any(|other| *other != pair && same(other))
 }
 
 #[hegel::test(cases(64))]
@@ -288,18 +322,13 @@ fn a_store_keeps_exactly_the_link_limits_its_definitions_state(tc: TestCase) {
             drop(store);
             store = open(&path, limits);
         }
-        let added = over_limit(next & !limits, &held);
+        let fits = !held.iter().any(|pair| alike(next & !limits, &held, *pair));
         let installed = install_types(&mut store, &linked_types(next), at);
-        assert_eq!(
-            installed.is_ok(),
-            added == [0, 0],
-            "{limits} {next} {held:?}"
-        );
+        assert_eq!(installed.is_ok(), fits, "{limits} {next} {held:?}");
         if installed.is_ok() {
             limits = next;
         }
-        let (before, now) = (over_limit(limits, &held), over_limit(limits, &after));
-        let allowed = now[0] <= before[0] && now[1] <= before[1];
+        let allowed = held.contains(&pair) || !alike(limits, &held, pair);
         let saved = store.commit(&batch);
         assert_eq!(
             saved.is_ok(),
@@ -311,5 +340,59 @@ fn a_store_keeps_exactly_the_link_limits_its_definitions_state(tc: TestCase) {
         }
         drop(store);
         store = open(&path, limits);
+    }
+    drop(store);
+    let (_copy, told) = restored(&linked_types(limits), &path, dir.path());
+    let shared = held.iter().any(|pair| alike(limits, &held, *pair));
+    assert_eq!(!told.is_empty(), shared, "{limits} {held:?} {told:?}");
+}
+
+fn widened(keyed: bool, inherited: bool) -> [Value; 2] {
+    let one = json!({"id": "one", "type": {"kind": "text"}});
+    let two = json!({"id": "two", "type": {"kind": "text"}, "default": "x"});
+    let mut party = json!({"name": PARTY, "properties": [one]});
+    let mut firm = json!({"name": FIRM, "extends": PARTY});
+    if keyed {
+        party["properties"] = json!([one, two]);
+        let owner = if inherited { &mut firm } else { &mut party };
+        owner["identity"] = json!([{"name": "code", "properties": ["one", "two"]}]);
+    }
+    [party, firm]
+}
+
+fn wide_firm(id: usize, one: &str, two: Option<&str>) -> FactWriteRow {
+    let fields = [("one", Some(one)), ("two", two)].into_iter();
+    let values = fields
+        .filter_map(|(field, text)| text.map(|text| (field.to_owned(), RuntimeValue::from(text))));
+    put_row(FIRM, format!("p{id}"), values.collect())
+}
+
+#[hegel::test(cases(32))]
+fn a_key_over_an_added_field_counts_its_default(tc: TestCase) {
+    let (inherited, count, texts) =
+        draw(&tc, (0u8..2, 0usize..5, (0u8..4, 0u8..4, 0u8..4, 0u8..4)));
+    let texts = [texts.0, texts.1, texts.2, texts.3].map(|n| n.to_string());
+    let held: Vec<&String> = texts.iter().take(count).collect();
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let [before, after] = [false, true].map(|keyed| widened(keyed, inherited == 1));
+    let mut store = HostStore::open(&path, model(&before), StoreOptions::default()).expect("open");
+    install_types(&mut store, &before, 1).expect("install");
+    let rows = held
+        .iter()
+        .enumerate()
+        .map(|(id, text)| wide_firm(id, text, None));
+    store
+        .commit(&writes_batch(SCOPE, 2, rows.collect()))
+        .expect("save");
+    let distinct = held.iter().collect::<BTreeSet<_>>().len() == held.len();
+    let installed = install_types(&mut store, &after, 3);
+    assert_eq!(installed.is_ok(), distinct, "{held:?} {installed:?}");
+    if distinct {
+        for (at, text) in (4_u64..).zip(held) {
+            let row = wide_firm(9, text, Some("x"));
+            let again = store.commit(&writes_batch(SCOPE, at, vec![row]));
+            assert!(matches!(again, Err(CellError::UniqueConflict)), "{again:?}");
+        }
     }
 }

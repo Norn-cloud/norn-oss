@@ -877,6 +877,11 @@ fn run_datafusion_view<E: SqlEngine>(
         Ok(true)
     };
     let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;
+    if !scan.exhausted && lookup.is_some() {
+        return Err(Refusal::invalid(
+            "more than one record has this key, so it doesn't name a single row",
+        ));
+    }
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
@@ -1124,7 +1129,7 @@ fn scan_view_rows<E: SqlEngine>(
             (Some(current), rev) if *current != rev => *current = None,
             (Some(_), _) => {}
         }
-        let ended = batch.len() < SCAN_BATCH;
+        let ended = lookup.is_some() || batch.len() < SCAN_BATCH;
         if let Some((last, _)) = batch.last() {
             if cursor.as_ref().is_some_and(|id| &last.id <= id) {
                 return Err(crate::object_routes::scan_bound_exceeded());
