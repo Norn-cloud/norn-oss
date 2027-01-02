@@ -26,9 +26,7 @@ use crate::history::{FactSnapshot, unproven_snapshot};
 use crate::open_checkpoint::CHECKPOINT_META_KEY;
 use crate::read::{LedgerEntry, entry_hash_with_pin, to_i64, to_u64};
 use crate::store::{FactWriteRow, Receipt, ReceiptBody, has_table, meta_get, meta_insert};
-use crate::system::{
-    GENESIS_HASH, LEDGER, MARKING_SNAPSHOT, MERKLE_NODE, META, PACK_DICT, VERSIONS,
-};
+use crate::system::{GENESIS_HASH, LEDGER, MARKING_SNAPSHOT, META, PACK_DICT, VERSIONS};
 
 const OLD_RECEIPT: &str = "_norn_receipt";
 const OLD_JOURNAL: &str = "_norn_export_journal";
@@ -45,18 +43,29 @@ const WITH_THE_LOG: EngineVersion = EngineVersion {
     reads_through: THIS_ENGINE.reads_through,
     upgrades_from: FIRST_LAYOUT_VERSION,
 };
+const CLOCK: &str = "_norn_clock";
+const OLD_NODES: &str = "_norn_merkle_node";
+const OLD_COMMIT_INDEX: &str = "_norn_saved_row/commit";
 const KEYED: [Rebuilt; 2] = [
     Rebuilt {
         table: MARKING_SNAPSHOT,
         columns: r#""world","object_type","id","version","is_current","nonempty_slots""#,
+        filled: "",
         order: "1,2,3,4,5",
     },
     Rebuilt {
-        table: MERKLE_NODE,
-        columns: r#""level","idx","hash""#,
-        order: "1,2",
+        table: CLOCK,
+        columns: r#""id","logical_time","commit_seq","receipt_hash""#,
+        filled: r#","peaks""#,
+        order: "1",
     },
 ];
+const SUBJECTS: Rebuilt = Rebuilt {
+    table: VERSIONS,
+    columns: r#""world","root_type","id","version","subject""#,
+    filled: "",
+    order: "5",
+};
 const ROWS: &str =
     r#""row","subject","version","kind","root","commit_seq","place","charge","rest""#;
 
@@ -83,7 +92,33 @@ struct Moving {
 struct Rebuilt {
     table: &'static str,
     columns: &'static str,
+    filled: &'static str,
     order: &'static str,
+}
+
+impl Rebuilt {
+    fn in_order(&self) -> String {
+        let Self {
+            table,
+            columns,
+            order,
+            ..
+        } = self;
+        format!(r#"SELECT {columns} FROM "{table}" ORDER BY {order}"#)
+    }
+
+    fn refill(&self) -> String {
+        let Self {
+            table,
+            columns,
+            filled,
+            order,
+        } = self;
+        let empty = if filled.is_empty() { "" } else { ",x''" };
+        format!(
+            r#"DELETE FROM "{table}"; INSERT INTO "{table}" ({columns}{filled}) SELECT {columns}{empty} FROM temp."kept{table}" ORDER BY {order}"#
+        )
+    }
 }
 
 struct OlderCommit {
@@ -125,8 +160,13 @@ pub fn convert_store_with(
     let moving = Moving {
         held: serde_json::from_str::<EngineStamp>(&stamp)?.storage,
     };
-    for ending in [".converting-21", ".before-21.partial"] {
-        moving.removed_with_sidecars(&beside(path, ending))?;
+    for layout in FIRST_LAYOUT_VERSION..LAYOUT_VERSION {
+        for ending in [
+            format!(".converting-{layout}"),
+            format!(".before-{layout}.partial"),
+        ] {
+            moving.removed_with_sidecars(&beside(path, &ending))?;
+        }
     }
     after(ConversionStep::Locked)?;
     let without = |copies: &[&Path], error| {
@@ -135,12 +175,12 @@ pub fn convert_store_with(
         }
         error
     };
-    let partial = beside(path, ".before-22.partial");
+    let partial = beside(path, ".before-23.partial");
     let backup = moving
         .back_up(&from, path, &stamp)
         .map_err(|error| without(&[&partial], error))?;
     after(ConversionStep::BackedUp)?;
-    let next = beside(path, ".converting-22");
+    let next = beside(path, ".converting-23");
     let refused = |error| without(&[&next, &backup], error);
     let versions = moving.build(&from, &next).map_err(refused)?;
     after(ConversionStep::Built)?;
@@ -359,7 +399,7 @@ impl Moving {
     }
 
     fn back_up(&self, from: &NativeEngine, path: &Path, stamp: &str) -> Result<PathBuf, CellError> {
-        let partial = beside(path, ".before-22.partial");
+        let partial = beside(path, ".before-23.partial");
         let copy = self.copied(from, &partial)?;
         if meta_get(&copy, CONVERTING)?.is_some() {
             copy.transaction(|| {
@@ -369,11 +409,11 @@ impl Moving {
         }
         drop(copy);
         self.synced(&partial)?;
-        let mut backup = beside(path, ".before-22");
+        let mut backup = beside(path, ".before-23");
         let mut copies = 1_u32;
         while backup.try_exists().map_err(|error| failed(&error))? {
             copies = copies.saturating_add(1);
-            backup = beside(path, &format!(".before-22-{copies}"));
+            backup = beside(path, &format!(".before-23-{copies}"));
         }
         self.renamed(&partial, &backup)?;
         Ok(backup)
@@ -385,19 +425,21 @@ impl Moving {
             for Rebuilt { table, .. } in KEYED {
                 self.set_aside(&to, table)?;
             }
+            self.run(&to.conn, &format!(r#"DROP TABLE "{OLD_NODES}""#))?;
             let versions = if self.has_the_log() {
                 self.move_rows(&to)?
             } else {
                 self.move_history(from, &to)?
             };
-            for Rebuilt { table, columns, .. } in KEYED {
-                self.run(
-                    &to.conn,
-                    &format!(
-                        r#"INSERT INTO "{table}" ({columns}) SELECT {columns} FROM temp."kept{table}""#
-                    ),
-                )?;
+            for rebuilt in KEYED {
+                self.run(&to.conn, &rebuilt.refill())?;
             }
+            let receipts = crate::transparency::from_receipts(&to)?;
+            let peaks = hex::encode(receipts.kept());
+            self.run(
+                &to.conn,
+                &format!(r#"UPDATE "{CLOCK}" SET "peaks"=x'{peaks}'"#),
+            )?;
             self.forget_meta(&to, CHECKPOINT_META_KEY)?;
             self.forget_meta(&to, CONVERTING)?;
             self.set_meta(&to, STAMP_KEY, &self.new_stamp()?)?;
@@ -412,6 +454,10 @@ impl Moving {
         self.held >= FIRST_LAYOUT_VERSION
     }
 
+    const fn hashes_are_text(&self) -> bool {
+        self.held == FIRST_LAYOUT_VERSION
+    }
+
     fn set_aside(&self, to: &NativeEngine, table: &str) -> Result<(), CellError> {
         self.run(
             &to.conn,
@@ -422,21 +468,32 @@ impl Moving {
     }
 
     fn move_rows(&self, to: &NativeEngine) -> Result<u64, CellError> {
+        let (unreadable, hash) = if self.hashes_are_text() {
+            (
+                r#"typeof("hash") <> 'text' OR octet_length("hash") <> 64 OR "hash" GLOB '*[^0-9a-f]*'"#,
+                r#"unhex("hash")"#,
+            )
+        } else {
+            (
+                r#"typeof("hash") <> 'blob' OR octet_length("hash") <> 32"#,
+                r#""hash""#,
+            )
+        };
         let unreadable: i64 = self.one(
             &to.conn,
-            &format!(
-                r#"SELECT COUNT(*) FROM "{TABLE}" WHERE typeof("hash") <> 'text' OR octet_length("hash") <> 64 OR "hash" GLOB '*[^0-9a-f]*'"#
-            ),
+            &format!(r#"SELECT COUNT(*) FROM "{TABLE}" WHERE {unreadable}"#),
         )?;
         if unreadable != 0 {
             return Err(damaged("a version has an unreadable hash"));
         }
         self.set_aside(to, TABLE)?;
+        self.set_aside(to, VERSIONS)?;
         crate::system::init_core_tables(to)?;
+        self.run(&to.conn, &SUBJECTS.refill())?;
         self.run(
             &to.conn,
             &format!(
-                r#"INSERT INTO "{TABLE}" ({ROWS},"hash") SELECT {ROWS},unhex("hash") FROM temp."kept{TABLE}" ORDER BY "row""#
+                r#"INSERT INTO "{TABLE}" ({ROWS},"hash") SELECT {ROWS},{hash} FROM temp."kept{TABLE}" ORDER BY "row""#
             ),
         )?;
         let moved: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{TABLE}""#))?;
@@ -539,6 +596,11 @@ impl Moving {
         let to = NativeEngine::open_read_only(next)?;
         crate::engine_release::require_current(&to)?;
         if self.has_the_log() {
+            let hash = if self.hashes_are_text() {
+                r#"lower(hex("hash"))"#
+            } else {
+                r#""hash""#
+            };
             self.same_rows(
                 (
                     from,
@@ -546,30 +608,32 @@ impl Moving {
                 ),
                 (
                     &to,
-                    &format!(r#"SELECT {ROWS},lower(hex("hash")) FROM "{TABLE}" ORDER BY "row""#),
+                    &format!(r#"SELECT {ROWS},{hash} FROM "{TABLE}" ORDER BY "row""#),
                 ),
             )?;
+            let sql = SUBJECTS.in_order();
+            self.same_rows((from, &sql), (&to, &sql))?;
             self.prove_history(&to)?;
         } else {
             self.compare_history(from, &to)?;
         }
-        for Rebuilt {
-            table,
-            columns,
-            order,
-        } in KEYED
-        {
-            let sql = format!(r#"SELECT {columns} FROM "{table}" ORDER BY {order}"#);
+        for rebuilt in KEYED {
+            let sql = rebuilt.in_order();
             self.same_rows((from, &sql), (&to, &sql))?;
         }
         self.compare_rest(from, &to)?;
         match crate::quantity::clock_floor(&to) {
-            Ok(_) => Ok(()),
+            Ok(_) => {}
             Err(CellError::Quantity(_)) => {
-                Err(damaged("its clock does not match its newest commit"))
+                return Err(damaged("its clock does not match its newest commit"));
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
         }
+        let receipts = crate::transparency::from_receipts(&to)?;
+        if crate::transparency::kept(&to, receipts.len())? != Some(receipts) {
+            return Err(stopped("the new file keeps another receipt tree"));
+        }
+        Ok(())
     }
 
     fn compare_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {
@@ -738,14 +802,16 @@ impl Moving {
         engine: &NativeEngine,
     ) -> Result<BTreeMap<(String, String), String>, CellError> {
         let compared_before = if self.has_the_log() {
-            format!(r#""type" = 'table' AND "name" = '{TABLE}'"#)
+            format!(
+                r#""type" = 'table' AND "name" IN ('{TABLE}','{VERSIONS}') OR "name" = '{OLD_COMMIT_INDEX}'"#
+            )
         } else {
             format!(
                 r#""tbl_name" IN ('{OLD_HISTORY}','{VERSIONS}','{OLD_RECEIPT}','{OLD_JOURNAL}','{OLD_SIGHT}','{LEDGER}')"#
             )
         };
         let mut statement = engine.conn.prepare(&format!(
-            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "name" NOT LIKE 'sqlite_stat%' AND NOT ({compared_before}) AND NOT ("type" = 'table' AND "name" IN ('{MARKING_SNAPSHOT}','{MERKLE_NODE}'))"#
+            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "name" NOT LIKE 'sqlite_stat%' AND NOT ({compared_before}) AND NOT ("type" = 'table' AND "name" IN ('{MARKING_SNAPSHOT}','{CLOCK}','{OLD_NODES}'))"#
         ))?;
         let parts = self
             .rows(&mut statement)?

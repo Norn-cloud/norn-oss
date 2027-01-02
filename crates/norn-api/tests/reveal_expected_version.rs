@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use crate::carried_markings::{declared_markings, held_markings};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::{Governed, commit_owned};
+use crate::store_answers::{STEPS, faulty};
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
@@ -158,6 +159,25 @@ impl VaultCell {
         let docs = serde_json::from_str::<Vec<Box<RawValue>>>(documents)?;
         drop(cell.runtime(&docs)?);
         Ok(cell)
+    }
+
+    fn settled(self) -> Test<Self> {
+        let _truncated = self
+            .runtime(&[])?
+            .checkpoint_wal_truncate()
+            .map_err(|refusal| refusal.explanation)?;
+        Ok(self)
+    }
+
+    fn copied(&self) -> Test<Self> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("vault.sqlite");
+        let _bytes = std::fs::copy(&self.db_path, &db_path)?;
+        Ok(Self {
+            db_path,
+            scope: demo_scope(),
+            _dir: dir,
+        })
     }
 
     fn engine(&self) -> Test<NativeEngine> {
@@ -860,24 +880,35 @@ impl ReviewDesk {
     fn send<E: SqlEngine>(
         &self,
         runtime: &CellRuntime<E>,
+        reader: (bool, &str),
+        step: (&str, Option<&str>),
+    ) -> Test<HttpResponse> {
+        let definitions = runtime
+            .active_definitions_version()
+            .map_err(|refusal| refusal.message)?;
+        Ok(self.send_at(runtime, definitions, reader, step))
+    }
+
+    fn send_at<E: SqlEngine>(
+        &self,
+        runtime: &CellRuntime<E>,
+        definitions: Option<u64>,
         (marked, role): (bool, &str),
         (verb, acceptance): (&str, Option<&str>),
-    ) -> Test<HttpResponse> {
+    ) -> HttpResponse {
         let (action, evidence) = if marked {
             ("sample.from_scan", "sample.Scan")
         } else {
             ("sample.from_page", "sample.Page")
         };
         let mut body = json!({
-            "definitionsVersion": runtime
-                .active_definitions_version()
-                .map_err(|refusal| refusal.message)?,
+            "definitionsVersion": definitions,
             "evidence": {"objectType": evidence, "key": "e1", "version": self.version},
         });
         if let (Some(code), Some(fields)) = (acceptance, body.as_object_mut()) {
             fields.insert("acceptance".to_owned(), json!(code));
         }
-        Ok(dispatch(
+        dispatch(
             runtime,
             "POST",
             &format!("/v2/actions/{action}/{verb}"),
@@ -887,7 +918,7 @@ impl ReviewDesk {
             )),
             NO_HEADERS,
             &body.to_string(),
-        ))
+        )
     }
 
     fn entry(&self, revealed_at: Option<u64>) -> MarkingReveal {
@@ -931,6 +962,13 @@ impl ReviewDesk {
             })
         );
         Ok(code)
+    }
+
+    fn copied(&self) -> Test<Self> {
+        Ok(Self {
+            cell: self.cell.copied()?,
+            ..*self
+        })
     }
 
     fn recorded_opened(&self) -> Test<Value> {
@@ -1000,7 +1038,8 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
                 });
                 let answer = desk.send(&runtime, (true, "reviewer"), ("open-review", None))?;
                 assert!(faults.disarm());
-                assert_eq!(answer.status, 500, "{}", answer.body);
+                assert_eq!(answer.status, 503, "{}", answer.body);
+                assert!(answer.body.contains("action.save_unconfirmed"));
                 assert!(!answer.body.contains("claims"));
             }
         }
@@ -1206,6 +1245,162 @@ fn a_review_needs_every_marking_of_its_evidence() -> Test {
         }
         accepted_by_holders_only(&desk, evidence)
     })
+}
+
+fn keeping_the_larger_amount() -> Test<String> {
+    let mut documents: Value = serde_json::from_str(REVIEW_OPENED)?;
+    let body = "/6/payload/extensions/norn.v2~11.0.0/action/writes/0/rule/program/body";
+    let amount = json!({"kind": "int", "lo": 0, "hi": 1000});
+    *at(&mut documents, body)? = json!({"result": 2, "lets": [
+        {"id": 0, "ty": amount, "op": {
+            "kind": "read", "path": {"alias": "payment", "property": "allocated"}
+        }},
+        {"id": 1, "ty": amount, "op": {"kind": "param", "param": 0}},
+        {"id": 2, "ty": amount, "op": {"kind": "bin", "fun": "max", "lhs": 0, "rhs": 1}},
+    ]});
+    Ok(documents.to_string())
+}
+
+fn without_the_code(answer: &HttpResponse) -> Test<(Value, Option<String>)> {
+    let mut answer = expect_json(answer, 200)?;
+    let nested = answer.pointer("/proposal/acceptance").is_some();
+    let place = if nested { "/proposal" } else { "" };
+    let fields = at(&mut answer, place)?.as_object_mut();
+    let code = fields.ok_or("no fields")?.remove("acceptance");
+    let code = code.and_then(|code| code.as_str().map(str::to_owned));
+    Ok((answer, code))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    New,
+    Opened,
+    Changed,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Interrupted {
+    verb: &'static str,
+    marked: bool,
+    evidence: Evidence,
+    saves: bool,
+}
+
+fn told_truly(answer: &HttpResponse, case: Interrupted, (busy, saved): (bool, bool)) -> Test {
+    let body: Value = serde_json::from_str(&answer.body)?;
+    let told = body.pointer("/refusal/code").and_then(Value::as_str);
+    let broken = case.saves || !busy;
+    let (status, fits) = match told.ok_or("no code")? {
+        "cell.busy" => (503, !broken),
+        "host.error" => (500, broken && !saved),
+        "action.save_unconfirmed" => (503, broken && case.verb != "review"),
+        "action.receipt_unavailable" => (503, saved),
+        _ => (answer.status, false),
+    };
+    assert!(
+        fits && answer.status == status,
+        "{case:?} {busy} {saved}: {body}"
+    );
+    Ok(())
+}
+
+fn a_failed_step_is_told(case: Interrupted) -> Test {
+    let reader = (case.marked, "reviewer");
+    let accepts = case.verb == "accept-review";
+    let mut start = ReviewDesk::with(&keeping_the_larger_amount()?)?;
+    if case.evidence == Evidence::Opened {
+        let runtime = start.cell.runtime(&[])?;
+        let opened = start.send(&runtime, reader, ("open-review", None))?;
+        assert_eq!(opened.status, 200, "{}", opened.body);
+    }
+    start.cell = start.cell.settled()?;
+    let mut quiet = None;
+    for step in 0..STEPS {
+        let label = format!("{case:?} {step}");
+        let mut desk = start.copied()?;
+        let (runtime, faults) = faulty(&desk.cell.db_path)?;
+        let definitions = runtime
+            .active_definitions_version()
+            .map_err(|refusal| refusal.message)?;
+        let mut code = None;
+        if accepts {
+            let shown = desk.send_at(&runtime, definitions, reader, ("review", None));
+            code = without_the_code(&shown)?.1;
+        }
+        if case.evidence == Evidence::Changed {
+            let accepted = desk.version;
+            desk.put_evidence(Some(800), 90)?;
+            desk.version = accepted;
+            let _now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(90));
+        }
+        let send = |asked: (&str, Option<&str>)| desk.send_at(&runtime, definitions, reader, asked);
+        let asked = (case.verb, code.as_deref());
+        let head = || runtime.head_commit_seq().ok_or("no head");
+        let before = head()?;
+        let busy = step % 2 == 0;
+        if case.saves {
+            faults.fail_save_at(step);
+        } else {
+            faults.fail_at(step, busy);
+        }
+        let answer = send(asked);
+        let failed = faults.failed();
+        let saved = head()? != before;
+        let again = send(asked);
+        let shown = without_the_code(&again)?.0;
+        let stale = (case.evidence == Evidence::Changed).then_some("staleEvidence");
+        let finding = shown.get("finding").and_then(Value::as_str);
+        assert_eq!(shown.get("ok"), Some(&json!(stale.is_none())), "{label}");
+        assert_eq!(finding, stale, "{label}: {shown}");
+        if answer.status == 200 {
+            let hidden = failed && !saved && case.evidence == Evidence::Changed;
+            assert!(!hidden, "{label}: {}", answer.body);
+            assert_eq!(without_the_code(&answer)?.0, shown, "{label}");
+        } else {
+            assert!(failed, "{label}: {}", answer.body);
+            told_truly(&answer, case, (busy, saved))?;
+        }
+        if accepts {
+            assert_eq!(head()?, before.saturating_add(1), "{label}");
+        } else {
+            assert_eq!(
+                &shown,
+                quiet.get_or_insert_with(|| shown.clone()),
+                "{label}"
+            );
+        }
+        if !failed {
+            assert!(step > 0, "{label}: nothing was reached");
+            return Ok(());
+        }
+    }
+    Err(format!("{case:?}: more than {STEPS} steps").into())
+}
+
+#[test]
+fn a_review_step_that_fails_is_told_as_such_and_can_be_repeated() -> Test {
+    let case = |(verb, marked, evidence, saves)| Interrupted {
+        verb,
+        marked,
+        evidence,
+        saves,
+    };
+    norn_testkit::finite::check_oracle(
+        [
+            ("review", false, Evidence::New, false),
+            ("review", true, Evidence::New, false),
+            ("review", true, Evidence::Opened, false),
+            ("open-review", true, Evidence::New, false),
+            ("open-review", true, Evidence::New, true),
+            ("accept-review", true, Evidence::New, false),
+            ("accept-review", false, Evidence::New, false),
+            ("accept-review", true, Evidence::New, true),
+            ("accept-review", true, Evidence::Changed, false),
+            ("accept-review", true, Evidence::Changed, true),
+        ]
+        .map(case),
+        a_failed_step_is_told,
+    )
 }
 
 const SHOWN_FIELDS: &str = include_str!("fixtures/shown_fields.json");
