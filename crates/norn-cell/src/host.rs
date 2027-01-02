@@ -201,7 +201,7 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
 }
 
 #[derive(Debug)]
-#[doc = "`pub struct Directly<'a, E, C, I, S: SqlEngine>`"]
+#[doc = "`pub struct Directly<'a, E, C, I, S: SqlEngine>(&'a mut SqliteCell<E, C, I, S>)`"]
 pub struct Directly<'a, E, C, I, S: SqlEngine>(&'a mut SqliteCell<E, C, I, S>);
 
 impl<E, C, I, S: SqlEngine> Drop for Directly<'_, E, C, I, S> {
