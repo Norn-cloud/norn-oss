@@ -6049,6 +6049,14 @@
       "tier": "T2"
     },
     {
+      "code": "v2.action.link_not_set",
+      "fix": "Give the link in the action's write, bind the one existing record it points to, or declare the link optional.",
+      "message": "{action}: creates {binding} without its required link {link}, so every save is refused; set the link, or make it optional",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T3"
+    },
+    {
       "code": "v2.bound.refuted",
       "fix": "Correct the body so it stays within the bound on the reported inputs, narrow the parameter types that admit them, or widen the declared bound.",
       "message": "{rule}: returns {result}, outside {lo}..={hi}, on {inputs}",

@@ -65,6 +65,7 @@ pub struct StatedRole {
     pub target: String,
     pub inverse: Option<String>,
     pub to_many: bool,
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -99,6 +100,10 @@ impl StatedShape {
                 target: text(held, "target")?,
                 inverse: text(held, "inverse"),
                 to_many: ends.as_deref() != Some("one"),
+                required: matches!(
+                    member(held, "cardinality").and_then(|ends| member(ends, "required")),
+                    Some(JsonValue::Bool(true))
+                ),
             })
         }));
         let children = items("ownedCollections").iter();
@@ -460,6 +465,17 @@ impl RuleContracts {
             }
         }
         found
+    }
+
+    #[must_use]
+    pub fn required_links(&self, name: &ObjectTypeName) -> BTreeSet<String> {
+        let own = self.lineage(name).flat_map(|(_, shape)| &shape.roles);
+        let own = own.filter(|role| role.required).map(|role| role.id.clone());
+        let contracts = self.contracts_of(name.as_str()).into_iter();
+        let asked = contracts.flat_map(|contract| &contract.links);
+        let asked = asked.filter(|link| link.cardinality.required);
+        own.chain(asked.map(|link| link.id.as_str().to_owned()))
+            .collect()
     }
 
     #[must_use]

@@ -32,6 +32,7 @@ mod connector_binding;
 pub(crate) mod count;
 pub use count::validate_count_contract;
 pub mod coverage;
+mod created_links;
 mod created_records;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
@@ -103,6 +104,7 @@ pub mod codes {
         IFC_FLOW,
         MARKING_UNKNOWN,
     ];
+    pub const LINK_NOT_SET: &str = "v2.action.link_not_set";
     pub const LAW_NOT_APPLIED: &str = "law.validation.not_applied";
     pub const INTERFACE_NOT_MET: [&str; 4] = [
         crate::interfaces::codes::DISJOINT_VIOLATION,
@@ -1011,6 +1013,7 @@ impl World {
                 format!("{action_id}: invalid decision capability"),
             );
         }
+        created_links::check(self, site, action_id, action);
         if let Some(raw) = action.get("decisionBasis")
             && let Err(unfit) = self.decision_basis(action, raw)
         {

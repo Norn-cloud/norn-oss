@@ -242,6 +242,16 @@
           ],
           "tests": "commit::required_link_tests::",
           "source": "crates/norn-kernel/src/commit/required_link_tests.rs"
+        },
+        "created_links": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "created_links::",
+          "source": "crates/norn-checker/tests/created_links.rs"
         }
       },
       "faults": {
@@ -2059,6 +2069,30 @@
               "path": "crates/norn-kernel/src/commit/required_links.rs",
               "before": "for held in created {",
               "after": "for held in created.into_iter().take(0) {"
+            }
+          ]
+        },
+        "created-link-of-the-only-record-is-told": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "TheType Created ByTheOnlyShelf",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/created_links.rs",
+              "before": "if !set && !implied {",
+              "after": "if !set && (!implied || implied) {"
+            }
+          ]
+        },
+        "created-link-of-an-interface-is-missed": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "AnInterface Created Not",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/inherited_rules.rs",
+              "before": "asked.filter(|link| link.cardinality.required)",
+              "after": "asked.filter(|link| link.cardinality.required && link.id.as_str().is_empty())"
             }
           ]
         }

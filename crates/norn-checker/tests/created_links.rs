@@ -1,0 +1,160 @@
+use norn_checker::v2_ext::EXTENSION_KEY;
+use norn_checker::v2_ext::codes::LINK_NOT_SET;
+use norn_ir::ArtifactEnvelope;
+use norn_testkit::finite::check_property;
+use serde_json::{Value, json};
+
+use crate::checker_fixture::{check_set, envelope};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Nobody,
+    TheType,
+    ItsParent,
+    AnInterface,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    Created,
+    Changed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Set {
+    Not,
+    ByTheAction,
+    OnAnotherRecord,
+    AnotherLink,
+    ByTheOnlyShelf,
+    TwoShelves,
+}
+
+fn entity(name: &str, form: &str, more: &Value) -> ArtifactEnvelope {
+    let mut stated = json!({"name": name, "properties": []});
+    if let (Some(held), Some(more)) = (stated.as_object_mut(), more.as_object()) {
+        held.extend(more.clone());
+    }
+    let payload = json!({"entityVersion": "2.0", (form): stated});
+    envelope(&name.to_lowercase(), "entity", &payload)
+}
+
+fn types(asks: Asks) -> Vec<ArtifactEnvelope> {
+    let links = |by: Asks| {
+        let link = |id: &str, required: bool| {
+            json!({"id": id, "target": "sample.Shelf",
+                "cardinality": {"to": "one", "from": "many", "required": required}})
+        };
+        json!([link("on", asks == by), link("near", false)])
+    };
+    vec![
+        entity("sample.Shelf", "objectType", &json!({})),
+        entity(
+            "sample.Placed",
+            "interface",
+            &json!({"links": links(Asks::AnInterface)}),
+        ),
+        entity(
+            "sample.Line",
+            "objectType",
+            &json!({"links": links(Asks::ItsParent)}),
+        ),
+        entity(
+            "sample.Counted",
+            "objectType",
+            &json!({"extends": "sample.Line", "implements": ["sample.Placed"],
+                "links": links(Asks::TheType)}),
+        ),
+    ]
+}
+
+fn action(made: Made, set: Set) -> ArtifactEnvelope {
+    let binding = |name: &str, object_type: &str, mode: &str| json!({"name": name, "objectType": object_type, "mode": mode});
+    let mode = match made {
+        Made::Created => "produce",
+        Made::Changed => "consume",
+    };
+    let mut bindings = vec![
+        binding("line", "sample.Counted", mode),
+        binding("other", "sample.Counted", "consume"),
+    ];
+    let shelves: &[&str] = match set {
+        Set::Not => &[],
+        Set::ByTheAction | Set::OnAnotherRecord | Set::AnotherLink | Set::TwoShelves => {
+            &["first", "second"]
+        }
+        Set::ByTheOnlyShelf => &["first"],
+    };
+    bindings.extend(
+        shelves
+            .iter()
+            .map(|name| binding(name, "sample.Shelf", "pin")),
+    );
+    let write =
+        |alias: &str, link: &str| json!([{"alias": alias, "link": link, "targetBinding": "first"}]);
+    let links = match set {
+        Set::ByTheAction => write("line", "on"),
+        Set::OnAnotherRecord => write("other", "on"),
+        Set::AnotherLink => write("line", "near"),
+        Set::Not | Set::ByTheOnlyShelf | Set::TwoShelves => json!([]),
+    };
+    let form = json!({"action": {
+        "access": "sample.read",
+        "contract": {"actionId": "sample.place", "actionVersion": "2", "bindings": bindings},
+        "linkWrites": links,
+        "writes": []
+    }});
+    let payload = json!({
+        "actionId": "sample.place",
+        "extensions": {(EXTENSION_KEY): form}
+    });
+    envelope("sample.place", "action", &payload)
+}
+
+#[test]
+fn an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have() {
+    let asks = [
+        Asks::Nobody,
+        Asks::TheType,
+        Asks::ItsParent,
+        Asks::AnInterface,
+    ];
+    let ways = [
+        Set::Not,
+        Set::ByTheAction,
+        Set::OnAnotherRecord,
+        Set::AnotherLink,
+        Set::ByTheOnlyShelf,
+        Set::TwoShelves,
+    ];
+    let domain = asks.into_iter().flat_map(|asks| {
+        [Made::Created, Made::Changed]
+            .into_iter()
+            .flat_map(move |made| ways.map(|set| (asks, made, set)))
+    });
+    check_property(domain, |(asks, made, set)| {
+        let mut artifacts = types(asks);
+        artifacts.push(action(made, set));
+        let found = check_set(&artifacts, &[]);
+        let told: Vec<_> = found
+            .iter()
+            .filter(|finding| finding.code.as_str() == LINK_NOT_SET)
+            .collect();
+        let left_out = asks != Asks::Nobody
+            && made == Made::Created
+            && !matches!(set, Set::ByTheAction | Set::ByTheOnlyShelf);
+        assert_eq!(
+            told.len(),
+            usize::from(left_out),
+            "{asks:?} {made:?} {set:?} {found:?}"
+        );
+        assert!(told.iter().all(|finding| {
+            !finding.is_error()
+                && finding.message.contains("link on")
+                && finding
+                    .span
+                    .as_ref()
+                    .is_some_and(|span| span.pointer.ends_with("/action/contract/bindings/0"))
+        }));
+    });
+}

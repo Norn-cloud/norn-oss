@@ -14,6 +14,7 @@ mod conservation_balance;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 mod core_units;
+mod created_links;
 mod decision;
 mod extension_scope;
 #[path = "incremental.rs"]

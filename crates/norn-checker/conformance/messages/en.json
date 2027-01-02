@@ -2270,6 +2270,9 @@
     "ui.tier.custom_contract": {
       "message": "a custom catalog entry renders data without a declared contract: {$detail}"
     },
+    "v2.action.link_not_set": {
+      "message": "{$action}: creates {$binding} without its required link {$link}, so every save is refused; set the link, or make it optional"
+    },
     "v2.bound.refuted": {
       "message": "{$rule}: returns {$result}, outside {$lo}..={$hi}, on {$inputs}"
     },
