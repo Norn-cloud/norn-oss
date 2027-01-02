@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::rc::Rc;
@@ -18,7 +17,7 @@ use serde_json::{Value, json};
 use crate::carried_markings::{EXTENSION, Failure, opened};
 use crate::cell_fixture::demo_scope;
 use crate::kept_reports::{
-    Item, LABELS, Marked, ROLES, STATES, TOOL, Tools, at, documents, fill, find, list, store,
+    Item, LABELS, Marked, ROLES, STATES, TOOL, Tools, at, documents, fill, find, id_at, list, store,
 };
 use crate::opened_reports::ITEM;
 
@@ -33,7 +32,8 @@ const SEEN: Item = Item {
     tool: true,
 };
 
-type Trace = Rc<RefCell<Vec<(String, usize)>>>;
+type Statement = (String, Vec<SqlValue>, usize);
+type Trace = Rc<RefCell<Vec<Statement>>>;
 
 struct Watched {
     inner: NativeEngine,
@@ -50,7 +50,8 @@ impl SqlEngine for Watched {
     }
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let rows = self.inner.query(sql, params)?;
-        self.asked.borrow_mut().push((sql.to_owned(), rows.len()));
+        let asked = (sql.to_owned(), params.to_vec(), rows.len());
+        self.asked.borrow_mut().push(asked);
         Ok(rows)
     }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
@@ -170,8 +171,8 @@ impl Shelf {
         } else {
             " LIMIT 1 OFFSET "
         };
-        let tried = |(sql, _): &(String, usize)| sql.contains(ITEM) && sql.contains(marker);
-        let by_id = |(sql, _): &(String, usize)| {
+        let tried = |(sql, ..): &Statement| sql.contains(ITEM) && sql.contains(marker);
+        let by_id = |(sql, ..): &Statement| {
             sql.starts_with(r#"SELECT "_id" FROM "o:shelf.Item""#)
                 && sql.contains(r#""_type" IN (SELECT value FROM json_each(?2))"#)
                 && !sql.contains("_scope")
@@ -250,12 +251,15 @@ impl Shelf {
         Ok(ways)
     }
 
-    fn traced(&self, asked: &Asked, paging: &Paging) -> Result<(Vec<Answer>, Trace), Failure> {
+    fn traced(
+        &self,
+        asked: &Asked,
+        paging: &Paging,
+    ) -> Result<(Vec<Answer>, Vec<Statement>), Failure> {
         self.asked.borrow_mut().clear();
         let told = self.answers("clerk", asked, |_| plain(paging))?;
         let told = told.into_iter().map(without_cursor).collect();
-        let trace = Rc::new(RefCell::new(self.asked.take()));
-        Ok((told, trace))
+        Ok((told, self.asked.take()))
     }
 }
 
@@ -281,22 +285,49 @@ fn without_cursor((page, noted): Answer) -> Answer {
     (page, noted)
 }
 
-fn no_index_seeks_a_value(path: &Path, compared: &BTreeSet<String>) -> Result<(), Failure> {
+fn sizes(asked: &[Statement]) -> Vec<(&str, usize)> {
+    let size = |(sql, _, rows): &Statement| (sql.as_str(), *rows);
+    asked.iter().map(size).collect()
+}
+
+fn no_marked_value_is_read(
+    path: &Path,
+    items: &[Item],
+    compared: &[Statement],
+) -> Result<(), Failure> {
     let engine = NativeEngine::open_unsynced(path, StoreOptions::default())?;
     engine
         .execute_batch(r#"CREATE INDEX by_label ON "o:shelf.Item" ("_world", "p:label", "_id")"#)?;
-    for sql in compared {
-        let digits = |rest: &str| {
-            let end = rest.find(|one: char| !one.is_ascii_digit());
-            rest.get(..end.unwrap_or(rest.len()))?.parse::<usize>().ok()
-        };
-        let last = sql.split('?').skip(1).filter_map(digits).max();
-        let values = vec![SqlValue::Null; last.unwrap_or_default()];
-        let steps = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &values)?;
+    for (sql, values, _) in compared {
+        let steps = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), values)?;
         assert!(
             !steps.is_empty() && !format!("{steps:?}").contains("by_label"),
             "{sql} {steps:?}"
         );
+    }
+    engine.execute_batch(r#"ALTER TABLE "o:shelf.Item" RENAME COLUMN "p:label" TO "label""#)?;
+    for (index, item) in items.iter().enumerate() {
+        if item.marked == Marked::Record {
+            engine.execute(
+                r#"UPDATE "o:shelf.Item" SET "label" = 'unread' WHERE "_id" = ?1"#,
+                &[id_at(index).into()],
+            )?;
+            let changed = engine.query("SELECT changes()", &[])?;
+            assert_eq!(changed, [[SqlValue::from(1_i64)]]);
+        }
+    }
+    engine.execute_batch(
+        r#"ALTER TABLE "o:shelf.Item" ADD COLUMN "p:label" TEXT AS
+        (CASE "label" WHEN 'unread' THEN abs(-9223372036854775807 - 1) ELSE "label" END)"#,
+    )?;
+    assert!(
+        engine
+            .query(r#"SELECT "p:label" FROM "o:shelf.Item""#, &[])
+            .is_err()
+    );
+    for (sql, values, rows) in compared {
+        let found = engine.query(sql, values).map(|found| found.len());
+        assert_eq!(found.ok(), Some(*rows), "{sql} {values:?}");
     }
     Ok(())
 }
@@ -329,29 +360,30 @@ fn hidden_records_stay_unseen(
     let same = reopened("same.sqlite", items)?;
     let other = reopened("other.sqlite", &other)?;
     let none = reopened("none.sqlite", &none)?;
-    let mut compared = BTreeSet::new();
-    let narrow = Paging {
-        limit: 1,
-        window: QueryBounds::default().window,
-        ..paging.clone()
-    };
-    for paging in [paging, &narrow] {
+    let mut compared = Vec::new();
+    for paging in [paging, &narrow(paging)] {
         for asked in every_question(paging.limit) {
             let (told, trace) = same.traced(&asked, paging)?;
-            let statements = trace.borrow().clone().into_iter().map(|(sql, _)| sql);
-            compared.extend(statements.filter(|sql| sql.contains(" NOT IN (SELECT value FROM ")));
-            assert_eq!(
-                other.traced(&asked, paging)?,
-                (told.clone(), trace),
-                "{asked:?}"
-            );
+            let (changed, others) = other.traced(&asked, paging)?;
+            assert_eq!(changed, told, "{asked:?}");
+            assert_eq!(sizes(&others), sizes(&trace), "{asked:?}");
+            let aside = |(sql, ..): &Statement| sql.contains(" NOT IN (SELECT value FROM ");
+            compared.extend(trace.into_iter().filter(aside));
             let (empty, _) = none.traced(&asked, paging)?;
             assert_eq!(told, empty, "{asked:?} {paging:?}");
         }
     }
     assert_eq!(shelf.ways()?, none.ways()?);
     assert!(tools != Tools::Shown || !compared.is_empty());
-    no_index_seeks_a_value(&directory.join("same.sqlite"), &compared)
+    no_marked_value_is_read(&directory.join("same.sqlite"), items, &compared)
+}
+
+fn narrow(paging: &Paging) -> Paging {
+    Paging {
+        limit: 1,
+        window: QueryBounds::default().window,
+        ..paging.clone()
+    }
 }
 
 fn equal(property: &str, value: &Value) -> Value {
@@ -423,6 +455,7 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
     shelf.same_as_the_scan(tools, paging)?;
     fill(&shelf.runtime)?;
     shelf.same_as_the_scan(tools, paging)?;
+    shelf.same_as_the_scan(tools, &narrow(paging))?;
     shelf.only_readable_matches_count(tools)?;
     for asked in every_question(1) {
         for role in ROLES {
@@ -482,6 +515,7 @@ fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
     });
     let items: Vec<Item> = (first.into_iter())
         .chain([seen(Marked::Not), seen(Marked::Not)])
+        .chain([5, 5].map(|grade| Item { grade, ..SEEN }))
         .chain(drawn)
         .chain([seen(Marked::Grade)])
         .collect();

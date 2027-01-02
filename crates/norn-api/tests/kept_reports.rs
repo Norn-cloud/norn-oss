@@ -297,15 +297,19 @@ pub(crate) struct Item {
     pub(crate) tool: bool,
 }
 
+pub(crate) fn id_at(index: usize) -> String {
+    if index == 1 {
+        String::new()
+    } else {
+        format!("item-{index}")
+    }
+}
+
 pub(crate) fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
     drop(opened(path, &documents(tools)?)?);
     let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let id = if index == 1 {
-            String::new()
-        } else {
-            format!("item-{index}")
-        };
+        let id = id_at(index);
         let row = |grade: i64| {
             let price = item.price.map_or(RuntimeValue::Null, |price| {
                 let price = if price % 10 == 0 {
