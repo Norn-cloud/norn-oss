@@ -7,12 +7,12 @@ use anyhow::{Context as _, Result, bail};
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::config::parse_scope_pair;
 use norn_cell_rivet::fork_host::{
-    ForkHost as _, ForkRequest, HostSettings, Known, RivetForkHost, Swept,
+    ForkHost as _, ForkRequest, HostSettings, Known, Rehomed, RivetForkHost, Swept,
 };
 use norn_cell_rivet::home::written;
 use serde::Serialize;
 
-const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD";
+const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD | rehome OLD_DEPLOYMENT [ORG/ENV] [--apply]";
 const EVERY: Duration = Duration::from_secs(5);
 
 fn say(line: &str) -> Result<()> {
@@ -36,6 +36,29 @@ fn report(swept: &Swept) -> Result<()> {
         for name in names {
             say(&format!("{what}: {name}"))?;
         }
+    }
+    Ok(())
+}
+
+fn report_rehomed(told: &Rehomed) -> Result<()> {
+    for (what, names) in [
+        ("would rehome", &told.planned),
+        ("rehomed", &told.moved),
+        ("already certified", &told.standing),
+        ("another name", &told.elsewhere),
+        ("skipped", &told.skipped),
+        ("failed", &told.failed),
+    ] {
+        for name in names {
+            say(&format!("{what}: {name}"))?;
+        }
+    }
+    if !told.failed.is_empty() {
+        bail!("{} cells or forks failed", told.failed.len())
+    }
+    let matched = !told.planned.is_empty() || !told.moved.is_empty();
+    if !matched && (told.standing.is_empty() || !told.elsewhere.is_empty()) {
+        bail!("nothing here holds a certificate from that deployment")
     }
     Ok(())
 }
@@ -89,6 +112,18 @@ async fn main() -> Result<()> {
                 keep_until_ms,
             };
             show(&settings.host()?.fork(&request).await?)
+        }
+        ["rehome", from, rest @ ..] => {
+            let (only, apply) = match rest {
+                [] => (None, false),
+                ["--apply"] => (None, true),
+                [cell] => (Some(scope(cell)?), false),
+                [cell, "--apply"] => (Some(scope(cell)?), true),
+                _ => bail!("{USAGE}"),
+            };
+            let host = settings.host()?;
+            say(&format!("from {from} to {}", host.place()))?;
+            report_rehomed(&host.rehome(from, only.as_ref(), apply).await?)
         }
         ["discard", cell, world] => match settings.host()?.discard(&scope(cell)?, world).await? {
             Some(fork) => show(&fork),

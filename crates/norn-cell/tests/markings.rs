@@ -96,7 +96,7 @@ fn declassify(time: u64, changes: Vec<MarkingDeclassification>) -> CommitBatch {
 fn canonical_set(artifacts: &Json) -> String {
     String::from_utf8(runtime(artifacts.clone()).canonical_json().expect("canon")).expect("UTF-8")
 }
-fn model_install_input(
+pub(crate) fn model_install_input(
     label: &str,
     at: u64,
     m: &Model,

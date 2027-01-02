@@ -223,6 +223,147 @@ fn a_generated_edit_stays_in_the_ledger_of_its_record_type() {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Declared {
+    Own,
+    Supertype,
+    Subtype,
+    Interface,
+    Extension,
+}
+
+fn set(held: &mut Value, name: &str, value: Value) {
+    held[name] = value;
+}
+
+fn with_change_rule(member: &str, declared: Declared) -> TestResult<Vec<Value>> {
+    let mut documents = documents(false)?;
+    let mut field = json!({"id": "ruled__note", "type": {"kind": "text"},
+        "constraints": {"nullable": true}});
+    let mut rule = json!({});
+    match member {
+        "immutable" => set(&mut rule, "immutable", json!(true)),
+        "immutableAfterCreate" => set(&mut field, "immutableAfterCreate", json!(true)),
+        "lifecycle" => {
+            field = json!({"id": "ruled__note", "type": {"kind": "enum",
+                "values": [{"value": "open"}, {"value": "closed"}]}});
+            set(
+                &mut rule,
+                "lifecycles",
+                json!([{"property": "ruled__note", "initial": ["open"],
+                "terminal": ["closed"], "immutable": ["closed"],
+                "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]),
+            );
+        }
+        "open" => {}
+        _ => return Err("no such rule".into()),
+    }
+    let bin = documents
+        .iter_mut()
+        .find(|doc| doc.pointer("/payload/objectType/name") == Some(&json!("stock.Bin")))
+        .ok_or("bin")?;
+    let mut other = bin.clone();
+    set(&mut other, "artifactId", json!("stock.Ruled.entity"));
+    set(&mut other, "name", json!("Ruled"));
+    if declared == Declared::Extension {
+        set(&mut rule, "namespace", json!("ruled"));
+        set(&mut rule, "target", json!("stock.Bin"));
+        set(&mut rule, "properties", json!([field]));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "objectTypeExtension": rule}),
+        );
+        documents.push(other);
+        return Ok(documents);
+    }
+    if declared == Declared::Subtype {
+        set(&mut rule, "name", json!("stock.Ruled"));
+        set(&mut rule, "extends", json!("stock.Bin"));
+        set(&mut rule, "properties", json!([field]));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "objectType": rule}),
+        );
+        documents.push(other);
+        return Ok(documents);
+    }
+    let own = bin
+        .pointer_mut("/payload/objectType")
+        .ok_or("object type")?;
+    if declared == Declared::Interface {
+        let named = json!({"id": "ruled__note", "type": field.get("type")});
+        let lifecycles = rule.get("lifecycles").cloned().unwrap_or_else(|| json!([]));
+        own.get_mut("properties")
+            .and_then(Value::as_array_mut)
+            .ok_or("properties")?
+            .push(field);
+        own.get_mut("implements")
+            .and_then(Value::as_array_mut)
+            .ok_or("interfaces")?
+            .push(json!("stock.Ruled"));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "interface": {"name": "stock.Ruled",
+                "properties": [named], "lifecycles": lifecycles}}),
+        );
+        documents.push(other);
+        return Ok(documents);
+    }
+    if declared == Declared::Supertype {
+        set(own, "extends", json!("stock.Ruled"));
+        set(&mut rule, "name", json!("stock.Ruled"));
+        set(&mut rule, "properties", json!([field]));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "objectType": rule}),
+        );
+        documents.push(other);
+        return Ok(documents);
+    }
+    own["properties"]
+        .as_array_mut()
+        .ok_or("properties")?
+        .push(field);
+    for (name, value) in rule.as_object().into_iter().flatten() {
+        own[name] = value.clone();
+    }
+    Ok(documents)
+}
+
+#[test]
+fn the_browser_leaves_records_with_change_rules_to_the_server() -> TestResult {
+    let rules = ["open", "immutable", "immutableAfterCreate", "lifecycle"];
+    let places = [
+        Declared::Own,
+        Declared::Supertype,
+        Declared::Subtype,
+        Declared::Interface,
+        Declared::Extension,
+    ];
+    let domain = rules.into_iter().flat_map(|rule| {
+        places
+            .into_iter()
+            .filter(move |place| match place {
+                Declared::Own | Declared::Supertype | Declared::Subtype => true,
+                Declared::Interface => ["open", "lifecycle"].contains(&rule),
+                Declared::Extension => ["open", "immutableAfterCreate"].contains(&rule),
+            })
+            .map(move |place| (rule, place))
+    });
+    norn_testkit::finite::check_oracle(domain, |(rule, place)| {
+        let preflight = pick(&pack(&with_change_rule(rule, place)?)?, 5);
+        let code = preflight.refusal.map(|refusal| refusal.code);
+        let expected = (rule != "open").then_some("v2.wasm.unsupported_clause");
+        assert_eq!(code.as_deref(), expected, "{rule} {place:?}");
+        assert_eq!(preflight.can_run, expected.is_none(), "{rule} {place:?}");
+        Ok(())
+    })
+}
+
 #[test]
 fn a_resubmitted_call_has_the_same_input_and_any_ids_it_recorded() -> TestResult {
     let ids = |bin: &str| BTreeMap::from([("bin".to_owned(), bin.to_owned())]);

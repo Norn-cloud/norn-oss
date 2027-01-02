@@ -4,7 +4,7 @@ use super::held_texts::ReadAt;
 use super::{HostStore, MAIN_WORLD};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::read::ObjectRecord;
+use crate::read::{IdPage, ObjectRecord};
 
 const MOST_BYTES: usize = 32 * 1_024 * 1_024;
 const A_RECORD: usize = 1_024;
@@ -143,8 +143,7 @@ impl<E: SqlEngine> HostStore<E> {
                 let ids = reader.type_ids_after(
                     MAIN_WORLD,
                     &object_type,
-                    held.after.as_deref(),
-                    limit,
+                    IdPage::After(held.after.as_deref(), limit),
                 )?;
                 held.all = ids.len() < limit;
                 for id in ids {
