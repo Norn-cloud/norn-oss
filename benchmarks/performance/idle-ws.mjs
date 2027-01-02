@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
+import { inflateRawSync } from "node:zlib"
 
 const exe = resolve(process.argv[2])
 const levels = (process.argv[3] ?? "0,64").split(",").map(Number)
@@ -10,6 +11,7 @@ const quietSeconds = Number(process.argv[4] ?? 30)
 const maxPersonConnections = 16
 const openTogether = 64
 assert.ok(levels.every((level) => Number.isInteger(level) && level >= 0 && level <= 20000))
+assert.ok(levels.every((level, place) => place === 0 || level >= levels[place - 1]), "connection counts must not go down")
 const query = "?orgId=org_demo&environmentId=dev"
 const page = "/v1/objects/inventory.Bin" + query + "&limit=50"
 const ticksPerSecond = 100
@@ -20,6 +22,13 @@ export const Bin = Norn.object(inventory, { name:"Bin", implements:["inventory.L
 export const receive = Norn.action(inventory, { id:"receive", produces:{bin:Bin}, input:{qty:T.int({lo:1,hi:1000})}, decide:ctx=>({write:{bin:{quantity:ctx.input.qty}}}) })
 export const floor = Norn.access(inventory, { id:"floor", roles:["clerk"] })
 `
+const firstPage = (data) => {
+  const { type, id, status, message } = JSON.parse(typeof data === "string" ? data : inflateRawSync(data).toString())
+  assert.notEqual(type, "refused", "the page was refused: " + message)
+  if (type !== "snapshot" || id !== "p") return false
+  assert.equal(status, 200, "the page was refused")
+  return true
+}
 function used(pid) {
   const memory = readFileSync("/proc/" + pid + "/smaps_rollup", "utf8")
   const held = (name) => Number(memory.match(new RegExp("^" + name + ":\\s+(\\d+) kB$", "m"))[1])
@@ -58,38 +67,46 @@ async function start(scratch) {
   })()
   return { child, base, headers: { "x-norn-dev-token": secret, "x-norn-actor": "clerk-0", "x-norn-roles": "member,clerk" } }
 }
-function open({ base, headers }, index, follows) {
+function open({ base, headers }, index, follows, lost) {
   const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
     headers: { ...headers, "x-norn-actor": "clerk-" + Math.floor(index / maxPersonConnections) },
     protocols: ["norn.live.v2"],
   })
   socket.binaryType = "nodebuffer"
   const ready = new Promise((ok, fail) => {
-    socket.onclose = ({ code, reason }) => fail(new Error("Socket " + index + " closed with " + code + " " + reason))
+    socket.onclose = ({ code, reason }) => {
+      lost.count++
+      fail(new Error("Socket " + index + " closed with " + code + " " + reason))
+    }
     socket.onopen = () => (follows ? socket.send(JSON.stringify({ type: "subscribe", id: "p", path: page })) : ok())
-    socket.onmessage = () => ok()
+    socket.onmessage = ({ data }) => {
+      try {
+        if (firstPage(data)) ok()
+      } catch (error) {
+        fail(error)
+      }
+    }
   })
   return { socket, ready }
 }
 async function measure(server, follows) {
   const results = []
   const sockets = []
+  const lost = { count: 0 }
   const empty = used(server.child.pid)
   for (const level of levels) {
     while (sockets.length < level) {
-      const batch = Array.from({ length: Math.min(openTogether, level - sockets.length) }, (_, place) => open(server, sockets.length + place, follows))
+      const batch = Array.from({ length: Math.min(openTogether, level - sockets.length) }, (_, place) => open(server, sockets.length + place, follows, lost))
       sockets.push(...batch.map(({ socket }) => socket))
       await Promise.all(batch.map(({ ready }) => ready))
     }
-    let closed = 0
-    for (const socket of sockets) socket.onclose = () => closed++
     await Bun.sleep(2000)
     const before = used(server.child.pid)
     const began = performance.now()
     await Bun.sleep(quietSeconds * 1000)
     const after = used(server.child.pid)
     const seconds = (performance.now() - began) / 1000
-    assert.equal(closed, 0, "sockets closed while idle")
+    assert.equal(lost.count, 0, "sockets closed before they were measured")
     const each = (name) => (level ? round((after[name] - empty[name]) / level) : 0)
     const result = {
       sockets: level,

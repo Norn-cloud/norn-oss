@@ -732,10 +732,15 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 Outgoing::Close { code, reason } => return Err((code, reason)),
                 Outgoing::Renew { mut token, .. } => {
                     state.awaits_renewal = true;
+                    let sign_in = if self.resolver.names_callers_in_headers(&token) {
+                        seat.asserted.with_token(&token)
+                    } else {
+                        Asserted::default().with_token(&token)
+                    };
                     self.table().renewals.push(Renewal {
                         seat: id,
                         person: seat.person.clone(),
-                        sign_in: seat.asserted.with_token(&token),
+                        sign_in,
                     });
                     token.zeroize();
                     self.asked.notify_one();

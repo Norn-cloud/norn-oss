@@ -56,7 +56,7 @@ impl Fragile {
 
     fn ended(&self, reader: &Reader) -> bool {
         let epoch = self.cell.revocation_epoch(name_of(reader.who));
-        epoch.is_none_or(|epoch| reader.issued <= epoch)
+        epoch.is_none_or(|epoch| epoch > 0 && reader.issued <= epoch)
     }
 }
 
@@ -225,7 +225,7 @@ impl Hall {
             door,
             room: Arc::new(room),
             now: Held::new(0),
-            secs: 1,
+            secs: 0,
             broke: Held::new(0),
             readers: Vec::new(),
         })
@@ -756,6 +756,33 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
             let held = reader.screen.held.as_ref().unwrap();
             assert_eq!((held.1, held.2.clone()), world.body(reader.who));
         }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(40))]
+fn only_a_shared_token_is_renewed_with_the_named_caller(tc: hegel::TestCase) {
+    let mut hall = Hall::new(rows(1)).unwrap();
+    let who = tc.draw(crate::ints(0, LAST_PERSON));
+    hall.sit(who);
+    hall.settle();
+    let version = tc.draw(crate::ints(0_u32, 2));
+    let shared = version == hall.door.version;
+    let token = secret(version);
+    let renew = json!({ "type": "renew", "id": "r", "token": token });
+    hall.readers[0].inbox.push(renew.to_string()).unwrap();
+    while hall.turn() == Pause::More {}
+    let renewals = hall.room.renewals();
+    assert_eq!(renewals.len(), 1);
+    for renewal in renewals {
+        let request = renewal.sign_in.request();
+        let header = |name: &str| request.headers.get(name).cloned();
+        let named = shared.then(|| vec![name_of(who).to_owned()]);
+        assert_eq!(header("x-norn-actor"), named);
+        assert_eq!(header("x-norn-roles").is_some(), shared);
+        assert_eq!(
+            header("authorization"),
+            Some(vec![format!("Bearer {token}")])
+        );
     }
 }
 

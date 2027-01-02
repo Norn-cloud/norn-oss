@@ -4,6 +4,8 @@ use std::sync::Arc;
 use crate::auth_lease_core::outlives;
 use crate::policy::LocalActor;
 
+const NEVER_ENDED: u64 = 0;
+
 thread_local! {
     static ASKING: RefCell<Option<SignedIn>> = const { RefCell::new(None) };
 }
@@ -38,7 +40,7 @@ impl SignedIn {
 
     #[must_use]
     pub const fn outlives(&self, revocation_epoch: u64) -> bool {
-        outlives(self.issued, revocation_epoch)
+        revocation_epoch == NEVER_ENDED || outlives(self.issued, revocation_epoch)
     }
 
     pub fn answers_for(&self) -> impl Iterator<Item = &str> {

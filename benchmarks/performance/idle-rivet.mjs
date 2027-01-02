@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
+import { inflateRawSync } from "node:zlib"
 
 const [hostExe, engineExe, nornExe] = process.argv.slice(2, 5).map((path) => resolve(path))
 const connections = Number(process.argv[5] ?? 10000)
@@ -23,6 +24,13 @@ export const Bin = Norn.object(inventory, { name:"Bin", implements:["inventory.L
 export const receive = Norn.action(inventory, { id:"receive", produces:{bin:Bin}, input:{qty:T.int({lo:1,hi:1000})}, decide:ctx=>({write:{bin:{quantity:ctx.input.qty}}}) })
 export const floor = Norn.access(inventory, { id:"floor", roles:["clerk"] })
 `
+const firstPage = (data) => {
+  const { type, id, status, message } = JSON.parse(typeof data === "string" ? data : inflateRawSync(data).toString())
+  assert.notEqual(type, "refused", "the page was refused: " + message)
+  if (type !== "snapshot" || id !== "p") return false
+  assert.equal(status, 200, "the page was refused")
+  return true
+}
 const scope = (cell) => "?orgId=org_" + cell + "&environmentId=dev"
 const freePort = () =>
   new Promise((ok, fail) => {
@@ -66,6 +74,12 @@ function signer() {
   }
   return { token, url: "http://127.0.0.1:" + server.port + "/jwks", stop: () => server.stop(true) }
 }
+async function stop(children) {
+  for (const child of children) {
+    child?.kill()
+    await child?.exited
+  }
+}
 async function start(scratch, keys) {
   const [guard, peer, metrics, listen] = await Promise.all([freePort(), freePort(), freePort(), freePort()])
   const admin = randomBytes(16).toString("hex")
@@ -86,14 +100,20 @@ async function start(scratch, keys) {
     RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH: scratch + "/objects",
     ...{ RIVET__STORAGE__BALANCING__ENABLED: "false", RIVET__STORAGE__AUTO_PROVISION_PARTITIONS: "1" },
   })
-  await until("engine", async () => (await fetch(engineUrl + "/health")).ok)
-  const host = run([hostExe], "host", {
-    ...{ RIVET_ENDPOINT: "http://default:" + admin + "@127.0.0.1:" + guard, NORN_LISTEN: "127.0.0.1:" + listen },
-    ...{ NORN_JWT_ISSUER: "bench", NORN_JWKS_URL: keys.url, NORN_LIVE_UPDATES_ENABLED: "true" },
-  })
-  const base = "http://127.0.0.1:" + listen
-  await until("host", async () => (await fetch(base + "/readyz")).ok)
-  return { engine, host, base }
+  let host
+  try {
+    await until("engine", async () => (await fetch(engineUrl + "/health")).ok)
+    host = run([hostExe], "host", {
+      ...{ RIVET_ENDPOINT: "http://default:" + admin + "@127.0.0.1:" + guard, NORN_LISTEN: "127.0.0.1:" + listen },
+      ...{ NORN_JWT_ISSUER: "bench", NORN_JWKS_URL: keys.url, NORN_LIVE_UPDATES_ENABLED: "true" },
+    })
+    const base = "http://127.0.0.1:" + listen
+    await until("host", async () => (await fetch(base + "/readyz")).ok)
+    return { engine, host, base }
+  } catch (error) {
+    await stop([host, engine])
+    throw error
+  }
 }
 async function install({ base }, keys, scratch, cell) {
   const compiled = scratch + "/" + cell + ".json"
@@ -118,7 +138,7 @@ async function install({ base }, keys, scratch, cell) {
     await post("/v2/actions/inventory.receive", { ids: { bin: "b" + bin }, input: { qty: 1 }, idempotencyKey: "r" + bin })
   }
 }
-function open({ base }, tokens, index) {
+function open({ base }, tokens, index, lost) {
   const cell = index % cells
   const person = "user:clerk-" + Math.floor(index / cells / maxPersonConnections)
   const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + scope(cell), {
@@ -128,9 +148,18 @@ function open({ base }, tokens, index) {
   socket.binaryType = "nodebuffer"
   const path = "/v1/objects/inventory.Bin" + scope(cell) + "&limit=50"
   const ready = new Promise((ok, fail) => {
-    socket.onclose = ({ code, reason }) => fail(new Error("Socket " + index + " closed with " + code + " " + reason))
+    socket.onclose = ({ code, reason }) => {
+      lost.count++
+      fail(new Error("Socket " + index + " closed with " + code + " " + reason))
+    }
     socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", id: "p", path }))
-    socket.onmessage = () => ok()
+    socket.onmessage = ({ data }) => {
+      try {
+        if (firstPage(data)) ok()
+      } catch (error) {
+        fail(error)
+      }
+    }
   })
   return { socket, ready }
 }
@@ -151,23 +180,22 @@ try {
     return held.get(known)
   }
   const sockets = []
+  const lost = { count: 0 }
   const opening = performance.now()
   while (sockets.length < connections) {
     const size = Math.min(openTogether, connections - sockets.length)
-    const batch = Array.from({ length: size }, (_, place) => open(stack, tokens, sockets.length + place))
+    const batch = Array.from({ length: size }, (_, place) => open(stack, tokens, sockets.length + place, lost))
     sockets.push(...batch.map(({ socket }) => socket))
     await Promise.all(batch.map(({ ready }) => ready))
   }
   const openedSeconds = (performance.now() - opening) / 1000
-  let closed = 0
-  for (const socket of sockets) socket.onclose = () => closed++
   await Bun.sleep(3000)
   const before = read()
   const began = performance.now()
   await Bun.sleep(quietSeconds * 1000)
   const after = read()
   const seconds = (performance.now() - began) / 1000
-  assert.equal(closed, 0, "sockets closed while idle")
+  assert.equal(lost.count, 0, "sockets closed before they were measured")
   const each = (name) => ({
     emptyKiB: empty[name].privateKiB,
     privateKiB: after[name].privateKiB,
@@ -186,10 +214,7 @@ try {
   }
   throw error
 } finally {
-  for (const child of [stack?.host, stack?.engine]) {
-    child?.kill()
-    await child?.exited
-  }
+  await stop([stack?.host, stack?.engine])
   keys.stop()
   rmSync(scratch, { recursive: true, force: true })
 }
