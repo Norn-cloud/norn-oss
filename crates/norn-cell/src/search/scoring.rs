@@ -1,16 +1,14 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use super::analyzer::{extract_trigrams, fold, tokenize};
 use super::revision_core::{LiveDocRef, selects_live_revision};
-use super::segment::{
-    DocMetaBlock, FilterColBlock, PostingBlock, PostingBlockSummary, StoredDocFields, VectorBlock,
-};
+use super::segment::{DocMetaBlock, FilterColBlock, StoredDocFields, VectorBlock};
 use super::types::{
     EmbeddingPin, FilterPredicate, SearchError, SearchHit, SearchMode, SearchQuery, VectorMetric,
     VisibilitySet,
 };
-use super::visibility_core::scan_complete;
-use super::visibility_core::{Access, DocumentBinding, include_bound_document};
+use super::visibility_core::{Access, DocumentBinding, include_bound_document, scan_complete};
 
 pub const BM25_K1: f64 = 1.2;
 
@@ -19,15 +17,26 @@ pub const BM25_B: f64 = 0.75;
 pub const RRF_K: f64 = 60.0;
 
 const MAX_SNIPPET_CHARS: usize = 160;
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
-#[must_use]
-pub fn tokenize(text: &str) -> Vec<String> {
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+pub(super) const ROUNDING: f64 = 1.0 + 1.0 / 549_755_813_888.0;
+
+#[derive(Debug)]
+pub(super) struct Bm25WandPlanner {
+    pub(super) top_k: usize,
+    pub(super) prune: bool,
+    pub(super) lowest: Option<f64>,
+}
+
+impl Bm25WandPlanner {
+    pub(super) fn can_prune(&self, kept: usize, upper_bound: f64) -> bool {
+        self.prune
+            && scan_complete(
+                self.top_k,
+                kept,
+                (upper_bound * ROUNDING).to_bits(),
+                self.lowest.map(f64::to_bits),
+            )
+    }
 }
 
 #[must_use]
@@ -38,31 +47,6 @@ pub fn canonical_query_terms(query: &str) -> Vec<(String, u32)> {
         *entry = entry.saturating_add(1);
     }
     counts.into_iter().collect()
-}
-
-#[must_use]
-pub fn extract_trigrams(text: &str) -> BTreeSet<[u8; 3]> {
-    let lower = text.to_lowercase();
-    let bytes = lower.as_bytes();
-    let mut out = BTreeSet::new();
-    for window in bytes.windows(3) {
-        if let [first, second, third] = *window {
-            out.insert([first, second, third]);
-        }
-    }
-    out
-}
-
-#[must_use]
-pub fn term_bucket(key: &str, buckets: u32) -> u32 {
-    let denom = u64::from(buckets.max(1));
-    let mut hash = FNV_OFFSET_BASIS;
-    for byte in key.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    let rem = hash.checked_rem(denom).unwrap_or(0);
-    u32::try_from(rem).unwrap_or(0)
 }
 
 pub fn validate_and_prepare_vector(
@@ -201,331 +185,6 @@ impl AuthorizedCorpus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PostingBlockRef {
-    pub segment_idx: usize,
-    pub block_idx: usize,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Bm25Outcome {
-    pub hits: Vec<SearchHit>,
-    pub total_hits: u64,
-    pub blocks_fetched: u64,
-    pub blocks_skipped_wand: u64,
-}
-
-#[derive(Debug, Clone)]
-struct TermPlan {
-    idf: f64,
-    query_tf: u32,
-}
-
-#[derive(Debug, Clone)]
-struct CandidateDocPlan {
-    doc_id: u32,
-    object_type: String,
-    object_id: String,
-    version: u64,
-    doc_len: u32,
-    upper_bound: f64,
-    term_blocks: Vec<(usize, PostingBlockRef)>,
-}
-
-type DocTermEntry = (usize, PostingBlockRef, f64);
-type DocTermMap = BTreeMap<(usize, u32), Vec<DocTermEntry>>;
-
-#[derive(Debug, Clone)]
-pub struct Bm25WandPlanner {
-    top_k: usize,
-    avgdl_auth: f64,
-    terms: Vec<TermPlan>,
-    candidates: Vec<CandidateDocPlan>,
-    all_candidate_blocks: BTreeSet<PostingBlockRef>,
-    loaded_blocks: BTreeMap<PostingBlockRef, BTreeMap<u32, u32>>,
-    top_hits: Vec<SearchHit>,
-    cursor: usize,
-    done: bool,
-    total_hits: u64,
-}
-
-impl Bm25WandPlanner {
-    #[must_use]
-    pub fn new(
-        corpus: &AuthorizedCorpus,
-        query_terms: &[(String, u32)],
-        term_summaries: &[Vec<(usize, &PostingBlockSummary)>],
-        top_k: u32,
-    ) -> Self {
-        let top_k_usize = usize::try_from(top_k).unwrap_or(usize::MAX);
-        if corpus.is_empty() || query_terms.is_empty() {
-            return Self::empty(top_k_usize, corpus.avgdl_auth);
-        }
-
-        let mut terms = Vec::with_capacity(query_terms.len());
-        let mut all_candidate_blocks = BTreeSet::new();
-        let mut per_doc_terms: DocTermMap = BTreeMap::new();
-
-        for (term_idx, (_term, query_tf)) in query_terms.iter().enumerate() {
-            let summaries: &[(usize, &PostingBlockSummary)] =
-                term_summaries.get(term_idx).map_or(&[], Vec::as_slice);
-            let idf = register_term_summaries(
-                corpus,
-                term_idx,
-                *query_tf,
-                summaries,
-                &mut all_candidate_blocks,
-                &mut per_doc_terms,
-            );
-            terms.push(TermPlan {
-                idf,
-                query_tf: *query_tf,
-            });
-        }
-
-        let candidates = build_sorted_candidates(corpus, per_doc_terms);
-        let total_hits = u64::try_from(candidates.len()).unwrap_or(u64::MAX);
-        let done = top_k_usize == 0 || candidates.is_empty();
-
-        Self {
-            top_k: top_k_usize,
-            avgdl_auth: corpus.avgdl_auth,
-            terms,
-            candidates,
-            all_candidate_blocks,
-            loaded_blocks: BTreeMap::new(),
-            top_hits: Vec::new(),
-            cursor: 0,
-            done,
-            total_hits,
-        }
-    }
-
-    pub fn next_needed_blocks(&mut self) -> Vec<PostingBlockRef> {
-        self.advance_ready();
-        if self.done {
-            return Vec::new();
-        }
-        let Some(candidate) = self.candidates.get(self.cursor) else {
-            self.done = true;
-            return Vec::new();
-        };
-        let mut needed = Vec::new();
-        for (_term_idx, block_ref) in &candidate.term_blocks {
-            if !self.loaded_blocks.contains_key(block_ref) && !needed.contains(block_ref) {
-                needed.push(*block_ref);
-            }
-        }
-        needed
-    }
-
-    pub fn provide_block(&mut self, block_ref: PostingBlockRef, block: &PostingBlock) {
-        let mut tf_map = BTreeMap::new();
-        for entry in &block.postings {
-            tf_map.insert(entry.doc_id, entry.tf);
-        }
-        self.loaded_blocks.insert(block_ref, tf_map);
-    }
-
-    #[must_use]
-    pub fn finish(mut self) -> Bm25Outcome {
-        self.advance_ready();
-        self.top_hits.sort_by(cmp_hits);
-        self.top_hits.truncate(self.top_k);
-        let blocks_fetched = u64::try_from(self.loaded_blocks.len()).unwrap_or(0);
-        let skipped = self
-            .all_candidate_blocks
-            .len()
-            .saturating_sub(self.loaded_blocks.len());
-        let blocks_skipped_wand = u64::try_from(skipped).unwrap_or(0);
-        Bm25Outcome {
-            hits: self.top_hits,
-            total_hits: self.total_hits,
-            blocks_fetched,
-            blocks_skipped_wand,
-        }
-    }
-
-    fn empty(top_k: usize, avgdl_auth: f64) -> Self {
-        Self {
-            top_k,
-            avgdl_auth,
-            terms: Vec::new(),
-            candidates: Vec::new(),
-            all_candidate_blocks: BTreeSet::new(),
-            loaded_blocks: BTreeMap::new(),
-            top_hits: Vec::new(),
-            cursor: 0,
-            done: true,
-            total_hits: 0,
-        }
-    }
-
-    fn advance_ready(&mut self) {
-        while !self.done {
-            let Some(candidate) = self.candidates.get(self.cursor) else {
-                self.done = true;
-                break;
-            };
-            if self.can_prune(candidate.upper_bound) {
-                self.done = true;
-                break;
-            }
-            let ready = candidate
-                .term_blocks
-                .iter()
-                .all(|(_idx, block_ref)| self.loaded_blocks.contains_key(block_ref));
-            if !ready {
-                break;
-            }
-            let score = self.score_candidate(candidate);
-            let hit = SearchHit {
-                object_type: candidate.object_type.clone(),
-                object_id: candidate.object_id.clone(),
-                version: candidate.version,
-                score,
-                snippet: None,
-            };
-            self.push_hit(hit);
-            self.cursor = self.cursor.saturating_add(1);
-        }
-    }
-
-    fn can_prune(&self, upper_bound: f64) -> bool {
-        scan_complete(
-            self.top_k,
-            self.top_hits.len(),
-            upper_bound.to_bits(),
-            self.top_hits.last().map(|lowest| lowest.score.to_bits()),
-        )
-    }
-
-    fn score_candidate(&self, candidate: &CandidateDocPlan) -> f64 {
-        let mut total = 0.0_f64;
-        for (term_idx, block_ref) in &candidate.term_blocks {
-            let Some(plan) = self.terms.get(*term_idx) else {
-                continue;
-            };
-            let tf = self
-                .loaded_blocks
-                .get(block_ref)
-                .and_then(|map| map.get(&candidate.doc_id).copied())
-                .unwrap_or(0);
-            total += f64::from(plan.query_tf)
-                * bm25_term_score(plan.idf, tf, candidate.doc_len, self.avgdl_auth);
-        }
-        total
-    }
-
-    fn push_hit(&mut self, hit: SearchHit) {
-        self.top_hits.push(hit);
-        self.top_hits.sort_by(cmp_hits);
-        if self.top_hits.len() > self.top_k {
-            self.top_hits.truncate(self.top_k);
-        }
-    }
-}
-
-pub fn score_bm25_exhaustive<F>(
-    corpus: &AuthorizedCorpus,
-    query_terms: &[(String, u32)],
-    term_summaries: &[Vec<(usize, &PostingBlockSummary)>],
-    top_k: u32,
-    mut load_block: F,
-) -> Result<Bm25Outcome, SearchError>
-where
-    F: FnMut(PostingBlockRef) -> Result<PostingBlock, SearchError>,
-{
-    let top_k_usize = usize::try_from(top_k).unwrap_or(usize::MAX);
-    if corpus.is_empty() || query_terms.is_empty() {
-        return Ok(Bm25Outcome {
-            hits: Vec::new(),
-            total_hits: 0,
-            blocks_fetched: 0,
-            blocks_skipped_wand: 0,
-        });
-    }
-
-    let mut all_blocks = BTreeSet::new();
-    let mut per_doc_terms: DocTermMap = BTreeMap::new();
-    let mut terms = Vec::with_capacity(query_terms.len());
-
-    for (term_idx, (_term, query_tf)) in query_terms.iter().enumerate() {
-        let summaries: &[(usize, &PostingBlockSummary)] =
-            term_summaries.get(term_idx).map_or(&[], Vec::as_slice);
-        let idf = register_term_summaries(
-            corpus,
-            term_idx,
-            *query_tf,
-            summaries,
-            &mut all_blocks,
-            &mut per_doc_terms,
-        );
-        terms.push(TermPlan {
-            idf,
-            query_tf: *query_tf,
-        });
-    }
-
-    let mut loaded: BTreeMap<PostingBlockRef, BTreeMap<u32, u32>> = BTreeMap::new();
-    for block_ref in &all_blocks {
-        let block = load_block(*block_ref)?;
-        let mut tf_map = BTreeMap::new();
-        for entry in &block.postings {
-            tf_map.insert(entry.doc_id, entry.tf);
-        }
-        loaded.insert(*block_ref, tf_map);
-    }
-
-    let total_hits = u64::try_from(per_doc_terms.len()).unwrap_or(u64::MAX);
-    let mut hits = Vec::with_capacity(per_doc_terms.len());
-    for (loc, term_entries) in per_doc_terms {
-        let Some(doc) = corpus.by_location.get(&loc) else {
-            continue;
-        };
-        let score = score_doc_terms(doc, &terms, &term_entries, &loaded, corpus.avgdl_auth);
-        hits.push(SearchHit {
-            object_type: doc.object_type.clone(),
-            object_id: doc.object_id.clone(),
-            version: doc.version,
-            score,
-            snippet: None,
-        });
-    }
-    hits.sort_by(cmp_hits);
-    hits.truncate(top_k_usize);
-    Ok(Bm25Outcome {
-        hits,
-        total_hits,
-        blocks_fetched: u64::try_from(loaded.len()).unwrap_or(0),
-        blocks_skipped_wand: 0,
-    })
-}
-
-pub fn score_bm25_block_max_wand<F>(
-    corpus: &AuthorizedCorpus,
-    query_terms: &[(String, u32)],
-    term_summaries: &[Vec<(usize, &PostingBlockSummary)>],
-    top_k: u32,
-    mut load_block: F,
-) -> Result<Bm25Outcome, SearchError>
-where
-    F: FnMut(PostingBlockRef) -> Result<PostingBlock, SearchError>,
-{
-    let mut planner = Bm25WandPlanner::new(corpus, query_terms, term_summaries, top_k);
-    loop {
-        let needed = planner.next_needed_blocks();
-        if needed.is_empty() {
-            break;
-        }
-        for block_ref in needed {
-            let block = load_block(block_ref)?;
-            planner.provide_block(block_ref, &block);
-        }
-    }
-    Ok(planner.finish())
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorOutcome {
     pub hits: Vec<SearchHit>,
@@ -622,11 +281,10 @@ pub fn trigram_candidates(
     substring: &str,
     segment_trigrams: &[BTreeMap<String, Vec<u32>>],
 ) -> Vec<(usize, u32)> {
-    let needle = substring.to_lowercase();
-    if needle.is_empty() || corpus.is_empty() {
+    if substring.is_empty() || corpus.is_empty() {
         return Vec::new();
     }
-    let trigrams = extract_trigrams(&needle);
+    let trigrams = extract_trigrams(substring);
     let mut by_segment: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
     for &(seg_idx, doc_id) in corpus.by_location.keys() {
         by_segment.entry(seg_idx).or_default().push(doc_id);
@@ -681,7 +339,7 @@ pub fn verify_trigram_matches(
     visibility: &VisibilitySet,
     top_k: u32,
 ) -> TrigramOutcome {
-    let needle = substring.to_lowercase();
+    let needle = fold(substring);
     if needle.is_empty() || candidates.is_empty() {
         return TrigramOutcome {
             hits: Vec::new(),
@@ -772,7 +430,7 @@ pub fn extract_snippet(
     query_terms: &[String],
     substring: Option<&str>,
 ) -> Option<String> {
-    let needle_lower = substring.map(str::to_lowercase);
+    let needle_lower = substring.map(fold);
     let mut fallback: Option<(&str, &str)> = None;
 
     for (field, value) in &stored.text_fields {
@@ -782,7 +440,7 @@ pub fn extract_snippet(
         if fallback.is_none() {
             fallback = Some((field.as_str(), value.as_str()));
         }
-        let lower = value.to_lowercase();
+        let lower = fold(value);
         let matched_sub = needle_lower
             .as_deref()
             .is_some_and(|needle| !needle.is_empty() && lower.contains(needle));
@@ -931,112 +589,6 @@ fn matches_all_filters(
     true
 }
 
-fn register_term_summaries(
-    corpus: &AuthorizedCorpus,
-    term_idx: usize,
-    query_tf: u32,
-    summaries: &[(usize, &PostingBlockSummary)],
-    all_candidate_blocks: &mut BTreeSet<PostingBlockRef>,
-    per_doc_terms: &mut DocTermMap,
-) -> f64 {
-    let mut auth_docs: BTreeSet<(usize, u32)> = BTreeSet::new();
-    for (segment_idx, summary) in summaries {
-        for &doc_id in &summary.doc_ids {
-            if corpus.by_location.contains_key(&(*segment_idx, doc_id)) {
-                auth_docs.insert((*segment_idx, doc_id));
-            }
-        }
-    }
-    let df_auth = u64::try_from(auth_docs.len()).unwrap_or(0);
-    if df_auth == 0 {
-        return 0.0;
-    }
-    let idf = bm25_idf(corpus.n_auth, df_auth);
-
-    for (segment_idx, summary) in summaries {
-        let Ok(block_idx) = usize::try_from(summary.block_index) else {
-            continue;
-        };
-        let block_ref = PostingBlockRef {
-            segment_idx: *segment_idx,
-            block_idx,
-        };
-        let block_ub = f64::from(query_tf)
-            * bm25_block_upper_bound(idf, summary.max_tf, summary.min_doc_len, corpus.avgdl_auth);
-        let mut block_has_auth = false;
-        for &doc_id in &summary.doc_ids {
-            let loc = (*segment_idx, doc_id);
-            if corpus.by_location.contains_key(&loc) {
-                block_has_auth = true;
-                per_doc_terms
-                    .entry(loc)
-                    .or_default()
-                    .push((term_idx, block_ref, block_ub));
-            }
-        }
-        if block_has_auth {
-            all_candidate_blocks.insert(block_ref);
-        }
-    }
-    idf
-}
-
-fn build_sorted_candidates(
-    corpus: &AuthorizedCorpus,
-    per_doc_terms: DocTermMap,
-) -> Vec<CandidateDocPlan> {
-    let mut candidates = Vec::with_capacity(per_doc_terms.len());
-    for (loc, entries) in per_doc_terms {
-        let Some(doc) = corpus.by_location.get(&loc) else {
-            continue;
-        };
-        let mut upper_bound = 0.0_f64;
-        let mut term_blocks = Vec::with_capacity(entries.len());
-        for (term_idx, block_ref, block_ub) in entries {
-            upper_bound += block_ub;
-            term_blocks.push((term_idx, block_ref));
-        }
-        candidates.push(CandidateDocPlan {
-            doc_id: doc.doc_id,
-            object_type: doc.object_type.clone(),
-            object_id: doc.object_id.clone(),
-            version: doc.version,
-            doc_len: doc.doc_len,
-            upper_bound,
-            term_blocks,
-        });
-    }
-    candidates.sort_by(|lhs, rhs| {
-        rhs.upper_bound
-            .total_cmp(&lhs.upper_bound)
-            .then_with(|| lhs.object_type.cmp(&rhs.object_type))
-            .then_with(|| lhs.object_id.cmp(&rhs.object_id))
-            .then_with(|| rhs.version.cmp(&lhs.version))
-    });
-    candidates
-}
-
-fn score_doc_terms(
-    doc: &AuthorizedDoc,
-    terms: &[TermPlan],
-    term_entries: &[DocTermEntry],
-    loaded: &BTreeMap<PostingBlockRef, BTreeMap<u32, u32>>,
-    avgdl_auth: f64,
-) -> f64 {
-    let mut total = 0.0_f64;
-    for (term_idx, block_ref, _ub) in term_entries {
-        let Some(plan) = terms.get(*term_idx) else {
-            continue;
-        };
-        let tf = loaded
-            .get(block_ref)
-            .and_then(|map| map.get(&doc.doc_id).copied())
-            .unwrap_or(0);
-        total += f64::from(plan.query_tf) * bm25_term_score(plan.idf, tf, doc.doc_len, avgdl_auth);
-    }
-    total
-}
-
 fn count_permitted_substring_matches(
     stored: &StoredDocFields,
     object_type: &str,
@@ -1049,7 +601,7 @@ fn count_permitted_substring_matches(
         if !visibility.permits_field(object_type, object_id, field) {
             continue;
         }
-        let lower = value.to_lowercase();
+        let lower = fold(value);
         let count = u32::try_from(lower.matches(needle_lower).count()).unwrap_or(u32::MAX);
         total = total.saturating_add(count);
     }

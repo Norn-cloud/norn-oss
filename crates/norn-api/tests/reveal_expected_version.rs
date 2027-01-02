@@ -9,7 +9,8 @@ use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
 use norn_api::runtime::{
-    CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, HttpResponse, LocalCellPacks,
+    CellRuntime, DEFAULT_LOCAL_CLOCK_MS, DISCLOSURE_AUTHORITY_HEADER, HttpRequest, HttpResponse,
+    LocalCellPacks,
 };
 use norn_api::scope::CellScope;
 use norn_cell::engine::{
@@ -333,7 +334,35 @@ fn search_batch_matches_governed_reads_and_rejects_invalid_requests() -> Test {
             .unwrap_or_else(|error| HttpResponse::refusal(&error))
     };
     let keys = r#"[["treasury.Vault","v1"],["treasury.Vault","missing"]]"#;
-    let batch = expect_json(&project(&verified, DEMO_QUERY, keys), 200)?;
+    let sent = project(&verified, DEMO_QUERY, keys);
+    let batch = expect_json(&sent, 200)?;
+    let authority = |answer: HttpResponse| {
+        answer
+            .header(DISCLOSURE_AUTHORITY_HEADER)
+            .map(str::to_owned)
+    };
+    let admitted = |runtime: &CellRuntime<NativeEngine>, actor: &LocalActor| {
+        authority(
+            runtime
+                .admission(Some(actor))
+                .unwrap_or_else(|error| HttpResponse::refusal(&error)),
+        )
+    };
+    let named = admitted(&runtime, &verified);
+    assert!(named.is_some());
+    assert_eq!(authority(sent), named);
+    assert_eq!(admitted(&runtime, &verified), named);
+    assert_eq!(admitted(&runtime, &reader), None);
+    let mut promoted = verified.clone();
+    promoted.roles.push("member".to_owned());
+    for other in [&denied, &promoted] {
+        let other = admitted(&runtime, other);
+        assert!(other.is_some());
+        assert_ne!(other, named);
+    }
+    let reopened = admitted(&cell.runtime(&[])?, &verified);
+    assert!(reopened.is_some());
+    assert_ne!(reopened, named);
     let rules = runtime.rules();
     assert_eq!(
         batch.pointer("/0"),

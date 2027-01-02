@@ -16,6 +16,8 @@ mod blob_upload_core;
 #[doc = "`pub mod config`"]
 pub mod config;
 mod cover;
+mod disclosure_cache;
+mod disclosure_reuse;
 #[doc = "`pub mod engine`"]
 pub mod engine;
 #[doc = "`pub mod fork_core`"]
@@ -38,6 +40,7 @@ pub mod readiness;
 pub mod router;
 #[doc = "`pub mod search_actor`"]
 pub mod search_actor;
+pub(crate) mod search_follow;
 mod seat_core;
 #[doc = "`pub mod services`"]
 pub mod services;

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -8,9 +9,10 @@ use norn_kernel::authz::ActorKind;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
+use crate::auth_lease::{AuthLease, Authority, Evidence, LeaseEnd};
 use crate::policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor};
-use crate::principal::{Principal, STUDIO_ROLES, TokenVerifier};
-use crate::refusal::Refusal;
+use crate::principal::{STUDIO_ROLES, SignedPrincipal, TokenVerifier};
+use crate::refusal::{Refusal, codes};
 use crate::route_table;
 use crate::runtime::HttpRequest;
 use crate::scope::CellScope;
@@ -22,6 +24,8 @@ pub const DEV_TOKEN_ENV: &str = "NORN_DEV_TOKEN";
 pub const MAX_BODY_BYTES: usize = route_table::LARGE_COMPUTE_MAX_BODY_BYTES;
 
 const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+const JWKS_RENEW_AHEAD: Duration = Duration::from_secs(240);
+const JWKS_RETRY_AFTER: Duration = Duration::from_secs(1);
 const JWKS_MAX_BYTES: u64 = 256 * 1024;
 const OIDC_DISCOVERY_MAX_BYTES: u64 = 64 * 1024;
 const MIN_TOKEN_BYTES: usize = 16;
@@ -42,6 +46,13 @@ pub fn post_quantum_tls_config() -> ureq::tls::TlsConfig {
 #[must_use]
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))
+}
+
+#[must_use]
+pub fn random_frame_key() -> Option<[u8; 4]> {
+    let mut key = [0; 4];
+    getrandom::fill(&mut key).ok()?;
+    Some(key)
 }
 
 pub fn generate_random_hex_token() -> Result<String, String> {
@@ -163,25 +174,38 @@ pub fn read_scoped_token_file(path: &Path, scope: &CellScope) -> Result<String, 
 pub struct StaticToken {
     path: PathBuf,
     scope: Option<CellScope>,
-    secret: RwLock<Zeroizing<String>>,
+    secret: RwLock<SharedSecret>,
+}
+
+struct SharedSecret {
+    value: Zeroizing<String>,
+    version: u64,
+}
+
+impl SharedSecret {
+    fn first(path_secret: String) -> RwLock<Self> {
+        RwLock::new(Self {
+            value: Zeroizing::new(path_secret),
+            version: 0,
+        })
+    }
 }
 
 impl StaticToken {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let secret = Zeroizing::new(read_token_file(path)?);
         Ok(Self {
             path: path.to_path_buf(),
             scope: None,
-            secret: RwLock::new(secret),
+            secret: SharedSecret::first(read_token_file(path)?),
         })
     }
 
     pub fn load_scoped(path: &Path, scope: CellScope) -> Result<Self, String> {
-        let secret = Zeroizing::new(read_scoped_token_file(path, &scope)?);
+        let secret = SharedSecret::first(read_scoped_token_file(path, &scope)?);
         Ok(Self {
             path: path.to_path_buf(),
             scope: Some(scope),
-            secret: RwLock::new(secret),
+            secret,
         })
     }
 
@@ -194,15 +218,26 @@ impl StaticToken {
             .secret
             .write()
             .map_err(|_poisoned| "token lock poisoned".to_owned())?;
-        *guard = next;
+        if !constant_time_eq(guard.value.as_bytes(), next.as_bytes()) {
+            guard.value = next;
+            guard.version = guard.version.saturating_add(1);
+        }
+        drop(guard);
         Ok(())
     }
 
     #[must_use]
     pub fn verify(&self, candidate: &str) -> bool {
-        self.secret
-            .read()
-            .is_ok_and(|secret| constant_time_eq(secret.as_bytes(), candidate.as_bytes()))
+        self.version_of(candidate).is_some()
+    }
+
+    fn version_of(&self, candidate: &str) -> Option<u64> {
+        let secret = self.secret.read().ok()?;
+        constant_time_eq(secret.value.as_bytes(), candidate.as_bytes()).then_some(secret.version)
+    }
+
+    fn version(&self) -> Option<u64> {
+        self.secret.read().ok().map(|secret| secret.version)
     }
 
     fn admits(&self, scope: &CellScope) -> bool {
@@ -275,9 +310,61 @@ pub struct JwksVerifier {
     issuer: String,
     audience: String,
     require_env: bool,
-    cached: RwLock<Option<(Instant, Arc<TokenVerifier>)>>,
+    keys: Arc<KeyCache>,
     sync_refresh: Mutex<()>,
     async_refresh: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct KeyCache {
+    current: RwLock<Option<(Instant, Arc<TokenVerifier>)>>,
+    failed: RwLock<Option<Instant>>,
+    renewing: AtomicBool,
+}
+
+impl KeyCache {
+    fn current(&self) -> Option<(Arc<TokenVerifier>, Duration)> {
+        let guard = self.current.read().ok()?;
+        let (fetched, verifier) = guard.as_ref()?;
+        let age = fetched.elapsed();
+        (age < JWKS_REFRESH_INTERVAL).then(|| (Arc::clone(verifier), age))
+    }
+
+    fn failed_just_now(&self) -> bool {
+        self.failed
+            .read()
+            .is_ok_and(|failed| failed.is_some_and(|at| at.elapsed() < JWKS_RETRY_AFTER))
+    }
+
+    fn settle(
+        &self,
+        asked: Instant,
+        fetched: Result<Arc<TokenVerifier>, Refusal>,
+    ) -> Result<Arc<TokenVerifier>, Refusal> {
+        match &fetched {
+            Ok(verifier) => {
+                if let Ok(mut current) = self.current.write()
+                    && current.as_ref().is_none_or(|(held, _)| *held <= asked)
+                {
+                    *current = Some((asked, Arc::clone(verifier)));
+                }
+            }
+            Err(_) => {
+                if let Ok(mut failed) = self.failed.write() {
+                    *failed = Some(Instant::now());
+                }
+            }
+        }
+        fetched
+    }
+}
+
+struct Renewing(Arc<KeyCache>);
+
+impl Drop for Renewing {
+    fn drop(&mut self) {
+        self.0.renewing.store(false, Ordering::Release);
+    }
 }
 
 impl JwksVerifier {
@@ -291,7 +378,7 @@ impl JwksVerifier {
             issuer,
             audience,
             require_env: false,
-            cached: RwLock::new(None),
+            keys: Arc::default(),
             sync_refresh: Mutex::new(()),
             async_refresh: tokio::sync::Mutex::new(()),
         })
@@ -311,7 +398,7 @@ impl JwksVerifier {
             issuer,
             audience,
             require_env: false,
-            cached: RwLock::new(None),
+            keys: Arc::default(),
             sync_refresh: Mutex::new(()),
             async_refresh: tokio::sync::Mutex::new(()),
         })
@@ -323,30 +410,50 @@ impl JwksVerifier {
         self
     }
 
-    pub fn verify(
+    fn verify(
         &self,
         token: &str,
         scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<Principal, Refusal> {
+        (now_secs, end): (u64, LeaseEnd),
+    ) -> Result<SignedPrincipal, Refusal> {
         let verifier = self.current_verifier()?;
-        verifier.principal(token, scope, now_secs)
+        verifier.signed(token, scope, now_secs, end)
     }
 
-    pub async fn verify_async(
+    async fn verify_async(
         &self,
         token: &str,
         scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<Principal, Refusal> {
+        (now_secs, end): (u64, LeaseEnd),
+    ) -> Result<SignedPrincipal, Refusal> {
         let verifier = self.current_verifier_async().await?;
-        verifier.principal(token, scope, now_secs)
+        verifier.signed(token, scope, now_secs, end)
     }
 
     fn cached_fresh(&self) -> Option<Arc<TokenVerifier>> {
-        let guard = self.cached.read().ok()?;
-        let (fetched, verifier) = guard.as_ref()?;
-        (fetched.elapsed() < JWKS_REFRESH_INTERVAL).then(|| Arc::clone(verifier))
+        let (verifier, age) = self.keys.current()?;
+        if age >= JWKS_RENEW_AHEAD {
+            self.renew_ahead();
+        }
+        Some(verifier)
+    }
+
+    fn renew_ahead(&self) {
+        if self.keys.failed_just_now() || self.keys.renewing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let renewing = Renewing(Arc::clone(&self.keys));
+        let source = self.source.clone();
+        let issuer = self.issuer.clone();
+        let audience = self.audience.clone();
+        let require_env = self.require_env;
+        let _spawned = std::thread::Builder::new()
+            .name("norn-issuer-keys".to_owned())
+            .spawn(move || {
+                let asked = Instant::now();
+                let fetched = Self::fetch_verifier_sync(&source, &issuer, &audience, require_env);
+                let _settled = renewing.0.settle(asked, fetched);
+            });
     }
 
     fn fetch_verifier_sync(
@@ -376,12 +483,6 @@ impl JwksVerifier {
         Ok(Arc::new(verifier))
     }
 
-    fn store_cached(&self, verifier: &Arc<TokenVerifier>) {
-        if let Ok(mut guard) = self.cached.write() {
-            *guard = Some((Instant::now(), Arc::clone(verifier)));
-        }
-    }
-
     fn current_verifier(&self) -> Result<Arc<TokenVerifier>, Refusal> {
         if let Some(verifier) = self.cached_fresh() {
             return Ok(verifier);
@@ -393,14 +494,13 @@ impl JwksVerifier {
         if let Some(verifier) = self.cached_fresh() {
             return Ok(verifier);
         }
-        let verifier = Self::fetch_verifier_sync(
-            &self.source,
-            &self.issuer,
-            &self.audience,
-            self.require_env,
-        )?;
-        self.store_cached(&verifier);
-        Ok(verifier)
+        if self.keys.failed_just_now() {
+            return Err(unauthenticated());
+        }
+        let asked = Instant::now();
+        let fetched =
+            Self::fetch_verifier_sync(&self.source, &self.issuer, &self.audience, self.require_env);
+        self.keys.settle(asked, fetched)
     }
 
     async fn current_verifier_async(&self) -> Result<Arc<TokenVerifier>, Refusal> {
@@ -411,17 +511,21 @@ impl JwksVerifier {
         if let Some(verifier) = self.cached_fresh() {
             return Ok(verifier);
         }
+        if self.keys.failed_just_now() {
+            return Err(unauthenticated());
+        }
+        let asked = Instant::now();
         let source = self.source.clone();
         let issuer = self.issuer.clone();
         let audience = self.audience.clone();
         let require_env = self.require_env;
-        let verifier = tokio::task::spawn_blocking(move || {
+        let fetched = tokio::task::spawn_blocking(move || {
             Self::fetch_verifier_sync(&source, &issuer, &audience, require_env)
         })
         .await
-        .map_err(|_join| unauthenticated())??;
-        self.store_cached(&verifier);
-        Ok(verifier)
+        .map_err(|_join| unauthenticated())
+        .flatten();
+        self.keys.settle(asked, fetched)
     }
 }
 
@@ -454,20 +558,6 @@ fn fetch_http_text(url: &str, max_bytes: u64) -> Result<String, String> {
         return Err(format!("response exceeded {max_bytes}-byte limit"));
     }
     String::from_utf8(buf).map_err(|err| format!("response is not UTF-8: {err}"))
-}
-
-pub struct ResolvedCaller {
-    pub actor: Option<LocalActor>,
-    pub via_jwt: bool,
-}
-
-impl ResolvedCaller {
-    fn signed(principal: &Principal) -> Self {
-        Self {
-            actor: Some(LocalActor::from_principal(principal)),
-            via_jwt: true,
-        }
-    }
 }
 
 pub struct PrincipalResolver {
@@ -520,60 +610,72 @@ impl PrincipalResolver {
                 .is_some_and(|token| token.admits(scope))
     }
 
-    pub async fn resolve_async(
+    pub async fn lease_async(
         &self,
         req: &HttpRequest,
         scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<Option<LocalActor>, Refusal> {
-        self.resolve_caller_async(req, scope, now_secs)
-            .await
-            .map(|caller| caller.actor)
-    }
-
-    pub async fn resolve_caller_async(
-        &self,
-        req: &HttpRequest,
-        scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<ResolvedCaller, Refusal> {
+        (now_secs, end): (u64, LeaseEnd),
+    ) -> Result<AuthLease, Refusal> {
         match self.presented(req, scope)? {
-            Presented::Asserted(actor) => Ok(ResolvedCaller {
-                actor,
-                via_jwt: false,
-            }),
-            Presented::Signed(jwks, token) => {
-                let principal = jwks.verify_async(token, scope, now_secs).await?;
-                Ok(ResolvedCaller::signed(&principal))
-            }
+            Presented::Dev(actor) => Ok(AuthLease::dev(actor, now_secs)),
+            Presented::Shared(actor, version) => Ok(AuthLease::shared(actor, version, now_secs)),
+            Presented::Signed(jwks, token) => jwks
+                .verify_async(token, scope, (now_secs, end))
+                .await
+                .map(AuthLease::signed),
         }
     }
 
-    pub fn resolve(
+    pub fn lease(
         &self,
         req: &HttpRequest,
         scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<Option<LocalActor>, Refusal> {
-        self.resolve_caller(req, scope, now_secs)
-            .map(|caller| caller.actor)
+        (now_secs, end): (u64, LeaseEnd),
+    ) -> Result<AuthLease, Refusal> {
+        match self.presented(req, scope)? {
+            Presented::Dev(actor) => Ok(AuthLease::dev(actor, now_secs)),
+            Presented::Shared(actor, version) => Ok(AuthLease::shared(actor, version, now_secs)),
+            Presented::Signed(jwks, token) => jwks
+                .verify(token, scope, (now_secs, end))
+                .map(AuthLease::signed),
+        }
     }
 
-    pub fn resolve_caller(
-        &self,
-        req: &HttpRequest,
-        scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<ResolvedCaller, Refusal> {
-        match self.presented(req, scope)? {
-            Presented::Asserted(actor) => Ok(ResolvedCaller {
-                actor,
-                via_jwt: false,
+    #[must_use]
+    pub fn stands(&self, lease: &AuthLease, now_secs: u64) -> bool {
+        self.evidence(lease).stands(now_secs)
+    }
+
+    pub(crate) fn evidence<'a>(&self, lease: &'a AuthLease) -> Evidence<'a> {
+        let keys = self
+            .jwks
+            .as_ref()
+            .filter(|_| lease.is_signed())
+            .and_then(|jwks| jwks.keys.current());
+        let authority = Authority {
+            dev: self.dev_token.is_some(),
+            shared: self.static_token.as_ref().and_then(StaticToken::version),
+            keys: keys.as_ref().map(|(keys, age)| {
+                let age_ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+                (keys.as_ref(), age_ms)
             }),
-            Presented::Signed(jwks, token) => {
-                let principal = jwks.verify(token, scope, now_secs)?;
-                Ok(ResolvedCaller::signed(&principal))
-            }
+        };
+        lease.evidence(&authority)
+    }
+
+    pub(crate) fn names_callers_in_headers(&self, token: &str) -> bool {
+        self.dev_token.is_some()
+            || self
+                .static_token
+                .as_ref()
+                .is_some_and(|shared| shared.verify(token))
+    }
+
+    pub fn keep_keys(&self) {
+        if let Some(jwks) = &self.jwks
+            && jwks.cached_fresh().is_none()
+        {
+            jwks.renew_ahead();
         }
     }
 
@@ -591,14 +693,15 @@ impl PrincipalResolver {
         if let Some(secret) = &self.dev_token {
             return match presented {
                 Some(token) if constant_time_eq(secret.as_bytes(), token.as_bytes()) => {
-                    Ok(Presented::Asserted(extract_header_actor(req)?))
+                    Ok(Presented::Dev(extract_header_actor(req)?))
                 }
                 Some(_) | None => Err(unauthenticated()),
             };
         }
         if let Some(shared) = &self.static_token
             && let Some(token) = presented
-            && shared.verify_for_scope(token, scope)
+            && shared.admits(scope)
+            && let Some(version) = shared.version_of(token)
         {
             let actor = extract_header_actor(req)?
                 .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
@@ -611,7 +714,7 @@ impl PrincipalResolver {
                     "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
                 ));
             }
-            return Ok(Presented::Asserted(actor));
+            return Ok(Presented::Shared(actor, version));
         }
         let (Some(jwks), Some(token)) = (&self.jwks, bearer) else {
             return Err(unauthenticated());
@@ -634,14 +737,15 @@ impl PrincipalResolver {
 }
 
 enum Presented<'a> {
-    Asserted(Option<LocalActor>),
+    Dev(Option<LocalActor>),
+    Shared(Option<LocalActor>, u64),
     Signed(&'a JwksVerifier, &'a str),
 }
 
 fn unauthenticated() -> Refusal {
     Refusal::new(
         StatusCode::UNAUTHORIZED,
-        "auth.unauthenticated",
+        codes::UNAUTHENTICATED,
         "authentication required",
         "supply a valid host bearer token or dev session token",
     )
@@ -750,6 +854,15 @@ mod tests {
     use crate::authz::{AccessRequest, Authorizer as _, Operation};
     use crate::policy::{PolicyEngine, with_actor};
 
+    fn asked_by(
+        resolver: &PrincipalResolver,
+        request: &HttpRequest,
+        scope: &CellScope,
+    ) -> Result<Option<LocalActor>, Refusal> {
+        let lease = resolver.lease(request, scope, (0, LeaseEnd::WithLeeway))?;
+        Ok(lease.actor().map(|actor| (**actor).clone()))
+    }
+
     #[test]
     fn reveal_never_drops_duplicate_or_non_ascii_version_headers()
     -> Result<(), http::header::InvalidHeaderValue> {
@@ -819,7 +932,7 @@ mod tests {
         };
         let resolver = PrincipalResolver::serve(Some(token), None)?;
         assert!(matches!(
-            resolver.resolve(&request, &scope, 0),
+            asked_by(&resolver, &request, &scope),
             Ok(Some(actor)) if !actor.verified
         ));
         Ok(())
@@ -870,8 +983,7 @@ mod tests {
                 body: String::new(),
             };
             let resolved = |resolver: &PrincipalResolver| {
-                resolver
-                    .resolve(&request, &scope, 0)
+                asked_by(resolver, &request, &scope)
                     .ok()
                     .flatten()
                     .map(|actor| (actor.user_id, actor.actor_kind))
@@ -901,7 +1013,7 @@ mod tests {
                 named.map(|kind| (trimmed.to_owned(), kind))
             );
             if trimmed == "service:bot" {
-                assert!(matches!(alone.resolve(&request, &scope, 0), Ok(Some(actor))
+                assert!(matches!(asked_by(&alone, &request, &scope), Ok(Some(actor))
                     if actor.actor_kind == ActorKind::Service && actor.is_legacy_static_key() && !actor.verified));
             }
         }
@@ -925,7 +1037,7 @@ mod tests {
             headers,
             body: String::new(),
         };
-        assert!(matches!(resolver.resolve(&ok_req, &scope, 0), Ok(None)));
+        assert!(matches!(asked_by(&resolver, &ok_req, &scope), Ok(None)));
         let mut asserted = ok_req;
         for (name, value) in [("x-norn-actor", "c1"), ("x-norn-roles", "cashier")] {
             asserted
@@ -933,7 +1045,7 @@ mod tests {
                 .insert(name.to_owned(), vec![value.to_owned()]);
         }
         assert!(matches!(
-            resolver.resolve(&asserted, &scope, 0),
+            asked_by(&resolver, &asserted, &scope),
             Ok(Some(actor)) if !actor.verified
         ));
 
@@ -949,7 +1061,7 @@ mod tests {
             headers: bad_headers,
             body: String::new(),
         };
-        assert!(resolver.resolve(&bad_req, &scope, 0).is_err());
+        assert!(asked_by(&resolver, &bad_req, &scope).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 mod activity;
 #[cfg(all(test, feature = "native"))]
 mod changes;
+mod disclosure;
 #[cfg(all(test, feature = "native"))]
 mod one_time;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
@@ -8,6 +9,7 @@ pub(crate) mod scenario;
 #[cfg(all(test, feature = "native"))]
 mod set_limit;
 mod shown;
+mod sign_ins;
 mod startup;
 pub mod timers;
 
@@ -48,6 +50,8 @@ use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
 use crate::scope::{CellScope, ScopeQuery};
 use crate::view_routes::opening::{NornRevealedViews, REVEAL_VIEWS_PATH, reveal_views};
 use crate::view_routes::{NornViewRows, VIEW_PREFIX, query_view};
+
+pub use disclosure::DISCLOSURE_AUTHORITY_HEADER;
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
 
@@ -164,6 +168,7 @@ pub struct CellRuntime<E: SqlEngine> {
     installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
+    opening: disclosure::Opening,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -472,6 +477,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
+            opening: disclosure::Opening::new(),
         })
     }
 
@@ -746,12 +752,36 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.host.open_for((person, operator, reason))
     }
 
+    pub fn end_sign_ins(
+        &self,
+        person: &str,
+        (operator, reason): (&str, &str),
+        at_secs: u64,
+    ) -> Result<norn_cell::SignInsEnded, Refusal> {
+        self.host.end_sign_ins((person, operator, reason), at_secs)
+    }
+
     pub fn admission(&self, actor: Option<&LocalActor>) -> Result<HttpResponse, Refusal> {
         let actor = actor
             .filter(|actor| actor.verified && actor.is_valid())
             .ok_or_else(crate::authz::read_denied)?;
-        with_actor(Some(actor), || self.host.cell().map(drop))?;
-        Ok(HttpResponse::json(200, "{}".to_owned()))
+        let authority = with_actor(Some(actor), || {
+            self.host.cell().map(drop)?;
+            Ok::<_, Refusal>(self.disclosure_authority(actor))
+        })?;
+        Ok(disclosure::with_authority(
+            HttpResponse::json(200, "{}".to_owned()),
+            authority,
+        ))
+    }
+
+    pub fn search_changes(
+        &self,
+        followed: Option<&norn_cell::search::Followed>,
+    ) -> Result<norn_cell::search::SearchChanges, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let cell = self.host.cell()?;
+        crate::privacy::cell_disclosure::search_changes(cell.owner(), &self.scope().key(), followed)
     }
 
     pub fn project_batch(
@@ -779,7 +809,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                 scope,
                 actor: Some(&actor.user_id),
                 operation: Operation::QueryStorage,
-            })
+            })?;
+            self.host.cell().map(drop)
         })?;
         let keys: Vec<(String, String)> = serde_json::from_str(&request.body)
             .map_err(|_err| Refusal::invalid("invalid projection keys"))?;
@@ -789,14 +820,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         {
             return Err(Refusal::invalid("invalid projection batch size"));
         }
-        let revision = || -> Result<ProjectionRevision, Refusal> {
-            let rules = self.rules();
-            let unavailable = || Refusal::host("projection revision unavailable");
-            Ok((
-                self.head_commit_seq().ok_or_else(unavailable)?,
-                rules.model.ok_or_else(unavailable)?,
-                rules.policy.ok_or_else(unavailable)?,
-            ))
+        let revision = || -> Result<(ProjectionRevision, Option<String>), Refusal> {
+            with_actor(Some(actor), || {
+                let rules = self.rules();
+                let unavailable = || Refusal::host("projection revision unavailable");
+                let head = self.host.cell()?.owner().read().head_commit_seq();
+                let pin = (
+                    head.map_err(|_err| unavailable())?,
+                    rules.model.ok_or_else(unavailable)?,
+                    rules.policy.ok_or_else(unavailable)?,
+                );
+                Ok((pin, self.disclosure_authority(actor)))
+            })
         };
         let pin = revision()?;
         let query = ScopeQuery {
@@ -814,7 +849,11 @@ impl<E: SqlEngine> CellRuntime<E> {
         if pin != revision()? {
             return Err(crate::object_routes::snapshot_moved());
         }
-        Ok(encode_json_result(Ok((pin, rows))))
+        let (pin, authority) = pin;
+        Ok(disclosure::with_authority(
+            encode_json_result(Ok((pin, rows))),
+            authority,
+        ))
     }
 
     pub fn get_object(
@@ -1225,6 +1264,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
+        }
+        if path == sign_ins::END_SIGN_INS_PATH {
+            return self.dispatch_end_sign_ins(req, scope, params, actor);
         }
         if path == timers::TIMERS_PATH {
             return self.dispatch_timers(req, scope, params, actor);

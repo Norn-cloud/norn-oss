@@ -118,6 +118,11 @@ impl<E: SqlEngine> HostStore<E> {
         read(&self.conn)
     }
 
+    pub fn ledger_head(&self) -> Result<Option<(u64, String)>, CellError> {
+        self.read().check_live()?;
+        crate::export_journal::head_hash(&self.conn)
+    }
+
     pub fn require_cell_id(&self, expected: &CellId) -> Result<(), CellError> {
         let found = self.cell_id()?;
         if found.as_ref() == Some(expected) {

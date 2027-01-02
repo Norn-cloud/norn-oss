@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
+use norn_ir::canonical::nfc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use transparency_sha2::{Digest as _, Sha256};
 
 use crate::codec::canonical_json;
 
+use super::follow::Followed;
 use super::revision_core::{advance_deletion, retains_deletion};
 use super::segment::is_valid_segment_id;
 use super::types::{AnalyzerPin, EmbeddingPin, SearchError};
@@ -39,6 +41,18 @@ pub struct SearchManifest {
     pub segments: Vec<SegmentManifestEntry>,
     #[serde(with = "tombstones_serde")]
     pub tombstones: BTreeMap<(String, String), u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followed: Option<Followed>,
+    #[serde(default, skip_serializing_if = "unbuilt")]
+    pub rebuilds: u64,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+const fn unbuilt(rebuilds: &u64) -> bool {
+    *rebuilds == 0
 }
 
 impl SearchManifest {
@@ -90,10 +104,21 @@ impl SearchManifest {
         Ok(())
     }
 
+    pub fn check_analyzer(&self) -> Result<(), SearchError> {
+        let running = AnalyzerPin::default();
+        if self.analyzer == running {
+            return Ok(());
+        }
+        Err(SearchError::PinMismatch(format!(
+            "the index was written with analyzer {} {}, this release reads words with {} {}: compact the index to write it again",
+            self.analyzer.name, self.analyzer.version, running.name, running.version
+        )))
+    }
+
     #[must_use]
     pub fn is_tombstoned(&self, object_type: &str, object_id: &str, version: u64) -> bool {
         self.tombstones
-            .get(&(object_type.to_owned(), object_id.to_owned()))
+            .get(&composed_key(object_type, object_id))
             .is_some_and(|tomb_version| version <= *tomb_version)
     }
 
@@ -103,7 +128,7 @@ impl SearchManifest {
         object_id: impl Into<String>,
         version: u64,
     ) {
-        let key = (object_type.into(), object_id.into());
+        let key = composed_key(&object_type.into(), &object_id.into());
         let deleted = advance_deletion(self.tombstones.get(&key).copied(), version);
         self.tombstones.insert(key, deleted);
     }
@@ -149,22 +174,38 @@ impl SearchManifest {
                 "manifest tenant or world scope changed across generations".to_owned(),
             ));
         }
-        if next.frontier_commit_seq < self.frontier_commit_seq {
+        let keeps_a_segment = next.segments.iter().any(|entry| {
+            self.segments
+                .iter()
+                .any(|old| old.object_path == entry.object_path)
+        });
+        let rebuilt = self.rebuilds.checked_add(1) == Some(next.rebuilds);
+        if next.rebuilds != self.rebuilds && (!rebuilt || keeps_a_segment) {
+            return Err(SearchError::InvalidManifest(
+                "a rebuild counts up by one and keeps no segment".to_owned(),
+            ));
+        }
+        if !rebuilt && next.frontier_commit_seq < self.frontier_commit_seq {
             return Err(SearchError::InvalidManifest(format!(
                 "manifest frontier_commit_seq regressed from {} to {}",
                 self.frontier_commit_seq, next.frontier_commit_seq
             )));
         }
         for (key, deleted) in &self.tombstones {
-            if !retains_deletion(*deleted, next.tombstones.get(key).copied()) {
+            if !rebuilt && !retains_deletion(*deleted, next.tombstones.get(key).copied()) {
                 return Err(SearchError::InvalidManifest(
                     "a recorded deletion was dropped or lowered across generations".to_owned(),
                 ));
             }
         }
-        if next.analyzer != self.analyzer || next.embedding != self.embedding {
+        if next.embedding != self.embedding {
             return Err(SearchError::PinMismatch(
-                "analyzer or embedding pin changed across manifest generations".to_owned(),
+                "embedding pin changed across manifest generations".to_owned(),
+            ));
+        }
+        if next.analyzer != self.analyzer && keeps_a_segment {
+            return Err(SearchError::PinMismatch(
+                "analyzer pin changed while a segment written with the old one stays".to_owned(),
             ));
         }
         Ok(())
@@ -241,10 +282,15 @@ struct TombstoneEntry {
     version: u64,
 }
 
+#[must_use]
+pub fn composed_key(object_type: &str, object_id: &str) -> (String, String) {
+    (nfc(object_type), nfc(object_id))
+}
+
 fn recorded_deletions(entries: Vec<TombstoneEntry>) -> BTreeMap<(String, String), u64> {
     let mut map = BTreeMap::new();
     for entry in entries {
-        let key = (entry.object_type, entry.object_id);
+        let key = composed_key(&entry.object_type, &entry.object_id);
         let deleted = advance_deletion(map.get(&key).copied(), entry.version);
         map.insert(key, deleted);
     }

@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{
     ArtifactEnvelope, ConsumptionMode, EntityRoot, InterfaceDef, Lifecycle, ObjectTypeDef,
-    ObjectTypeExtension, PropertyId, ScopeRef, effective_lifecycles_with_interfaces,
+    ObjectTypeExtension, PropertyId, PropertyTypeDef, ScopeRef,
+    effective_lifecycles_with_interfaces,
 };
 
 use crate::entity_artifacts::{Decoded, decode_v2};
@@ -15,6 +16,7 @@ pub struct ConsumptionIndex {
     objects: BTreeMap<String, ObjectTypeDef>,
     interfaces: BTreeMap<String, InterfaceDef>,
     extensions: Vec<(ScopeRef, ObjectTypeExtension)>,
+    property_types: Vec<PropertyTypeDef>,
 }
 
 impl ConsumptionIndex {
@@ -23,6 +25,7 @@ impl ConsumptionIndex {
         let mut objects = BTreeMap::new();
         let mut interfaces = BTreeMap::new();
         let mut extensions = Vec::new();
+        let mut property_types = Vec::new();
         for artifact in pool {
             if let Decoded::Root(root) = decode_v2(artifact) {
                 match *root {
@@ -39,7 +42,10 @@ impl ConsumptionIndex {
                     EntityRoot::V2Extension(ext) => {
                         extensions.push((artifact.scope.clone(), ext.object_type_extension));
                     }
-                    EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {}
+                    EntityRoot::V2PropertyTypes(shared) => {
+                        property_types.extend(shared.property_types);
+                    }
+                    EntityRoot::V2Markings(_) => {}
                 }
             }
         }
@@ -47,6 +53,7 @@ impl ConsumptionIndex {
             objects,
             interfaces,
             extensions,
+            property_types,
         }
     }
 
@@ -134,6 +141,7 @@ impl ConsumptionIndex {
         effective_lifecycles_with_interfaces(
             &|key| self.objects.get(key),
             &|key| self.interfaces.get(key),
+            &self.property_types,
             &ext_refs,
             name,
         )

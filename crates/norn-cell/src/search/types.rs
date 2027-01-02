@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::canonical::nfc_cow;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -191,16 +192,22 @@ impl FilterPredicate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct AnalyzerPin {
     pub name: String,
     pub version: u32,
 }
 
+impl PartialEq for AnalyzerPin {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version && nfc_cow(&self.name) == nfc_cow(&other.name)
+    }
+}
+
 impl Default for AnalyzerPin {
     fn default() -> Self {
         Self {
-            name: "unicode_alnum_lower".to_owned(),
+            name: "folded_words".to_owned(),
             version: 1,
         }
     }
@@ -213,11 +220,18 @@ pub enum VectorMetric {
     DotProduct,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct EmbeddingPin {
     pub model_id: String,
     pub dims: u32,
     pub metric: VectorMetric,
+}
+
+impl PartialEq for EmbeddingPin {
+    fn eq(&self, other: &Self) -> bool {
+        (self.dims, self.metric) == (other.dims, other.metric)
+            && nfc_cow(&self.model_id) == nfc_cow(&other.model_id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

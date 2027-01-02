@@ -1209,6 +1209,10 @@
       "message": "مُعدِّل حفظ الكمية لا يتوازن عندما تشير مفاتيحه إلى الخلية نفسها: {$detail}",
       "review": "needs_review"
     },
+    "law.conservation.unbalanced": {
+      "message": "مُعدِّل حفظ الكمية لا يوازن التأثيرات الموقّعة إلى الصفر: {$detail}",
+      "review": "needs_review"
+    },
     "law.example.mismatch": {
       "message": "حكم مثال القانون يختلف عن المتوقع: {$detail}",
       "review": "needs_review"

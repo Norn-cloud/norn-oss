@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
+use hegel::generators as gs;
+use norn_testkit::finite::check_property;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt as _};
@@ -16,16 +18,13 @@ use tempfile::TempDir;
 
 use crate::hegel_support::{TestCase, cases, draw};
 
+use super::governed::SearchSnapshot;
+use super::legacy_writer::SegmentBuilder;
 use super::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
-use super::scoring::{
-    AuthorizedCorpus, PostingBlockRef, canonical_query_terms, rrf_fuse, score_bm25_block_max_wand,
-    score_bm25_exhaustive, term_bucket,
-};
-use super::segment::{
-    BlockKind, DocMetaBlock, DocMetaEntry, EncodedSegment, PostingBlock, PostingBlockSummary,
-    PostingDirBlock, SegmentBuildConfig, SegmentBuilder, StoredDocFields, doc_meta_label,
-    posting_dir_label, posting_label,
-};
+use super::scoring::{AuthorizedCorpus, rrf_fuse};
+use super::sealed::SealedSegment;
+use super::segment::{DocMetaBlock, DocMetaEntry, StoredDocFields};
+use super::segment_reader::{Ready, SegmentHost};
 use super::store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest};
 use super::types::{
     AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
@@ -33,6 +32,33 @@ use super::types::{
 };
 
 const ONE_MIB: u64 = 1_048_576;
+
+#[derive(Clone, Copy, Debug)]
+enum Format {
+    Packed,
+    Old,
+}
+
+const BOTH: [(Format, Format); 2] = [(Format::Old, Format::Packed), (Format::Packed, Format::Old)];
+
+fn seal(format: Format, id: &str, docs: &[SearchDocument]) -> SealedSegment {
+    seal_under(AnalyzerPin::default(), format, id, docs)
+}
+
+fn seal_under(
+    analyzer: AnalyzerPin,
+    format: Format,
+    id: &str,
+    docs: &[SearchDocument],
+) -> SealedSegment {
+    let pin = default_embedding_pin();
+    match format {
+        Format::Packed => SealedSegment::build(id, &analyzer, Some(&pin), docs).expect("packed"),
+        Format::Old => SegmentBuilder::build(id, analyzer, Some(pin), docs)
+            .expect("old format")
+            .into(),
+    }
+}
 
 fn run_async<F: Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
@@ -86,6 +112,8 @@ fn base_manifest(
     frontier_commit_seq: u64,
 ) -> SearchManifest {
     SearchManifest {
+        followed: None,
+        rebuilds: 0,
         format: MANIFEST_FORMAT.to_owned(),
         generation: 1,
         parent_manifest_sha256: None,
@@ -333,18 +361,11 @@ fn non_interference_queries() -> Vec<(&'static str, SearchQuery)> {
 
 async fn publish_single_segment_store(
     docs: &[SearchDocument],
-    config: SegmentBuildConfig,
+    format: Format,
 ) -> (Arc<InMemory>, DisaggregatedSearchStore, LoadedManifest) {
     let mem = Arc::new(InMemory::new());
     let search_store = new_store(&mem, "org-test/search", None);
-    let encoded = SegmentBuilder::build_with_config(
-        "seg-01",
-        AnalyzerPin::default(),
-        Some(default_embedding_pin()),
-        docs,
-        config,
-    )
-    .expect("build segment");
+    let encoded = seal(format, "seg-01", docs);
     let seg_entry = search_store
         .publish_segment(&encoded)
         .await
@@ -355,6 +376,39 @@ async fn publish_single_segment_store(
         .await
         .expect("publish initial manifest");
     (mem, search_store, loaded)
+}
+
+#[test]
+fn an_index_under_older_word_rules_answers_only_after_compaction() {
+    check_property([Format::Packed, Format::Old], |format| {
+        run_async(async {
+            let older = AnalyzerPin {
+                name: "unicode_alnum_lower".to_owned(),
+                version: 1,
+            };
+            let docs = authorized_fixture_docs();
+            let store = new_store(&Arc::new(InMemory::new()), "org-test/search", None);
+            let sealed = seal_under(older.clone(), format, "seg-01", &docs);
+            let entry = store.publish_segment(&sealed).await.unwrap();
+            let pin = Some(default_embedding_pin());
+            let manifest = SearchManifest {
+                analyzer: older,
+                ..base_manifest(pin, vec![entry], 50)
+            };
+            let loaded = store.advance_manifest(None, &manifest).await.unwrap();
+            let (_, query) = non_interference_queries().remove(0);
+            let visible = bind_segment_docs(0, &docs);
+            let refused = store.query_hybrid(&manifest, &visible, &query).await;
+            assert!(matches!(refused, Err(SearchError::PinMismatch(_))));
+            let compacted = store.compact_segments(&loaded, "seg-02").await.unwrap();
+            let manifest = compacted.manifest();
+            assert_eq!(manifest.analyzer, AnalyzerPin::default());
+            let snapshot = SearchSnapshot::open(&store, manifest).await.unwrap();
+            let visible = bind_segment_docs(0, &snapshot.live_documents(&store).await.unwrap());
+            let found = store.query_hybrid(manifest, &visible, &query).await;
+            assert_ne!(found.unwrap().hits, []);
+        });
+    });
 }
 
 fn partial_search_queries() -> [SearchQuery; 6] {
@@ -450,59 +504,64 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
             partial.embedding = Some(vec![0.0, 0.0, 0.1, 0.9]);
         }
 
-        let config = SegmentBuildConfig {
-            posting_block_size: 2,
-            ..SegmentBuildConfig::default()
-        };
-        let (_mem_a, store_a, loaded_a) = publish_single_segment_store(&sparse_docs, config).await;
-        let (_mem_b, store_b, loaded_b) = publish_single_segment_store(&changed_docs, config).await;
+        for (left_format, right_format) in BOTH {
+            let (_mem_a, store_a, loaded_a) =
+                publish_single_segment_store(&sparse_docs, left_format).await;
+            let (_mem_b, store_b, loaded_b) =
+                publish_single_segment_store(&changed_docs, right_format).await;
 
-        let mut visibility = VisibilitySet::empty();
-        let partial_restricted = BTreeSet::from(["secret_note".to_owned(), "status".to_owned()]);
-        bind_doc(&mut visibility, 0, &sparse_docs[0], &partial_restricted);
-        bind_doc(&mut visibility, 0, &sparse_docs[1], &BTreeSet::new());
+            let mut visibility = VisibilitySet::empty();
+            let partial_restricted =
+                BTreeSet::from(["secret_note".to_owned(), "status".to_owned()]);
+            bind_doc(&mut visibility, 0, &sparse_docs[0], &partial_restricted);
+            bind_doc(&mut visibility, 0, &sparse_docs[1], &BTreeSet::new());
 
-        let queries = partial_search_queries();
-        for (index, query) in queries.iter().enumerate() {
-            let left = store_a
-                .query_hybrid(loaded_a.manifest(), &visibility, query)
+            let queries = partial_search_queries();
+            for (index, query) in queries.iter().enumerate() {
+                let left = store_a
+                    .query_hybrid(loaded_a.manifest(), &visibility, query)
+                    .await
+                    .expect("query sparse document");
+                let right = store_b
+                    .query_hybrid(loaded_b.manifest(), &visibility, query)
+                    .await
+                    .expect("query changed hidden fields");
+                assert_responses_bit_identical(
+                    &left,
+                    &right,
+                    &format!("partial field mode {index}"),
+                );
+                assert!(left.hits.iter().all(|hit| {
+                    hit.object_id != "partial"
+                        || (query.mode == SearchMode::Trigram && query.filters.is_empty())
+                }));
+                assert!(!left.hits.iter().any(|hit| {
+                    hit.snippet
+                        .as_deref()
+                        .is_some_and(|s| s.contains("queryword"))
+                }));
+            }
+
+            let public_text = SearchQuery {
+                mode: SearchMode::Trigram,
+                text: None,
+                vector: None,
+                substring: Some("publicable".to_owned()),
+                filters: vec![],
+                top_k: 5,
+                include_snippets: true,
+            };
+            let positive = store_b
+                .query_hybrid(loaded_b.manifest(), &visibility, &public_text)
                 .await
-                .expect("query sparse document");
-            let right = store_b
-                .query_hybrid(loaded_b.manifest(), &visibility, query)
-                .await
-                .expect("query changed hidden fields");
-            assert_responses_bit_identical(&left, &right, &format!("partial field mode {index}"));
-            assert!(left.hits.iter().all(|hit| {
-                hit.object_id != "partial"
-                    || (query.mode == SearchMode::Trigram && query.filters.is_empty())
-            }));
-            assert!(!left.hits.iter().any(|hit| {
+                .expect("visible partial field search");
+            assert!(positive.hits.iter().any(|hit| hit.object_id == "partial"));
+            assert!(!positive.hits.iter().any(|hit| {
                 hit.snippet
                     .as_deref()
                     .is_some_and(|s| s.contains("queryword"))
             }));
         }
-
-        let public_text = SearchQuery {
-            mode: SearchMode::Trigram,
-            text: None,
-            vector: None,
-            substring: Some("publicable".to_owned()),
-            filters: vec![],
-            top_k: 5,
-            include_snippets: true,
-        };
-        let positive = store_b
-            .query_hybrid(loaded_b.manifest(), &visibility, &public_text)
-            .await
-            .expect("visible partial field search");
-        assert!(positive.hits.iter().any(|hit| hit.object_id == "partial"));
-        assert!(!positive.hits.iter().any(|hit| {
-            hit.snippet
-                .as_deref()
-                .is_some_and(|s| s.contains("queryword"))
-        }));
     });
 }
 
@@ -657,40 +716,40 @@ fn hidden_document_non_interference_across_all_modes() {
         let mut mixed_docs = auth_docs.clone();
         mixed_docs.extend(hidden_adversarial_docs(5, 50));
 
-        let config = SegmentBuildConfig {
-            posting_block_size: 4,
-            ..SegmentBuildConfig::default()
-        };
-        let (_mem_a, store_a, loaded_a) = publish_single_segment_store(&auth_docs, config).await;
-        let (_mem_b, store_b, loaded_b) = publish_single_segment_store(&mixed_docs, config).await;
+        for (left_format, right_format) in BOTH {
+            let (_mem_a, store_a, loaded_a) =
+                publish_single_segment_store(&auth_docs, left_format).await;
+            let (_mem_b, store_b, loaded_b) =
+                publish_single_segment_store(&mixed_docs, right_format).await;
 
-        let mut visibility = bind_segment_docs(0, &auth_docs);
-        let inv01_restricted = BTreeSet::from(["secret_note".to_owned(), "status".to_owned()]);
-        bind_doc(&mut visibility, 0, &auth_docs[0], &inv01_restricted);
+            let mut visibility = bind_segment_docs(0, &auth_docs);
+            let inv01_restricted = BTreeSet::from(["secret_note".to_owned(), "status".to_owned()]);
+            bind_doc(&mut visibility, 0, &auth_docs[0], &inv01_restricted);
 
-        for (label, query) in non_interference_queries() {
-            let res_a = store_a
-                .query_hybrid(loaded_a.manifest(), &visibility, &query)
-                .await
-                .expect("query index A");
-            let res_b = store_b
-                .query_hybrid(loaded_b.manifest(), &visibility, &query)
-                .await
-                .expect("query index B");
-            assert_responses_bit_identical(&res_a, &res_b, label);
-            for hit in &res_b.hits {
-                assert!(
-                    !hit.object_id.starts_with("hidden-"),
-                    "{label}: hidden doc leaked: {}",
-                    hit.object_id
-                );
-                if hit.object_id == "inv-01"
-                    && let Some(snippet) = hit.snippet.as_deref()
-                {
+            for (label, query) in non_interference_queries() {
+                let res_a = store_a
+                    .query_hybrid(loaded_a.manifest(), &visibility, &query)
+                    .await
+                    .expect("query index A");
+                let res_b = store_b
+                    .query_hybrid(loaded_b.manifest(), &visibility, &query)
+                    .await
+                    .expect("query index B");
+                assert_responses_bit_identical(&res_a, &res_b, label);
+                for hit in &res_b.hits {
                     assert!(
-                        !snippet.contains("restricted audit key"),
-                        "{label}: denied field leaked into snippet"
+                        !hit.object_id.starts_with("hidden-"),
+                        "{label}: hidden doc leaked: {}",
+                        hit.object_id
                     );
+                    if hit.object_id == "inv-01"
+                        && let Some(snippet) = hit.snippet.as_deref()
+                    {
+                        assert!(
+                            !snippet.contains("restricted audit key"),
+                            "{label}: denied field leaked into snippet"
+                        );
+                    }
                 }
             }
         }
@@ -703,8 +762,7 @@ fn search_totals_count_only_disclosed_documents() {
         let auth_docs = authorized_fixture_docs();
         let mut docs = auth_docs.clone();
         docs.extend(hidden_adversarial_docs(5, 20));
-        let (_mem, store, loaded) =
-            publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
+        let (_mem, store, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
         let query = SearchQuery {
             mode: SearchMode::Bm25Wand,
             text: Some("quantum".to_owned()),
@@ -730,8 +788,7 @@ fn search_totals_count_only_disclosed_documents() {
 fn search_never_matches_a_withheld_field() {
     run_async(async {
         let docs = authorized_fixture_docs();
-        let (_mem, store, loaded) =
-            publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
+        let (_mem, store, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
         let query = SearchQuery {
             mode: SearchMode::Trigram,
             text: None,
@@ -759,6 +816,96 @@ fn search_never_matches_a_withheld_field() {
     });
 }
 
+#[hegel::test(cases(24))]
+fn a_filter_answers_as_if_other_records_were_hidden(tc: TestCase) {
+    let draws: Vec<(bool, &str, &str)> = (0..70)
+        .map(|_| {
+            (
+                tc.draw(gs::booleans()),
+                tc.draw(gs::sampled_from(vec!["open", "closed", "held"])),
+                tc.draw(gs::sampled_from(vec!["apollo", "apollo apollo", "gemini"])),
+            )
+        })
+        .collect();
+    let values = tc.draw(gs::sampled_from(vec![
+        vec!["open"],
+        vec!["open", "held"],
+        vec!["lost"],
+    ]));
+    let field = "status".to_owned();
+    let filter = match values.as_slice() {
+        [value] => FilterPredicate::Eq {
+            field,
+            value: (*value).to_owned(),
+        },
+        _ => FilterPredicate::In {
+            field,
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+        },
+    };
+    run_async(async {
+        let docs: Vec<SearchDocument> = (0..)
+            .zip(&draws)
+            .map(|(doc_id, (_, status, title))| {
+                make_doc(DocSpec {
+                    doc_id,
+                    object_type: "Report",
+                    object_id: &format!("doc-{doc_id:02}"),
+                    version: 1,
+                    commit_seq: 1,
+                    title,
+                    secret_note: "mission",
+                    status,
+                    embedding: vec![
+                        1.0,
+                        f32::from(u8::try_from(doc_id).expect("small")),
+                        0.0,
+                        0.0,
+                    ],
+                })
+            })
+            .collect();
+        let readable = docs.iter().zip(&draws).filter(|(_, (shown, _, _))| *shown);
+        let readable: Vec<SearchDocument> = readable.map(|(doc, _)| doc.clone()).collect();
+        let mut matching = readable.clone();
+        matching.retain(|doc| values.contains(&doc.filter_fields["status"].as_str()));
+        for format in [Format::Packed, Format::Old] {
+            let (_mem, store, loaded) = publish_single_segment_store(&docs, format).await;
+            for mode in [
+                SearchMode::Bm25Wand,
+                SearchMode::Bm25Exhaustive,
+                SearchMode::Trigram,
+                SearchMode::Vector,
+                SearchMode::HybridRrf,
+            ] {
+                let mut query = SearchQuery {
+                    mode,
+                    text: Some("apollo mission".to_owned()),
+                    vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                    substring: Some("gemini".to_owned()),
+                    filters: vec![filter.clone()],
+                    top_k: 70,
+                    include_snippets: false,
+                };
+                let filtered = store
+                    .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &readable), &query)
+                    .await
+                    .expect("filtered");
+                query.filters.clear();
+                let hidden = store
+                    .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &matching), &query)
+                    .await
+                    .expect("hidden");
+                assert_responses_bit_identical(&filtered, &hidden, "filter");
+                assert_eq!(
+                    filtered.total_hits,
+                    u64::try_from(filtered.hits.len()).expect("count")
+                );
+            }
+        }
+    });
+}
+
 #[test]
 fn search_scopes_do_not_share_cached_blocks() {
     run_async(async {
@@ -780,13 +927,7 @@ fn search_scopes_do_not_share_cached_blocks() {
             ("org-c/search", &docs[..3]),
         ] {
             let store = new_store(&mem, scope, Some(shared.path().to_path_buf()));
-            let encoded = SegmentBuilder::build(
-                "seg-01",
-                AnalyzerPin::default(),
-                Some(default_embedding_pin()),
-                owned,
-            )
-            .expect("build segment");
+            let encoded = seal(Format::Packed, "seg-01", owned);
             let entry = store
                 .publish_segment(&encoded)
                 .await
@@ -810,139 +951,160 @@ fn search_scopes_do_not_share_cached_blocks() {
                 Ok(expected),
                 "{scope} was served cached blocks of another scope"
             );
+            let unshared = new_store(&mem, scope, None);
+            unshared
+                .query_hybrid(loaded.manifest(), &bind_segment_docs(0, owned), &query)
+                .await
+                .expect("query without a shared cache");
+            assert!(unshared.stats().remote_gets > 0, "{scope} read nothing");
             assert_eq!(
-                store.stats().cache_hits,
-                0,
+                store.stats(),
+                unshared.stats(),
                 "{scope} reused a block from another scope"
             );
         }
     });
 }
 
-fn build_wand_parity_docs() -> (Vec<SearchDocument>, VisibilitySet, SegmentBuildConfig) {
-    let mut docs = Vec::new();
-    let mut visibility = VisibilitySet::empty();
-    for doc_id in 0..40_u32 {
-        let text = if doc_id < 4 {
-            "apollo apollo apollo apollo apollo rocket rocket".to_owned()
-        } else {
-            let filler = "noise ".repeat(40);
-            format!("apollo {filler} mission")
-        };
-        let id = format!("doc-{doc_id:02}");
-        let doc = make_doc(DocSpec {
-            doc_id,
-            object_type: "Report",
-            object_id: &id,
-            version: 1,
-            commit_seq: u64::from(doc_id),
-            title: &text,
-            secret_note: "",
-            status: "published",
-            embedding: vec![1.0, 0.0, 0.0, 0.0],
-        });
-        bind_doc(&mut visibility, 0, &doc, &BTreeSet::new());
-        docs.push(doc);
-    }
-    let config = SegmentBuildConfig {
-        posting_block_size: 4,
-        ..SegmentBuildConfig::default()
-    };
-    (docs, visibility, config)
+struct Recorded<'a> {
+    store: &'a DisaggregatedSearchStore,
+    reads: std::sync::Mutex<Vec<(String, std::ops::Range<u64>)>>,
 }
 
-#[test]
-fn block_max_wand_matches_exhaustive_oracle_and_skips_blocks() {
-    let (docs, visibility, config) = build_wand_parity_docs();
-    let encoded = SegmentBuilder::build_with_config(
-        "seg-wand",
-        AnalyzerPin::default(),
-        Some(default_embedding_pin()),
-        &docs,
-        config,
-    )
-    .expect("build wand parity segment");
+impl SegmentHost for Recorded<'_> {
+    async fn read(
+        &self,
+        object_path: &str,
+        digest: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, SearchError> {
+        let read = (object_path.to_owned(), range.clone());
+        self.reads.lock().expect("reads").push(read);
+        self.store.read(object_path, digest, range).await
+    }
 
-    let (meta_idx, _entry) = encoded
-        .toc
-        .find_block(BlockKind::DocMeta, doc_meta_label())
-        .expect("doc_meta");
-    let doc_meta: DocMetaBlock = encoded
-        .decode_block_json(meta_idx)
-        .expect("decode doc_meta");
-    let corpus = AuthorizedCorpus::resolve(
-        &[&doc_meta],
-        &[BTreeMap::new()],
-        &BTreeMap::new(),
-        &visibility,
-        &SearchQuery {
-            mode: SearchMode::Bm25Wand,
-            text: Some("apollo rocket".to_owned()),
-            vector: None,
-            substring: None,
-            filters: Vec::new(),
-            top_k: 5,
-            include_snippets: false,
-        },
-    );
+    fn held(&self, _object_path: &str, _digest: &str, _part: &str) -> Option<Ready> {
+        None
+    }
 
-    let query_terms = canonical_query_terms("apollo rocket");
-    let mut dir_terms: BTreeMap<String, Vec<PostingBlockSummary>> = BTreeMap::new();
-    for (term, _tf) in &query_terms {
-        let bucket = term_bucket(term, encoded.toc.term_buckets);
-        if let Some((idx, _entry)) = encoded
-            .toc
-            .find_block(BlockKind::PostingDir, &posting_dir_label(bucket))
-        {
-            let dir: PostingDirBlock = encoded.decode_block_json(idx).expect("decode dir");
-            if let Some(list) = dir.terms.get(term) {
-                dir_terms.insert(term.clone(), list.clone());
+    fn hold(&self, _path: &str, _digest: &str, _part: &str, _bytes: usize, _value: Ready) {}
+
+    fn refuse(&self, object_path: &str, digest: &str, range: std::ops::Range<u64>) {
+        self.store.refuse(object_path, digest, range);
+    }
+}
+
+#[hegel::test(cases(4))]
+fn what_a_caller_may_read_never_changes_which_parts_are_read(tc: TestCase) {
+    let hidden: Vec<bool> = tc.draw(gs::vecs(gs::booleans()).min_size(8).max_size(8));
+    run_async(async {
+        let docs: Vec<SearchDocument> = (0..400)
+            .map(|doc_id| {
+                make_doc(DocSpec {
+                    doc_id,
+                    object_type: "Report",
+                    object_id: &format!("doc-{doc_id:05}"),
+                    version: 1,
+                    commit_seq: 1,
+                    title: &format!("apollo mission {} unique{doc_id}", "noise ".repeat(20)),
+                    secret_note: "classified",
+                    status: if doc_id % 2 == 0 {
+                        "published"
+                    } else {
+                        "draft"
+                    },
+                    embedding: vec![1.0, 0.0, 0.0, 0.0],
+                })
+            })
+            .collect();
+        for format in [Format::Packed, Format::Old] {
+            let (_mem, store, loaded) = publish_single_segment_store(&docs, format).await;
+            let mut partial = bind_segment_docs(0, &docs);
+            for (doc, _) in docs
+                .iter()
+                .zip(hidden.iter().cycle())
+                .filter(|(_, hidden)| **hidden)
+            {
+                partial.revoke_doc(&doc.object_type, &doc.object_id);
+            }
+            let callers = [bind_segment_docs(0, &docs), partial, VisibilitySet::empty()];
+            for (mode, top_k) in [
+                (SearchMode::Bm25Wand, 5),
+                (SearchMode::Bm25Wand, 0),
+                (SearchMode::Bm25Exhaustive, 5),
+            ] {
+                let query = SearchQuery {
+                    mode,
+                    text: Some("apollo classified unique399".to_owned()),
+                    vector: None,
+                    substring: None,
+                    filters: vec![FilterPredicate::Eq {
+                        field: "status".to_owned(),
+                        value: "published".to_owned(),
+                    }],
+                    top_k,
+                    include_snippets: false,
+                };
+                let mut seen = Vec::new();
+                for visibility in &callers {
+                    let host = Recorded {
+                        store: &store,
+                        reads: std::sync::Mutex::default(),
+                    };
+                    let snapshot = SearchSnapshot::open(&host, loaded.manifest())
+                        .await
+                        .expect("snapshot");
+                    let readable = snapshot.readable(visibility);
+                    snapshot
+                        .answer(&host, &readable, &query)
+                        .await
+                        .expect("answer");
+                    let mut another = loaded.manifest().clone();
+                    another.record_tombstone("Report", "doc-00000", 1);
+                    let moved = SearchSnapshot::open(&host, &another)
+                        .await
+                        .expect("snapshot");
+                    assert_eq!(
+                        moved.answer(&host, &readable, &query).await,
+                        Err(SearchError::SnapshotMoved)
+                    );
+                    seen.push(host.reads.into_inner().expect("reads"));
+                }
+                assert_ne!(seen[0].len(), 0);
+                assert_eq!(seen[0], seen[1]);
+                assert_eq!(seen[0], seen[2]);
             }
         }
-    }
-    let summary_storage: Vec<Vec<(usize, PostingBlockSummary)>> = query_terms
-        .iter()
-        .map(|(term, _tf)| {
-            dir_terms
-                .get(term)
-                .map_or_default(|list| list.iter().map(|s| (0_usize, s.clone())).collect())
-        })
-        .collect();
-    let summary_refs: Vec<Vec<(usize, &PostingBlockSummary)>> = summary_storage
-        .iter()
-        .map(|list| list.iter().map(|(seg, sum)| (*seg, sum)).collect())
-        .collect();
-
-    let loader = |block_ref: PostingBlockRef| -> Result<PostingBlock, SearchError> {
-        encoded.decode_block_json(block_ref.block_idx)
-    };
-    let exhaustive = score_bm25_exhaustive(&corpus, &query_terms, &summary_refs, 3, loader)
-        .expect("exhaustive bm25");
-    let wand = score_bm25_block_max_wand(&corpus, &query_terms, &summary_refs, 3, loader)
-        .expect("wand bm25");
-
-    assert_eq!(exhaustive.total_hits, wand.total_hits, "total_hits parity");
-    assert_eq!(exhaustive.hits.len(), wand.hits.len(), "top_k len parity");
-    assert!(
-        wand.blocks_skipped_wand > 0,
-        "expected WAND to skip low-upper-bound posting blocks"
-    );
-    for (a, b) in exhaustive.hits.iter().zip(wand.hits.iter()) {
-        assert_eq!(a.object_type, b.object_type, "type parity");
-        assert_eq!(a.object_id, b.object_id, "id parity");
-        assert_eq!(a.version, b.version, "version parity");
-        assert_eq!(a.score.to_bits(), b.score.to_bits(), "score bit parity");
-    }
+    });
 }
 
 #[test]
 fn disaggregated_store_wand_skips_remote_posting_blocks() {
     run_async(async {
-        let (docs, visibility, config) = build_wand_parity_docs();
-        let (_mem, store, loaded) = publish_single_segment_store(&docs, config).await;
-
-        let wand_query = SearchQuery {
-            mode: SearchMode::Bm25Wand,
+        let docs: Vec<SearchDocument> = (0..600)
+            .map(|doc_id| {
+                let text = if doc_id < 4 {
+                    "apollo apollo apollo apollo apollo rocket rocket".to_owned()
+                } else {
+                    format!("apollo {} mission", "noise ".repeat(40))
+                };
+                make_doc(DocSpec {
+                    doc_id,
+                    object_type: "Report",
+                    object_id: &format!("doc-{doc_id:03}"),
+                    version: 1,
+                    commit_seq: 1,
+                    title: &text,
+                    secret_note: "",
+                    status: "published",
+                    embedding: vec![1.0, 0.0, 0.0, 0.0],
+                })
+            })
+            .collect();
+        let (_mem, store, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
+        let visibility = bind_segment_docs(0, &docs);
+        let mut query = SearchQuery {
+            mode: SearchMode::Bm25Exhaustive,
             text: Some("apollo rocket".to_owned()),
             vector: None,
             substring: None,
@@ -950,33 +1112,20 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             top_k: 3,
             include_snippets: false,
         };
-        let exhaustive_query = SearchQuery {
-            mode: SearchMode::Bm25Exhaustive,
-            ..wand_query.clone()
-        };
-
-        let prior_skips = store.stats().blocks_skipped_wand;
-        let wand_res = store
-            .query_hybrid(loaded.manifest(), &visibility, &wand_query)
+        let full = store
+            .query_hybrid(loaded.manifest(), &visibility, &query)
             .await
-            .expect("store wand query");
-        let exh_res = store
-            .query_hybrid(loaded.manifest(), &visibility, &exhaustive_query)
+            .expect("full ranking");
+        assert_eq!(store.stats().blocks_skipped_wand, 0);
+        query.mode = SearchMode::Bm25Wand;
+        let pruned = store
+            .query_hybrid(loaded.manifest(), &visibility, &query)
             .await
-            .expect("store exhaustive query");
-
-        assert!(store.stats().blocks_skipped_wand > prior_skips);
-        assert!(
-            serde_json::to_value(&wand_res)
-                .expect("search response")
-                .get("blocks_skipped_wand")
-                .is_none()
-        );
-        assert!(
-            store.stats().blocks_skipped_wand > 0,
-            "store stats must record skipped WAND blocks"
-        );
-        assert_responses_bit_identical(&wand_res, &exh_res, "store_wand_vs_exhaustive");
+            .expect("pruned ranking");
+        assert!(store.stats().blocks_skipped_wand > 0);
+        let public = serde_json::to_value(&pruned).expect("search response");
+        assert!(public.get("blocks_skipped_wand").is_none());
+        assert_responses_bit_identical(&pruned, &full, "pruned ranking");
     });
 }
 
@@ -1036,20 +1185,8 @@ async fn publish_two_segment_fixture(
     store: &DisaggregatedSearchStore,
 ) -> (LoadedManifest, VisibilitySet) {
     let (seg1_docs, seg2_docs) = two_segment_docs();
-    let enc1 = SegmentBuilder::build(
-        "seg-1",
-        AnalyzerPin::default(),
-        Some(default_embedding_pin()),
-        &seg1_docs,
-    )
-    .expect("build seg-1");
-    let enc2 = SegmentBuilder::build(
-        "seg-2",
-        AnalyzerPin::default(),
-        Some(default_embedding_pin()),
-        &seg2_docs,
-    )
-    .expect("build seg-2");
+    let enc1 = seal(Format::Old, "seg-1", &seg1_docs);
+    let enc2 = seal(Format::Packed, "seg-2", &seg2_docs);
     let e1 = store.publish_segment(&enc1).await.expect("publish seg-1");
     let e2 = store.publish_segment(&enc2).await.expect("publish seg-2");
 
@@ -1106,7 +1243,7 @@ fn cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones() {
         assert_eq!(d1_hit.version, 2, "latest version of d1 must win");
 
         store_a.cache().wipe().expect("wipe disposable cache");
-        assert_eq!(store_a.cache().cached_bytes(), 0, "cache wiped cleanly");
+        assert_eq!(store_a.cache().bytes_used(), 0, "cache wiped cleanly");
 
         let store_b = new_store(&mem, "restart-test", Some(temp_b.path().to_path_buf()));
         let reloaded = store_b
@@ -1126,8 +1263,7 @@ fn cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones() {
 fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
     run_async(async {
         let docs = authorized_fixture_docs();
-        let (_mem, store, loaded) =
-            publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
+        let (_mem, store, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
 
         let mut visibility = bind_segment_docs(0, &docs);
         let query = SearchQuery {
@@ -1168,7 +1304,7 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
             .filter(|doc| doc.object_id != "inv-01")
             .collect();
         let (_mem_clean, clean_store, clean_loaded) =
-            publish_single_segment_store(&without_inv01, SegmentBuildConfig::default()).await;
+            publish_single_segment_store(&without_inv01, Format::Packed).await;
         let oracle = clean_store
             .query_hybrid(clean_loaded.manifest(), &visibility, &query)
             .await
@@ -1285,54 +1421,55 @@ fn compaction_keeps_tombstones_and_cas_conflict_fails_closed(tc: TestCase) {
 fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
     run_async(async {
         let docs = authorized_fixture_docs();
-        let (mem, _writer, loaded) =
-            publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
-
-        let seg_entry = &loaded.manifest().segments[0];
-        let path = ObjectPath::from(seg_entry.object_path.as_str());
-        let mut raw = mem
-            .get(&path)
-            .await
-            .expect("read segment")
-            .bytes()
-            .await
-            .expect("segment bytes")
-            .to_vec();
-
-        let decoded = EncodedSegment::decode_from_bytes(raw.clone()).expect("decode segment");
-        let (_idx, posting_entry) = decoded
-            .toc
-            .find_block(BlockKind::Posting, &posting_label("quantum", 0))
-            .expect("quantum posting block");
-        let corrupt_offset = usize::try_from(posting_entry.offset).expect("offset fits usize");
-        raw[corrupt_offset] ^= 0x01;
-        mem.put(&path, raw.into())
-            .await
-            .expect("overwrite with corrupted block");
-
-        let reader = new_store(&mem, "org-test/search", None);
-        let visibility = bind_segment_docs(0, &docs);
-        let query = SearchQuery {
-            mode: SearchMode::Bm25Wand,
-            text: Some("quantum".to_owned()),
-            vector: None,
-            substring: None,
-            filters: vec![],
-            top_k: 5,
-            include_snippets: false,
-        };
-        let err = reader
-            .query_hybrid(loaded.manifest(), &visibility, &query)
-            .await
-            .expect_err("corrupted posting block must fail closed");
-        assert!(
-            matches!(err, SearchError::DigestMismatch { .. }),
-            "expected DigestMismatch, got {err:?}"
-        );
-        assert!(
-            reader.stats().corrupt_rejections >= 1,
-            "corrupt_rejections counter must increment"
-        );
+        for format in [Format::Packed, Format::Old] {
+            let (mem, writer, loaded) = publish_single_segment_store(&docs, format).await;
+            let entry = &loaded.manifest().segments[0];
+            SearchSnapshot::open(&writer, loaded.manifest())
+                .await
+                .expect("first open keeps the segment");
+            let mut recounted = loaded.manifest().clone();
+            recounted.segments[0].doc_count += 1;
+            let opened = SearchSnapshot::open(&writer, &recounted).await;
+            assert!(matches!(opened, Err(SearchError::InvalidSegment(_))));
+            let mut relabelled = loaded.manifest().clone();
+            relabelled.segments[0].toc_sha256 = "0".repeat(64);
+            let opened = SearchSnapshot::open(&writer, &relabelled).await;
+            assert!(matches!(opened, Err(SearchError::DigestMismatch { .. })));
+            let path = ObjectPath::from(entry.object_path.as_str());
+            let good = mem.get(&path).await.expect("segment").bytes().await;
+            let good = good.expect("segment bytes").to_vec();
+            let header_end = usize::try_from(entry.header_len).expect("header") + 8;
+            for at in [
+                8,
+                header_end - 1,
+                header_end,
+                good.len() / 2,
+                good.len() - 1,
+            ] {
+                let mut raw = good.clone();
+                raw[at] ^= 1;
+                mem.put(&path, raw.into()).await.expect("overwrite");
+                let reader = new_store(&mem, "org-test/search", None);
+                let query = SearchQuery {
+                    mode: SearchMode::HybridRrf,
+                    text: Some("quantum".to_owned()),
+                    vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                    substring: Some("quantum".to_owned()),
+                    filters: vec![],
+                    top_k: 5,
+                    include_snippets: true,
+                };
+                let visibility = bind_segment_docs(0, &docs);
+                let answer = reader
+                    .query_hybrid(loaded.manifest(), &visibility, &query)
+                    .await;
+                assert!(
+                    matches!(answer, Err(SearchError::DigestMismatch { .. })),
+                    "tampered segment bytes must fail verification, byte {at}: {answer:?}"
+                );
+                assert!(reader.stats().corrupt_rejections >= 1);
+            }
+        }
     });
 }
 
@@ -1340,8 +1477,7 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
 fn vector_dimension_mismatch_fails_closed() {
     run_async(async {
         let docs = authorized_fixture_docs();
-        let (_mem, store, loaded) =
-            publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
+        let (_mem, store, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
         let visibility = bind_segment_docs(0, &docs[..1]);
         let bad_query = SearchQuery {
             mode: SearchMode::Vector,
@@ -1413,15 +1549,14 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
         status: "open",
         embedding: vec![1.0, 0.0, 0.0, 0.0],
     })];
-    let bad_seg = SegmentBuilder::build("../escape", AnalyzerPin::default(), None, &docs);
+    let bad_seg = SealedSegment::build("../escape", &AnalyzerPin::default(), None, &docs);
     assert!(
         matches!(bad_seg, Err(SearchError::InvalidSegment(_))),
         "segment_id with path traversal must fail"
     );
 
     run_async(async {
-        let (_mem, store, loaded) =
-            publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
+        let (_mem, store, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
 
         let mut traversal_manifest = loaded.manifest().clone();
         traversal_manifest.segments[0].object_path = "search/org-1/../other/seg.nsg2".to_owned();
@@ -1499,6 +1634,24 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
                 accepted || matches!(outcome, Err(SearchError::InvalidManifest(_))),
                 "{outcome:?}"
             );
+            next.rebuilds = base.rebuilds.saturating_add(1);
+            let kept = base.validate_advance(&next);
+            assert!(
+                matches!(kept, Err(SearchError::InvalidManifest(_))),
+                "a rebuild that keeps a segment is refused, got {kept:?}"
+            );
+            next.segments.clear();
+            assert_eq!(base.validate_advance(&next), Ok(()), "{key:?} rebuilt");
+            let counted_out = SearchManifest {
+                rebuilds: u64::MAX,
+                ..base.clone()
+            };
+            let mut next = counted_out.next_generation(5).expect("successor");
+            next.tombstones.clear();
+            assert!(
+                counted_out.validate_advance(&next).is_err(),
+                "a counter at its end is no rebuild"
+            );
         }
 
         let mut repeated = serde_json::to_value(&base).expect("manifest json");
@@ -1517,40 +1670,70 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
 
 #[test]
 fn corrupt_disk_cache_is_rejected_without_promoting_to_memory() {
-    let temp = TempDir::new().expect("create cache tempdir");
-    let cache = DisposableSearchCache::new(ONE_MIB, Some(temp.path().to_path_buf()));
-    let good = b"verified-block-payload";
-    let expected = super::segment::sha256_hex(good);
-    cache.put("seg/block-0", good);
-    assert_eq!(cache.entry_count(), 1, "seeded in-memory entry");
-
-    let mut blk_files: Vec<std::path::PathBuf> = std::fs::read_dir(temp.path())
-        .expect("read cache dir")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("blk"))
-        .collect();
-    assert_eq!(blk_files.len(), 1, "expected one spilled block file");
-    let blk_path = blk_files.pop().expect("block path");
-    std::fs::write(&blk_path, b"tampered-disk-bytes").expect("tamper disk file");
-
-    let cold_cache = DisposableSearchCache::new(ONE_MIB, Some(temp.path().to_path_buf()));
-    let res = cold_cache.get_verified("seg/block-0", &expected);
-    assert!(res.is_err(), "tampered disk file must fail verification");
-    assert_eq!(
-        cold_cache.entry_count(),
-        0,
-        "corrupt disk bytes must never be promoted into memory"
-    );
-    assert_eq!(
-        cold_cache.cached_bytes(),
-        0,
-        "cached_bytes must remain zero after rejecting corrupt disk file"
-    );
-    assert!(
-        !blk_path.exists(),
-        "corrupt disk cache file should be evicted from disk"
-    );
+    run_async(async {
+        let docs = authorized_fixture_docs();
+        let (mem, _writer, loaded) = publish_single_segment_store(&docs, Format::Packed).await;
+        let (visibility, temp) = (bind_segment_docs(0, &docs), TempDir::new().expect("dir"));
+        let [query, ..] = partial_search_queries();
+        let open = || new_store(&mem, "org-test/search", Some(temp.path().to_path_buf()));
+        let ask = async |store: &DisaggregatedSearchStore| {
+            store
+                .query_hybrid(loaded.manifest(), &visibility, &query)
+                .await
+        };
+        let wanted = ask(&open()).await.expect("first answer");
+        let files: Vec<_> = std::fs::read_dir(temp.path())
+            .expect("cache dir")
+            .map(|entry| entry.expect("cache file").path())
+            .collect();
+        assert_ne!(files.len(), 0);
+        let sizes = |files: &[std::path::PathBuf]| -> Vec<u64> {
+            let len = |file: &std::path::PathBuf| std::fs::metadata(file).expect("size").len();
+            files.iter().map(len).collect()
+        };
+        let whole = sizes(&files);
+        for file in &files {
+            std::fs::write(file, b"cut").expect("cut short");
+        }
+        let repaired = open();
+        assert_eq!(
+            repaired.cache().disk_bytes_used(),
+            sizes(&files).iter().sum::<u64>()
+        );
+        assert_eq!(
+            ask(&repaired).await.expect("cut files are replaced"),
+            wanted
+        );
+        assert_eq!(sizes(&files), whole);
+        assert_eq!(
+            repaired.cache().disk_bytes_used(),
+            whole.iter().sum::<u64>()
+        );
+        let reopened = DisposableSearchCache::new(ONE_MIB, Some(temp.path().to_path_buf()));
+        assert_eq!(reopened.disk_bytes_used(), whole.iter().sum::<u64>());
+        let small = DisposableSearchCache::new(0, Some(temp.path().join("none")));
+        let small =
+            DisaggregatedSearchStore::new(Arc::<InMemory>::clone(&mem), "org-test/search", small);
+        assert_eq!(ask(&small).await.expect("no cache"), wanted);
+        assert_eq!(small.cache().disk_bytes_used(), 0);
+        assert!(!temp.path().join("none").exists());
+        for file in &files {
+            let mut bytes = std::fs::read(file).expect("cache file");
+            bytes[20] ^= 1;
+            std::fs::write(file, bytes).expect("tamper");
+        }
+        let store = open();
+        assert!(
+            matches!(ask(&store).await, Err(SearchError::DigestMismatch { .. })),
+            "tampered disk file must fail verification"
+        );
+        assert_eq!(
+            (store.cache().entry_count(), store.cache().bytes_used()),
+            (0, 0)
+        );
+        assert_eq!(files.iter().filter(|file| file.exists()).count(), 0);
+        assert_eq!(ask(&store).await.expect("read again"), wanted);
+    });
 }
 
 #[test]
@@ -1653,13 +1836,13 @@ impl Shelf {
     }
 
     async fn write(&mut self, doc: &SearchDocument) {
-        let encoded = SegmentBuilder::build(
-            self.segment_id(),
-            AnalyzerPin::default(),
-            Some(default_embedding_pin()),
-            std::slice::from_ref(doc),
-        )
-        .expect("segment");
+        let id = self.segment_id();
+        let format = if self.segments.is_multiple_of(2) {
+            Format::Old
+        } else {
+            Format::Packed
+        };
+        let encoded = seal(format, &id, std::slice::from_ref(doc));
         let entry = self
             .store
             .publish_segment(&encoded)
@@ -1689,21 +1872,10 @@ impl Shelf {
 
     async fn answer(&self, written: &Written) -> SearchResponse {
         let mut greatest = BTreeMap::new();
-        for (segment, entry) in self.loaded.manifest().segments.iter().enumerate() {
-            let bytes = self
-                .mem
-                .get(&ObjectPath::from(entry.object_path.as_str()))
-                .await
-                .expect("segment")
-                .bytes()
-                .await
-                .expect("segment bytes");
-            let decoded = EncodedSegment::decode_from_bytes(bytes.to_vec()).expect("decode");
-            let (block, _entry) = decoded
-                .toc
-                .find_block(BlockKind::DocMeta, doc_meta_label())
-                .expect("document block");
-            let metas: DocMetaBlock = decoded.decode_block_json(block).expect("documents");
+        let snapshot = SearchSnapshot::open(&self.store, self.loaded.manifest())
+            .await
+            .expect("snapshot");
+        for (segment, metas) in snapshot.metas().into_iter().enumerate() {
             for meta in metas.docs {
                 let rank = (meta.version, meta.commit_seq, segment, meta.doc_id);
                 let held = greatest.entry(meta.object_id).or_insert(rank);
@@ -1730,6 +1902,63 @@ impl Shelf {
             .await
             .expect("search")
     }
+}
+
+#[hegel::test(cases(12))]
+fn a_deletion_finds_its_record_however_its_id_is_composed(tc: TestCase) {
+    let forms = ["caf\u{e9}", "cafe\u{301}"];
+    let pins = forms.map(|model_id| EmbeddingPin {
+        model_id: model_id.to_owned(),
+        ..default_embedding_pin()
+    });
+    assert_eq!(pins[0], pins[1]);
+    let [written, deleted, asked] = [0, 1, 2].map(|_| forms[draw(&tc, 0..2_usize)]);
+    run_async(async {
+        let mut shelf = Shelf::open().await;
+        let mut doc = make_doc(DocSpec {
+            doc_id: 0,
+            object_type: "Doc",
+            object_id: written,
+            version: 1,
+            commit_seq: 1,
+            title: written,
+            secret_note: "",
+            status: written,
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+        });
+        shelf.write(&doc).await;
+        doc.object_id = forms[0].to_owned();
+        let mut visibility = VisibilitySet::empty();
+        bind_doc(&mut visibility, 0, &doc, &BTreeSet::new());
+        let queries = [SearchMode::Bm25Wand, SearchMode::Trigram].map(|mode| SearchQuery {
+            mode,
+            text: Some(asked.to_owned()),
+            vector: None,
+            substring: Some(asked.to_owned()),
+            filters: vec![FilterPredicate::Eq {
+                field: "status".to_owned(),
+                value: asked.to_owned(),
+            }],
+            top_k: 5,
+            include_snippets: true,
+        });
+        for total in [1, 0] {
+            for query in &queries {
+                let found = shelf
+                    .store
+                    .query_hybrid(shelf.loaded.manifest(), &visibility, query)
+                    .await
+                    .expect("search");
+                assert_eq!(found.total_hits, total);
+                for hit in found.hits {
+                    assert_eq!(hit.snippet, Some(format!("title: {written}")));
+                }
+            }
+            shelf
+                .advance(|next| next.record_tombstone("Doc", deleted, 1))
+                .await;
+        }
+    });
 }
 
 #[hegel::test(cases(96))]

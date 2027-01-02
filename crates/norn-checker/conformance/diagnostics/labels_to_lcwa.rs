@@ -16,6 +16,7 @@ decls! {
     "law.conservation.alias_bound", T3, Error, "conservation writer has more key-aliasing cases than the checker enumerates: {detail}", "0.2.0";
     "law.conservation.alias_unlowerable", T3, Error, "conservation writer may write one row through coordinates the checker cannot reconcile: {detail}", "0.2.0";
     "law.conservation.key_alias", T3, Error, "conservation writer does not balance when its keys name one cell: {detail}", "0.2.0";
+    "law.conservation.unbalanced", T3, Error, "conservation writer does not balance signed effects to zero: {detail}", "0.2.0";
     "law.example.mismatch", T2, Error, "a law example's verdict differs from its expectation: {detail}", "0.2.0";
     "law.example.unsupported", T2, Error, "a law example cannot be evaluated on one value: {detail}", "0.2.0";
     "law.exception.cycle", T3, Error, "law exception overrides chain never reaches its law", "0.2.0";

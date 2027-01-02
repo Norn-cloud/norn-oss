@@ -239,6 +239,12 @@ store_dto! {
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
+    pub struct SignInsEnded {
+        pub person: String, pub operator: String, pub reason: String,
+        pub at_secs: u64, pub revocation_epoch: u64,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
     pub struct RefusedAcceptance {
         pub action_id: String, pub object_type: String, pub key: String,
         pub version: u64, pub actor: String,
@@ -429,6 +435,23 @@ impl EmergencyAccess {
     pub fn from_ledger_event(event: &Value) -> Option<Self> {
         let mut fields = event.as_object()?.clone();
         if fields.remove("type")?.as_str() != Some(EMERGENCY_ACCESS) {
+            return None;
+        }
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+pub(crate) const SIGN_INS_ENDED: &str = "access.sign_ins_ended";
+
+impl SignInsEnded {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event(SIGN_INS_ENDED, self)
+    }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        let mut fields = event.as_object()?.clone();
+        if fields.remove("type")?.as_str() != Some(SIGN_INS_ENDED) {
             return None;
         }
         norn_ir::runtime::decode(&Value::Object(fields)).ok()
@@ -1126,7 +1149,8 @@ impl<E: SqlEngine> HostStore<E> {
         let model = Model::from_snapshot(
             &self.model.definitions_snapshot(),
             self.model.stated_markings(),
-        )?;
+        )?
+        .recorded_as(self.model.model_hash())?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
@@ -1155,6 +1179,13 @@ impl<E: SqlEngine> HostStore<E> {
         scope: &str,
         mut source: impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
     ) -> Result<Self, CellError> {
+        let model = match Self::read_active_definitions(&conn)? {
+            Some(_) => match definition_by_version(&conn, 1)? {
+                Some(provisioned) => model.recorded_as(&provisioned.model_hash)?,
+                None => model,
+            },
+            None => model,
+        };
         let identity = hash_json(&(scope, model.model_hash(), model.ddl_hash(), input))?;
         let mut store = Self::unverified(conn, model);
         validate_store_format(&store.conn)?;
@@ -1167,7 +1198,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .and_then(|r| r.definition_install)
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
             let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
-            store.model = Model::from_snapshot(&install.model, &stated)?;
+            store.model = Model::from_snapshot(&install.model, &stated)?
+                .recorded_as(&install.installed.model_hash)?;
             store
                 .transparency
                 .replace(crate::transparency::load(&store.conn)?);
@@ -1555,6 +1587,16 @@ impl<E: SqlEngine> HostStore<E> {
         )
     }
 
+    fn as_recorded(conn: &E, model: Model) -> Result<Model, CellError> {
+        if model.hash_without_interface_lifecycles().is_none() {
+            return Ok(model);
+        }
+        match Self::read_active_definitions(conn)? {
+            Some(active) => model.recorded_as(&active.model_hash),
+            None => Ok(model),
+        }
+    }
+
     pub(crate) fn open_admitted(
         conn: E,
         model: Model,
@@ -1564,6 +1606,7 @@ impl<E: SqlEngine> HostStore<E> {
     ) -> Result<Self, CellError> {
         model.validate_identity_profile()?;
         validate_store_format(&conn)?;
+        let model = Self::as_recorded(&conn, model)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
         let (verified, fork, installed) = store.conn.transaction(|| {
@@ -1892,6 +1935,7 @@ impl<E: SqlEngine> HostStore<E> {
             logical_time: input.installed_at,
             ..CommitBatch::default()
         };
+        let candidate_model = self.readmitted(candidate_model, input)?;
         let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
         #[cfg(test)]
         let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
@@ -1927,6 +1971,18 @@ impl<E: SqlEngine> HostStore<E> {
         }
     }
 
+    fn readmitted(
+        &self,
+        candidate: Model,
+        input: &InstalledDefinitionInput,
+    ) -> Result<Model, CellError> {
+        if input.readmission.is_some() {
+            Self::as_recorded(&self.conn, candidate)
+        } else {
+            Ok(candidate)
+        }
+    }
+
     pub(crate) fn check_definitions_inner(
         &self,
         candidate_model: &Model,
@@ -1935,6 +1991,7 @@ impl<E: SqlEngine> HostStore<E> {
         scope: Option<&str>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.read().check_live()?;
+        let candidate_model = &self.readmitted(candidate_model.clone(), input)?;
         let install = DefinitionInstallContext {
             candidate_model,
             input,

@@ -41,9 +41,47 @@ a configured store. The router and the selected actor both check current
 authority. Legacy static keys cannot authorize storage requests.
 
 Search and analytics require explicit `orgId` and `environmentId`. Raw analytics,
-indexing, raw manifests and compaction require admin or owner. Search checks
+raw manifests and compaction require admin or owner. Search checks
 each live document against the main world's cell projection before scoring.
-A stale, masked, withheld or mismatched row contributes no hits.
+A stale, withheld or mismatched row contributes no hits. A record with a masked
+or withheld field is still found by its open text. If the index holds that
+field, only a substring search finds the record.
+
+The search index follows its workspace. Each `POST /v2/search/query` first
+fetches what was saved since the last one. If that isn't done within two
+seconds, the query gets a 503 with `search.catching_up`. Send it again: the
+index goes on in the background. If the index can't be updated, for example
+because the disk is full, the code is `search.index_unavailable` and the log
+names the reason. `search.snapshot_moved` means that records or the index
+changed during the search; send it again. A first search, new definitions, a
+restored workspace, a new version of the word rules, damaged index files or
+many deletions start a full rebuild, and large workspaces answer 503 until it
+is done. A query that finds a damaged, cut or lost file can get a 500 or 503,
+and the next one starts the rebuild. Parts of a file that the server already
+holds in memory stay correct, so their damage shows only after a restart or once
+they leave memory. If `manifest.json` itself is damaged,
+every query gets `search.index_unavailable` until the folder that holds it is
+removed. The next query then builds the index again. A query can take longer
+while small parts of the index are being merged or an admin runs
+`POST /v2/search/compact`.
+
+Text fields are searched, and choice fields can be used in filters. Marked
+fields, and records that only some people may know about, stay out of the
+index. A record without text fields is not found, and neither is one that was
+deleted and saved again under another type with marked fields. One record adds
+at most 256 KB, counting its field names; fields beyond that are not found.
+Filters match values up to 256 bytes. Text that is changed, deleted or marked
+later is no longer found, but its old copy can stay in `NORN_LAKE_DIR` until
+the index is rebuilt or compacted. Words match in any letter case and with or
+without Latin accents and Arabic vowel marks.
+
+An admin can run `POST /v2/search/index` without a body to bring the index up
+to date before anyone searches. It takes no documents, because nothing but the
+workspace itself writes to the index.
+`GET /v2/search/manifest` no longer names records.
+
+Compaction still checks `build_config`, but segments now choose their own block
+sizes, so its values have no effect.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.
@@ -104,6 +142,12 @@ with code 1013. While the switch is off, the cell itself closes a connection
 with code 1008. An open connection keeps its cell awake. Every 20 seconds the
 router checks both sides and closes the connection when the browser or the
 cell has been silent for 90 seconds.
+
+Answers that several connections share are kept in memory. Above 256 MiB for
+the whole runner, the answers used least are dropped and read again when
+needed. `NORN_LIVE_CACHE_MIB` sets another limit, from 1 to 65536. Answers that
+open connections are following are always kept, so memory can go above the
+limit.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.
@@ -177,8 +221,8 @@ machine, never beside the runner.
 
 | Runner setting | Meaning |
 | --- | --- |
-| `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine. |
-| `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. |
+| `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine, and never use a name twice. |
+| `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. The first key is the current one. |
 | `NORN_HOME_ENFORCED` | `true`: refuse to act without a certificate. The runner does not start without a name and a key. `false` or unset: a cell that has none acts as before, and no forks can be made. |
 
 `SETTINGS` is a JSON file with `endpoint`, `deployment`, `signingKey` (32 random
@@ -198,7 +242,24 @@ runner that does not enforce certificates refuses to fork.
 | --- | --- |
 | `norn-homes SETTINGS fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS]` | Makes a fork. `WORLD` is 32 random hex digits. Running it again returns the same fork. |
 | `norn-homes SETTINGS list ORG/ENV` | Lists the cell's forks and their stage. |
+| `norn-homes SETTINGS rehome OLD_DEPLOYMENT [ORG/ENV] [--apply]` | Gives cells from another deployment name a certificate for this one. Lists them first; `--apply` does it. |
 | `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
+
+To change the signing key:
+
+1. Update `norn-homes` first, then every runner.
+2. Stop `watch`. Set `NORN_HOME_KEYS=NEW,OLD` on every runner and restart them.
+3. Put the new key in `SETTINGS` and start `watch`. It signs every cell, agent and fork again.
+4. Run `norn-homes SETTINGS sweep` until it reports nothing certified, finished or failed. Then set `NORN_HOME_KEYS=NEW`.
+
+After you restore the whole engine from a backup:
+
+1. Stop the original engine and its runners for good. A restored cell is the same as its original, so nothing else can tell them apart. Two that both hold certificates both run timers and send work.
+2. Choose a new deployment name. Set it on every runner and in `SETTINGS` before any runner connects to the restored engine. Cells with an older certificate now refuse to act.
+3. Run `norn-homes SETTINGS rehome OLD_DEPLOYMENT`, check the list, then run it again with `--apply`. A list with another old name needs one more run with that name.
+4. Start `watch`. It certifies cells that never had a certificate.
+
+`rehome` with the current deployment name also brings back cells whose signing key was dropped too early. `sweep` and `watch` never replace a certificate from another deployment or an unknown key. A certificate that names another actor or namespace, or that can't be read, stays refused, so one cell's store can't be moved into another actor.
 
 `watch` also finishes forks that were cut off half way and deletes those past
 their keeping time. It asks an unchanged cell again every ten minutes

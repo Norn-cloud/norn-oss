@@ -2164,6 +2164,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.3.4",
  "http",
  "ipnet",
@@ -2241,6 +2242,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.20",
  "tracing",
+ "unicode-normalization",
  "wasm-bindgen",
  "zeroize",
 ]
@@ -2254,7 +2256,6 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.23.1",
  "ed25519-dalek",
- "flate2",
  "futures-util",
  "http",
  "hyper",

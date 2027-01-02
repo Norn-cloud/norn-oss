@@ -72,7 +72,6 @@ pub struct V2Policy {
     pub restated_links: BTreeMap<(ObjectTypeName, String), BTreeSet<ObjectTypeName>>,
     pub sources: Sources,
     pub laws: LawTable,
-    pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
     pub timezones: BTreeMap<ObjectTypeName, String>,
@@ -153,30 +152,6 @@ pub struct V2Setting {
     pub value: SettingValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct V2Lifecycle {
-    pub property: String,
-    #[serde(default)]
-    pub initial: Vec<String>,
-    #[serde(default)]
-    pub transitions: Vec<V2Transition>,
-}
-
-impl V2Lifecycle {
-    #[must_use]
-    pub fn starts_at(&self, state: &str) -> bool {
-        self.initial.iter().any(|initial| initial == state)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct V2Transition {
-    pub id: String,
-    #[serde(default)]
-    pub from: Vec<String>,
-    pub to: String,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EntityWire {
@@ -197,8 +172,6 @@ struct ObjectWire {
     properties: Vec<PropertyWire>,
     #[serde(default)]
     links: Vec<LinkWire>,
-    #[serde(default)]
-    lifecycles: Vec<V2Lifecycle>,
     #[serde(default)]
     invariants: Vec<Invariant>,
 }
@@ -313,11 +286,6 @@ impl V2Policy {
                 policy
                     .properties
                     .insert((object.name.clone(), property.id), property.markings);
-            }
-            if !object.lifecycles.is_empty() {
-                policy
-                    .lifecycles
-                    .insert(object.name.clone(), object.lifecycles);
             }
             for link in object.links {
                 let named = (object.name.clone(), link.id);
@@ -1146,6 +1114,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
 
     pub(super) fn governing_paths(
         &self,
+        catalog: &TypeCatalog<'_>,
         written: &[&Bound],
         (writes, shape): (&Writes, &Bindings),
     ) -> Result<Governing, Refused<H::Error>> {
@@ -1183,13 +1152,24 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
         let mut compared = Vec::new();
         for row in written.iter().filter(|row| row.state.exists()) {
-            let changed = writes.keys().filter(|(binding, _)| *binding == row.name);
-            let mut changed = changed.map(|(_, property)| property).peekable();
-            if changed.peek().is_none() {
+            let changed: BTreeSet<&String> = writes
+                .keys()
+                .filter(|(binding, _)| *binding == row.name)
+                .map(|(_, property)| property)
+                .collect();
+            if changed.is_empty() {
                 continue;
             }
+            compared.extend(super::change::read_by_changes(
+                catalog,
+                row,
+                changed.iter().copied(),
+            )?);
             let linked = self.linked_fields(&row.key.object_type)?;
-            for property in changed.filter(|property| linked.contains_key(*property)) {
+            for property in changed
+                .into_iter()
+                .filter(|property| linked.contains_key(*property))
+            {
                 compared.push(ReadPath {
                     alias: row.name.clone(),
                     hops: Vec::new(),

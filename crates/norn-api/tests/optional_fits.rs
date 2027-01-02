@@ -4,7 +4,7 @@ use norn_ir::ArtifactEnvelope;
 use norn_kernel::{CellCommit, CellHost as _};
 use serde_json::{Value, json};
 
-use super::decided::{extended, text_write};
+use super::decided::{extended, moving, state_write};
 use super::presence::{Written, definitions};
 use super::{
     Asked, BTreeMap, CASE, End, FORM, FactKey, Failure, Held, LogicalTime, MARKING, UNCLEARED,
@@ -138,8 +138,9 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
         fields.push(json!({"id": name, "type": time,
             "constraints": {"nullable": true}, "markings": markings}));
     }
-    let has_pattern = matches!(part, Part::Pattern | Part::Again);
     for (name, longest) in [("note", 4), ("brief", 2)] {
+        let has_pattern =
+            (part == Part::Pattern && name == "brief") || (part == Part::Again && name == "note");
         let limits = if has_pattern {
             json!({"nullable": true, "maxLength": 4, "pattern": "^in"})
         } else {
@@ -175,6 +176,9 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
         small["payload"]["objectType"]["properties"] = json!([kept]);
         documents.push(small);
     }
+    if part == Part::Status {
+        moving(&mut documents)?;
+    }
     if part == Part::Judged {
         let policy = found(&mut documents, "yard.desk.policy", "/payload/rules/1/allOf")?;
         policy.as_array_mut().ok_or("no conditions")?.push(json!({
@@ -188,18 +192,12 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
 
 fn asking(part: Part, marked: bool, alone: bool) -> Result<Vec<Value>, Failure> {
     let mut documents = types(part, marked)?;
-    if part == Part::Status {
-        found(&mut documents, CASE_ENTITY, "/payload/objectType")?["lifecycles"] = json!([{
-            "property": "label", "initial": ["held"], "terminal": ["sent"],
-            "transitions": [{"id": "send", "from": ["held"], "to": "sent"}]
-        }]);
-    }
     let instant = json!({"kind": "instant"});
     let ty = optional(&whole(1000));
     let narrow = optional(&whole(500));
     let form = found(&mut documents, LOOK, FORM)?;
     if part == Part::Status {
-        text_write(&mut form["action"], "label", "held")?;
+        state_write(&mut form["action"])?;
         return Ok(documents);
     }
     if part == Part::Guard {
@@ -349,12 +347,41 @@ fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<Vec<String>, Failure> {
             let ends = [End::Filled, End::EmptyAt(0)];
             let installed = types(part, marked)?;
             let used = if part == Part::Unique { 1 } else { 2 };
-            let mut yard = Yard::with(&path, &ends[..used], Held::Nothing, (&installed, None))?;
+            let (mut yard, prefilled) = if part == Part::Again {
+                let plain = types(Part::Copied, marked)?;
+                let mut yard = Yard::with(&path, &ends[..used], Held::Nothing, (&plain, None))?;
+                let mut cases = Vec::new();
+                for _cleared in [false, true] {
+                    for end in 0..used {
+                        for old in olds {
+                            cases.push(filled(&mut yard, end, old)?);
+                        }
+                    }
+                }
+                let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(installed))?;
+                let prepare = |model: &norn_cell::Model| {
+                    norn_api::kernel_set::prepare_action_model_for(model, &artifacts)
+                };
+                yard.asked = yard.asked.saturating_add(1);
+                let installed_at = yard.asked.saturating_add(10_000);
+                let (model, input) =
+                    crate::action_cell::admitted_install(&installed, prepare, installed_at);
+                yard.cell.install_definitions(model, input, Some(1))?;
+                (yard, Some(cases.into_iter()))
+            } else {
+                let yard = Yard::with(&path, &ends[..used], Held::Nothing, (&installed, None))?;
+                (yard, None)
+            };
+            let mut prefilled = prefilled;
             let mut kept = Vec::new();
             for cleared in [false, true] {
                 for end in 0..used {
                     for (at, old) in olds.into_iter().enumerate() {
-                        let case = filled(&mut yard, end, old)?;
+                        let case = if let Some(iter) = prefilled.as_mut() {
+                            iter.next().ok_or("missing prefilled case")?
+                        } else {
+                            filled(&mut yard, end, old)?
+                        };
                         let ids = BTreeMap::from([("case", case.key.clone())]);
                         let told = yard.ask(&asked, (cleared, false), (&case, &ids))?;
                         let told = told.as_deref();

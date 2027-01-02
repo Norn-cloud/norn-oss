@@ -10,7 +10,7 @@
 use crate::signed;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::Result;
 use http::{HeaderMap, StatusCode};
@@ -23,6 +23,7 @@ use norn_cell::lake_store::manifest::{
 };
 use norn_cell::search::segment::SegmentBuildConfig;
 use norn_cell::search::types::{FilterPredicate, SearchDocument, SearchMode, SearchQuery};
+use norn_cell_rivet::access::{Admission, SearchPass};
 use norn_cell_rivet::analytics_actor::{
     ANALYTICS_DEFAULT_CACHE_BYTES, ANALYTICS_MAX_INLINE_PAYLOAD_BYTES, AnalyticsActorService,
     PublishSegmentRequest, PublishStagedSegmentRequest,
@@ -283,6 +284,30 @@ fn wire_search_query_request_drops_untrusted_visibility() -> Result<()> {
     Ok(())
 }
 
+const AUTHORITY: &str = norn_api::runtime::DISCLOSURE_AUTHORITY_HEADER;
+
+async fn admitted(headers: &HeaderMap) -> SearchPass {
+    match norn_cell_rivet::access::admission(&demo_scope(), headers).await {
+        Admission::Open(pass) => pass,
+        Admission::Ended(_) | Admission::Denied | Admission::SignedOut | Admission::Unanswered => {
+            panic!("the caller was not admitted")
+        }
+    }
+}
+
+async fn asked(
+    service: &SearchActorService,
+    query: &SearchQuery,
+    headers: &HeaderMap,
+) -> std::result::Result<norn_cell::search::SearchResponse, norn_cell::search::SearchError> {
+    let pass = admitted(headers).await;
+    service.governed_query(query, headers, pass).await
+}
+
+static ADMISSIONS: AtomicU64 = AtomicU64::new(0);
+static PROJECTIONS: AtomicU64 = AtomicU64::new(0);
+static LEFT: AtomicBool = AtomicBool::new(false);
+static REBOUND: AtomicBool = AtomicBool::new(false);
 static ONCE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static CHANGING_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
@@ -305,22 +330,22 @@ async fn assert_hybrid_count_beyond_fusion_window(
     };
     let mut authorized = headers.clone();
     authorized.insert("authorization", issue("viewer").parse()?);
-    let response = svc.governed_query(&query, &authorized).await?;
+    let response = asked(&svc, &query, &authorized).await?;
     assert_eq!(response.hits.len(), 1);
     assert_eq!(response.total_hits, 65);
     let mut single = query;
     single.text = None;
-    let single_response = svc.governed_query(&single, &authorized).await?;
+    let single_response = asked(&svc, &single, &authorized).await?;
     assert_eq!(single_response.total_hits, 65);
     let mut once = headers.clone();
     once.insert("authorization", issue("once").parse()?);
-    assert_eq!(svc.governed_query(&single, &once).await?.total_hits, 64);
+    assert_eq!(asked(&svc, &single, &once).await?.total_hits, 64);
     assert_eq!(ONCE_REQUESTS.load(Ordering::Relaxed), 4);
     for role in ["changed", "replaced", "redefined"] {
         let mut moved = headers.clone();
         moved.insert("authorization", issue(role).parse()?);
         assert!(matches!(
-            svc.governed_query(&single, &moved).await,
+            asked(&svc, &single, &moved).await,
             Err(norn_cell::search::SearchError::SnapshotMoved)
         ));
     }
@@ -328,16 +353,18 @@ async fn assert_hybrid_count_beyond_fusion_window(
     let mut truncated = headers.clone();
     truncated.insert("authorization", issue("truncated").parse()?);
     assert!(matches!(
-        svc.governed_query(&single, &truncated).await,
+        asked(&svc, &single, &truncated).await,
         Err(norn_cell::search::SearchError::Storage(_))
     ));
     assert_eq!(single_response.hits.len(), 1);
     let mut misbound = headers.clone();
     misbound.insert("authorization", issue("misbound").parse()?);
-    assert_eq!(svc.governed_query(&single, &misbound).await?.total_hits, 60);
+    assert_eq!(asked(&svc, &single, &misbound).await?.total_hits, 60);
+    REBOUND.store(true, Ordering::Relaxed);
+    assert_eq!(asked(&svc, &single, &misbound).await?.total_hits, 65);
     let mut denied = headers.clone();
     denied.insert("authorization", issue("member").parse()?);
-    assert_eq!(svc.governed_query(&single, &denied).await?.total_hits, 0);
+    assert_eq!(asked(&svc, &single, &denied).await?.total_hits, 0);
     Ok(())
 }
 
@@ -385,8 +412,8 @@ async fn assert_search_non_interference_warm_revocation_and_compaction(
     let mut limited_headers = headers.clone();
     limited_headers.insert("authorization", issue("limited").parse()?);
 
-    let resp_a = svc_a.governed_query(&query, &viewer).await?;
-    let resp_b = svc_b.governed_query(&query, &viewer).await?;
+    let resp_a = asked(&svc_a, &query, &viewer).await?;
+    let resp_b = asked(&svc_b, &query, &viewer).await?;
 
     assert_eq!(resp_a.total_hits, 2);
     assert_eq!(resp_b.total_hits, resp_a.total_hits);
@@ -396,28 +423,19 @@ async fn assert_search_non_interference_warm_revocation_and_compaction(
     );
     let mut limited = query.clone();
     assert_eq!(
-        svc_b
-            .governed_query(&limited, &limited_headers)
-            .await?
-            .total_hits,
+        asked(&svc_b, &limited, &limited_headers).await?.total_hits,
         0
     );
     limited.mode = SearchMode::Trigram;
     limited.text = None;
     limited.substring = Some("quantum".into());
     assert_eq!(
-        svc_b
-            .governed_query(&limited, &limited_headers)
-            .await?
-            .total_hits,
+        asked(&svc_b, &limited, &limited_headers).await?.total_hits,
         1
     );
     limited.substring = Some("alpha".into());
     assert_eq!(
-        svc_b
-            .governed_query(&limited, &limited_headers)
-            .await?
-            .total_hits,
+        asked(&svc_b, &limited, &limited_headers).await?.total_hits,
         0
     );
     assert_eq!(resp_a.hits.len(), 2);
@@ -440,7 +458,7 @@ async fn assert_search_revocation_and_compaction(
     assert!(svc.cache().stats().cached_bytes > 0);
     let mut revoked_headers = headers.clone();
     revoked_headers.insert("authorization", issue("revoked").parse()?);
-    let revoked_resp = svc.governed_query(query, &revoked_headers).await?;
+    let revoked_resp = asked(svc, query, &revoked_headers).await?;
     assert_eq!(revoked_resp.total_hits, 1);
     assert_eq!(revoked_resp.hits.len(), 1);
     assert_eq!(revoked_resp.hits[0].object_id, "pub-2");
@@ -494,15 +512,15 @@ async fn assert_search_revocation_and_compaction(
     assert_eq!(compacted.live_doc_count, 4);
     let mut secret_headers = headers.clone();
     secret_headers.insert("authorization", issue("secret_reader").parse()?);
-    let private = svc
-        .governed_query(
-            &SearchQuery {
-                text: Some("ledger".to_owned()),
-                ..query.clone()
-            },
-            &secret_headers,
-        )
-        .await?;
+    let private = asked(
+        svc,
+        &SearchQuery {
+            text: Some("ledger".to_owned()),
+            ..query.clone()
+        },
+        &secret_headers,
+    )
+    .await?;
     assert_eq!(private.total_hits, 1);
     assert_eq!(private.hits[0].object_id, "secret-2");
     assert!(
@@ -515,7 +533,7 @@ async fn assert_search_revocation_and_compaction(
 
     let mut viewer_headers = headers.clone();
     viewer_headers.insert("authorization", issue("viewer").parse()?);
-    let after_compact = svc.governed_query(query, &viewer_headers).await?;
+    let after_compact = asked(svc, query, &viewer_headers).await?;
     assert_eq!(after_compact.total_hits, 3);
 
     assert_late_writes_keep_the_deletion(svc, update).await
@@ -1515,39 +1533,75 @@ fn note_fixture(id: &str, role: &str) -> serde_json::Value {
             true,
             json!({"title": "Visible Public Title"}),
         ),
+        "shown" => (
+            role == "member",
+            true,
+            json!({"title": "Region Note", "status": "active"}),
+        ),
         _ => (
             id == "secret" || role == "member",
             false,
             json!({"title": "alpha", "body": "ledger", "status": "active"}),
         ),
     };
+    let hidden = match (restricted_partial, id) {
+        (false, _) => vec![],
+        (true, "shown") => vec!["body"],
+        (true, _) => vec!["body", "status"],
+    };
+    let masked: BTreeMap<_, _> = hidden
+        .iter()
+        .map(|field| {
+            (
+                *field,
+                json!({"mode": "refuse", "markings": ["doc.private"], "revealable": false}),
+            )
+        })
+        .collect();
     json!({
         "objectType": "doc.Note",
         "id": id,
         "scope": "org_acme/prod",
         "version": if id == "stale" { 2 } else { 1 },
         "withheld": withheld,
-        "withheldProperties": if restricted_partial { vec!["body", "status"] } else { vec![] },
-        "masked": if restricted_partial {
-            json!({"body": {"mode": "refuse", "markings": ["doc.private"], "revealable": false}, "status": {"mode": "refuse", "markings": ["doc.private"], "revealable": false}})
-        } else {
-            json!({})
-        },
+        "withheldProperties": hidden,
+        "masked": masked,
         "values": values
     })
 }
 
-async fn projection_fixture(request: axum::extract::Request) -> axum::Json<serde_json::Value> {
+fn role_of(headers: &HeaderMap) -> String {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    use serde_json::json;
-    let token = request.headers()["authorization"]
+    let token = headers["authorization"]
         .to_str()
         .unwrap()
         .strip_prefix("Bearer ")
         .unwrap();
     let claims: serde_json::Value =
         serde_json::from_slice(&B64.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
-    let role = claims["norn"]["role"].as_str().unwrap();
+    claims["norn"]["role"].as_str().unwrap().to_owned()
+}
+
+fn answer(role: &str, batch: Option<usize>, body: serde_json::Value) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let named = match (role, batch) {
+        ("unnamed", Some(1)) => return axum::Json(body).into_response(),
+        ("torn", Some(1)) | ("late", None) => format!("{role} before"),
+        ("leaver", _) => format!("{role} {}", LEFT.load(Ordering::Relaxed)),
+        _ => role.to_owned(),
+    };
+    let mut response = axum::Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(AUTHORITY, sha256_hex(named.as_bytes()).parse().unwrap());
+    response
+}
+
+async fn projection_fixture(request: axum::extract::Request) -> axum::response::Response {
+    use serde_json::json;
+    PROJECTIONS.fetch_add(1, Ordering::Relaxed);
+    let role = role_of(request.headers());
+    let role = role.as_str();
     let keys: Vec<(String, String)> = serde_json::from_slice(
         &axum::body::to_bytes(request.into_body(), 65536)
             .await
@@ -1556,7 +1610,9 @@ async fn projection_fixture(request: axum::extract::Request) -> axum::Json<serde
     .unwrap();
     assert!((1..=64).contains(&keys.len()));
     let reader = match role {
-        "once" | "changed" | "replaced" | "redefined" | "truncated" | "misbound" => "viewer",
+        "leaver" if LEFT.load(Ordering::Relaxed) => "member",
+        "once" | "changed" | "replaced" | "redefined" | "truncated" | "misbound" | "unnamed"
+        | "torn" | "late" | "leaver" => "viewer",
         _ => role,
     };
     let mut rows = keys
@@ -1586,7 +1642,7 @@ async fn projection_fixture(request: axum::extract::Request) -> axum::Json<serde
             }
         }
     }
-    if role == "misbound" {
+    if role == "misbound" && !REBOUND.load(Ordering::Relaxed) {
         for (row, key) in rows.iter_mut().zip(&keys) {
             match key.1.as_str() {
                 "note-0" => row["scope"] = json!("elsewhere/prod"),
@@ -1606,14 +1662,15 @@ async fn projection_fixture(request: axum::extract::Request) -> axum::Json<serde
             _ => {}
         }
     }
-    axum::Json(json!([revision, rows]))
+    answer(role, Some(keys.len()), json!([revision, rows]))
 }
 
-async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json::Value> {
+async fn cell_fixture(request: axum::extract::Request) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
     use serde_json::json;
     let path = request.uri().path().to_owned();
     if path == "/metadata" {
-        return axum::Json(json!({}));
+        return axum::Json(json!({})).into_response();
     }
     assert!(
         request
@@ -1632,7 +1689,8 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
         return projection_fixture(request).await;
     }
     assert!(path.ends_with("/v2/cell/admission"));
-    axum::Json(json!({}))
+    ADMISSIONS.fetch_add(1, Ordering::Relaxed);
+    answer(&role_of(request.headers()), None, json!({}))
 }
 
 #[tokio::test]
@@ -1666,6 +1724,8 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     let target = RouteTarget::Search(demo_scope());
     for (role, route, env, expected) in [
         ("viewer", "query", "prod", true),
+        ("viewer", "compact", "prod", false),
+        ("admin", "compact", "prod", true),
         ("viewer", "index", "prod", false),
         ("admin", "index", "prod", true),
         ("admin", "query", "dev", false),
@@ -1686,15 +1746,108 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     assert_governed_search(&headers, &issue).await?;
     assert_hybrid_count_beyond_fusion_window(&headers, &issue).await?;
     assert_search_non_interference_warm_revocation_and_compaction(&headers, &issue).await?;
+    assert_disclosures_are_kept_for_one_authority(&headers, &issue).await?;
     server.abort();
     Ok(())
+}
+
+async fn assert_disclosures_are_kept_for_one_authority(
+    headers: &HeaderMap,
+    issue: &impl Fn(&str) -> String,
+) -> Result<()> {
+    let sent = || {
+        (
+            ADMISSIONS.load(Ordering::Relaxed),
+            PROJECTIONS.load(Ordering::Relaxed),
+        )
+    };
+    let query = SearchQuery {
+        mode: SearchMode::Bm25Wand,
+        text: Some("ledger".to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 65,
+        include_snippets: true,
+    };
+    let notes = || {
+        (0..65)
+            .map(|i| make_search_doc(i, &format!("note-{i}"), 1, 1, "ledger", "ledger"))
+            .collect()
+    };
+    for (role, repeats, batches) in [
+        ("viewer", 0, 2),
+        ("unnamed", 2, 2),
+        ("late", 2, 2),
+        ("torn", 6, 6),
+    ] {
+        let service = build_search_service_with_docs(demo_scope(), notes()).await?;
+        let mut caller = headers.clone();
+        caller.insert("authorization", issue(role).parse()?);
+        caller.insert(AUTHORITY, sha256_hex(role.as_bytes()).parse()?);
+        let before = sent();
+        let first = asked(&service, &query, &caller).await;
+        let between = sent();
+        let again = asked(&service, &query, &caller).await;
+        let after = sent();
+        assert_eq!(
+            [
+                between.0.saturating_sub(before.0),
+                between.1.saturating_sub(before.1),
+                after.0.saturating_sub(between.0),
+                after.1.saturating_sub(between.1),
+            ],
+            [1, batches, 1, repeats],
+            "{role}"
+        );
+        if role == "torn" {
+            for refused in [first, again] {
+                assert!(matches!(
+                    refused,
+                    Err(norn_cell::search::SearchError::SnapshotMoved)
+                ));
+            }
+        } else {
+            let first = first?;
+            assert_eq!(first.total_hits, 65, "{role}");
+            assert_eq!(again?, first, "{role}");
+            assert_eq!(
+                service.compact(&compact_as("kept")).await?.live_doc_count,
+                65
+            );
+            let compacted = sent();
+            assert_eq!(asked(&service, &query, &caller).await?.total_hits, 65);
+            assert_eq!(sent().1, compacted.1.saturating_add(batches), "{role}");
+        }
+    }
+
+    let warm = build_search_service_with_docs(demo_scope(), notes()).await?;
+    let cold = build_search_service_with_docs(demo_scope(), notes()).await?;
+    let mut leaver = headers.clone();
+    leaver.insert("authorization", issue("leaver").parse()?);
+    assert_eq!(asked(&warm, &query, &leaver).await?.total_hits, 65);
+    let passes = [admitted(&leaver).await, admitted(&leaver).await];
+    LEFT.store(true, Ordering::Relaxed);
+    for ((service, pass), hits) in [&warm, &cold].into_iter().zip(passes).zip([65, 0]) {
+        let answer = service.governed_query(&query, &leaver, pass).await?;
+        assert_eq!(answer.total_hits, hits);
+        assert_eq!(asked(service, &query, &leaver).await?.total_hits, 0);
+    }
+    Ok(())
+}
+
+fn compact_as(segment: &str) -> SearchCompactRequest {
+    SearchCompactRequest {
+        compacted_segment_id: Some(segment.to_owned()),
+        build_config: Some(search_test_build_config()),
+    }
 }
 
 async fn assert_governed_search(
     headers: &HeaderMap,
     issue: &impl Fn(&str) -> String,
 ) -> Result<()> {
-    let docs = ["inv:01", "stale", "secret", "mismatch", "partial"]
+    let docs = ["inv:01", "stale", "secret", "mismatch", "partial", "shown"]
         .into_iter()
         .enumerate()
         .map(|(i, id)| {
@@ -1703,14 +1856,14 @@ async fn assert_governed_search(
                 id,
                 1,
                 1,
-                if id == "partial" {
-                    "Visible Public Title"
-                } else {
-                    "alpha"
+                match id {
+                    "partial" => "Visible Public Title",
+                    "shown" => "Region Note",
+                    _ => "alpha",
                 },
                 match id {
                     "mismatch" => "other",
-                    "partial" => "classified hidden body",
+                    "partial" | "shown" => "classified hidden body",
                     _ => "ledger",
                 },
             )
@@ -1728,7 +1881,7 @@ async fn assert_governed_search(
     };
     let mut authorized = headers.clone();
     authorized.insert("authorization", issue("viewer").parse()?);
-    let result = search.governed_query(&query, &authorized).await?;
+    let result = asked(&search, &query, &authorized).await?;
     assert_eq!(result.total_hits, 1);
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].object_id, "inv:01");
@@ -1741,25 +1894,25 @@ async fn assert_governed_search(
 
     let mut role_changed = authorized.clone();
     role_changed.insert("authorization", issue("member").parse()?);
-    let revoked = search.governed_query(&query, &role_changed).await?;
+    let revoked = asked(&search, &query, &role_changed).await?;
     assert_eq!(revoked.total_hits, 0);
     assert_eq!(revoked.hits.len(), 0);
-    let restored = search.governed_query(&query, &authorized).await?;
+    let restored = asked(&search, &query, &authorized).await?;
     assert_eq!(restored, result);
 
     assert_partial_field_search(&search, &authorized).await?;
 
     assert!(matches!(
-        search
-            .governed_query(
-                &SearchQuery {
-                    mode: SearchMode::Vector,
-                    vector: Some(vec![1.0]),
-                    ..query
-                },
-                &authorized
-            )
-            .await,
+        asked(
+            &search,
+            &SearchQuery {
+                mode: SearchMode::Vector,
+                vector: Some(vec![1.0]),
+                ..query
+            },
+            &authorized
+        )
+        .await,
         Err(norn_cell::search::SearchError::PinMismatch(_))
     ));
     Ok(())
@@ -1778,7 +1931,7 @@ async fn assert_partial_field_search(
         top_k: 5,
         include_snippets: true,
     };
-    let visible = search.governed_query(&partial, authorized).await?;
+    let visible = asked(search, &partial, authorized).await?;
     assert_eq!(visible.total_hits, 1);
     assert_eq!(visible.hits[0].object_id, "partial");
     assert!(
@@ -1794,40 +1947,55 @@ async fn assert_partial_field_search(
             .unwrap_or_default()
             .contains("classified")
     );
-    let hidden_body = search
-        .governed_query(
-            &SearchQuery {
-                substring: Some("classified".to_owned()),
-                ..partial.clone()
-            },
-            authorized,
-        )
-        .await?;
+    let hidden_body = asked(
+        search,
+        &SearchQuery {
+            substring: Some("classified".to_owned()),
+            ..partial.clone()
+        },
+        authorized,
+    )
+    .await?;
     assert_eq!(hidden_body.total_hits, 0);
-    let hidden_filter = search
-        .governed_query(
-            &SearchQuery {
-                filters: vec![FilterPredicate::Eq {
-                    field: "status".to_owned(),
-                    value: "active".to_owned(),
-                }],
-                ..partial.clone()
-            },
-            authorized,
-        )
-        .await?;
+    let hidden_filter = asked(
+        search,
+        &SearchQuery {
+            filters: vec![FilterPredicate::Eq {
+                field: "status".to_owned(),
+                value: "active".to_owned(),
+            }],
+            ..partial.clone()
+        },
+        authorized,
+    )
+    .await?;
     assert_eq!(hidden_filter.total_hits, 0);
-    let whole_document = search
-        .governed_query(
-            &SearchQuery {
-                mode: SearchMode::Bm25Wand,
-                text: Some("Visible".to_owned()),
-                substring: None,
-                ..partial
-            },
-            authorized,
-        )
-        .await?;
+    let shown_filter = asked(
+        search,
+        &SearchQuery {
+            substring: Some("Region Note".to_owned()),
+            filters: vec![FilterPredicate::Eq {
+                field: "status".to_owned(),
+                value: "active".to_owned(),
+            }],
+            ..partial.clone()
+        },
+        authorized,
+    )
+    .await?;
+    assert_eq!(shown_filter.total_hits, 1);
+    assert_eq!(shown_filter.hits[0].object_id, "shown");
+    let whole_document = asked(
+        search,
+        &SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: Some("Visible".to_owned()),
+            substring: None,
+            ..partial
+        },
+        authorized,
+    )
+    .await?;
     assert_eq!(whole_document.total_hits, 0);
 
     Ok(())

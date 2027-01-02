@@ -111,6 +111,32 @@ pub(super) fn text_write(action: &mut Value, property: &str, value: &str) -> Res
     Ok(())
 }
 
+pub(super) fn moving(documents: &mut [Value]) -> Result<(), Failure> {
+    let states = ["held", "sent"];
+    let kind = found(documents, CASE_ENTITY, "/payload/objectType")?;
+    kind["properties"][LABEL]["type"] =
+        json!({"kind": "enum", "values": states.map(|state| json!({"value": state}))});
+    kind["lifecycles"] = json!([{
+        "property": "label", "initial": ["held"], "terminal": ["sent"],
+        "transitions": [{"id": "send", "from": ["held"], "to": "sent"}]
+    }]);
+    let form = found(documents, CASE_ENTITY, FORM)?;
+    form["object"]["properties"]["label"]["type"] = json!({"kind": "enum", "values": states});
+    Ok(())
+}
+
+pub(super) fn state_write(action: &mut Value) -> Result<(), Failure> {
+    text_write(action, "label", "held")?;
+    let writes = action["writes"].as_array_mut().ok_or("no writes")?;
+    let rule = &mut writes.last_mut().ok_or("no write")?["rule"];
+    rule["output"] = json!({"kind": "enum", "values": ["held", "sent"]});
+    rule["program"]["body"] = json!({"result": 0, "lets": [{
+        "id": 0, "ty": {"kind": "enum", "values": ["held"]},
+        "op": {"kind": "const", "value": {"kind": "enum", "value": "held"}}
+    }]});
+    Ok(())
+}
+
 pub(super) fn extended(mut documents: Vec<Value>, status: &[&str]) -> Result<Vec<Value>, Failure> {
     let whole = json!({"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 1000}});
     let text = json!({"kind": "option", "inner": {"kind": "text", "maxBytes": 32}});
@@ -195,7 +221,7 @@ fn asking(reason: Reason, (guarded, linked): (bool, bool), hidden: bool) -> Resu
         writes.truncate(1);
     }
     if reason == Reason::State {
-        text_write(&mut form["action"], "label", "held")?;
+        state_write(&mut form["action"])?;
     }
     if guarded {
         let truth = json!({"kind": "bool"});
@@ -245,16 +271,13 @@ fn asking(reason: Reason, (guarded, linked): (bool, bool), hidden: bool) -> Resu
         form["object"]["properties"]["copied"]["type"]["inner"]["hi"] = json!(500);
     }
     if reason == Reason::State {
-        found(&mut documents, CASE_ENTITY, "/payload/objectType")?["lifecycles"] = json!([{
-            "property": "label", "initial": ["held"], "terminal": ["sent"],
-            "transitions": [{"id": "send", "from": ["held"], "to": "sent"}]
-        }]);
+        moving(&mut documents)?;
     }
     Asked::of(&documents)
 }
 
 fn store<T>(
-    fields: &[usize],
+    (fields, moves): (&[usize], bool),
     ask: impl FnOnce(&mut Yard) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     let plain = definitions(None, Written::Kept, (false, true))?;
@@ -263,6 +286,9 @@ fn store<T>(
     found(&mut plain, &format!("{SLOT}.entity"), code)?["markings"] = json!([MARKING]);
     for field in fields {
         marked(&mut plain, *field)?;
+    }
+    if moves {
+        moving(&mut plain)?;
     }
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("yard.sqlite");
@@ -301,9 +327,14 @@ fn hides(yard: &Yard, case: &FactKey, property: &str) -> Result<bool, Failure> {
 }
 
 fn a_result_is_marked_by_what_decided_it(value: i64) -> Result<(), Failure> {
-    for fields in [&[][..], &[LABEL], &[COPIED], &[LABEL, COPIED]] {
-        store(fields, |yard| {
-            for reason in REASONS {
+    let stores = [&[][..], &[LABEL], &[COPIED], &[LABEL, COPIED]];
+    for (fields, moves) in stores
+        .into_iter()
+        .flat_map(|fields| [(fields, false), (fields, true)])
+    {
+        store((fields, moves), |yard| {
+            let reasons = REASONS.into_iter();
+            for reason in reasons.filter(|reason| (*reason == Reason::State) == moves) {
                 for (guarded, linked) in
                     [(false, false), (true, false), (false, true), (true, true)]
                 {
@@ -722,7 +753,7 @@ fn a_compared_field_is_answered_alike(value: i64, other: i64) -> Result<(), Fail
         if !alone {
             assert_eq!(admitted(&documents)?, !stated, "{kept} {stated}");
         }
-        store(fields, |yard| {
+        store((fields, false), |yard| {
             for cleared in [false, true] {
                 for old in [value, other] {
                     let (case, ids) = filled(yard, old)?;

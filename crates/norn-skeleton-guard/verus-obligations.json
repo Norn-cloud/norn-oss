@@ -1,4 +1,32 @@
 {
+  "crates/norn-api/src/auth_lease_core.rs": {
+    "@specification": "6acbdd0c104e38b048d6b873fbf24a31244a459429cfb46f5dbf510028bebf9b",
+    "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> ended(iat, r),\n    forall|issued: u64| #[trigger] ended(issued, previous) ==> ended(issued, r),\n    forall|issued: u64| #[trigger] ended(issued, r)\n        ==> ended(issued, previous) || issued <= at + 30,",
+    "ends_at": "r => ensures\n    forall|now: u64, later: u64|\n        #[trigger] signed.window_spec().admits(now) && now <= later\n            ==> (#[trigger] signed.window_spec().admits(later) <==> later < r),",
+    "holds": "r => ensures r == window.admits(now),",
+    "issued_at": "r => ensures r == signed.window_spec().issued_spec(),",
+    "outlives": "r => ensures r == !ended(issued, epoch),",
+    "proof:an_ended_sign_in_never_returns": "proof fn an_ended_sign_in_never_returns(exp: u64, iat: u64, nbf: Option<u64>, end: End, earlier: u64, later: u64)\n        requires\n            usable(exp, iat, nbf, end, earlier),\n            earlier <= later,\n            !usable(exp, iat, nbf, end, later),\n        ensures\n            forall|after: u64| later <= after ==> !usable(exp, iat, nbf, end, after),",
+    "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
+    "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
+    "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),\n    r matches Some(window) ==> window.issued_spec() == iat,"
+  },
+  "crates/norn-api/src/live/budget_core.rs": {
+    "@specification": "15cf9bd5821b49866b30314271cbadd8cdd553c40dfc67ac46df6995b8aea570",
+    "Ledger::admit": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        match r {\n            Some(ticket) => old(self).weighs(ticket) is None\n                && !old(self).spent(ticket)\n                && final(self).weighs(ticket) == Some(bytes)\n                && final(self).said() == old(self).said() + bytes\n                && forall|other: Ticket| other != ticket\n                    ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),\n            None => old(self).said() + bytes > usize::MAX && *final(self) == *old(self),\n        },",
+    "Ledger::forget": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        r == old(self).weighs(ticket),\n        r is Some ==> final(self).spent(ticket),\n        final(self).weighs(ticket) is None,\n        final(self).said() == old(self).said() - match r { Some(before) => before as int, None => 0 },\n        forall|other: Ticket| other != ticket\n            ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),",
+    "Ledger::new": "r => ensures\n        r.adds_up(),\n        r.said() == 0,\n        forall|ticket: Ticket| #[trigger] r.weighs(ticket) is None,",
+    "Ledger::reweigh": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        match r {\n            Some(before) => old(self).weighs(ticket) == Some(before)\n                && final(self).weighs(ticket) == Some(bytes)\n                && final(self).said() == old(self).said() - before + bytes\n                && forall|other: Ticket| other != ticket\n                    ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),\n            None => *final(self) == *old(self)\n                && (old(self).weighs(ticket) matches Some(before)\n                    ==> old(self).said() - before + bytes > usize::MAX),\n        },",
+    "Ledger::used": "r => ensures\n        r == self.said(),\n        self.adds_up() ==> r == self.sum(),",
+    "Ledger::weighed": "r => ensures\n        r == self.weighs(ticket),",
+    "proof:a_spent_ticket_weighs_nothing": "proof fn a_spent_ticket_weighs_nothing(ledger: Ledger, ticket: Ticket)\n        requires ledger.adds_up(), ledger.spent(ticket),\n        ensures ledger.weighs(ticket) is None,"
+  },
+  "crates/norn-api/src/live/frames_core.rs": {
+    "@specification": "05c0ec3736d0123df3902990c563f0764b4b96cf290ca712888655c2227e7954",
+    "packing": "r => ensures\n    marked ==> r is Plain,\n    r is Plain ==> marked || head + tail < 256,\n    r is Whole ==> tail < 1_024 || head > 65_535,\n    r is Split ==> head <= 65_535,",
+    "proof:heads_read_back": "proof fn heads_read_back()\n        ensures\n            forall|head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>|\n                opens(head, text.len() as int) ==> #[trigger] read_stored_block(head + text + rest)\n                    == Some(StoredBlock { last: false, text, rest }),",
+    "stored_head": "r => ensures\n    r is None <==> len > 65_535,\n    r matches Some(head) ==> forall|text: Seq<u8>, rest: Seq<u8>| text.len() == len\n        ==> #[trigger] read_stored_block(head@ + text + rest)\n            == Some(StoredBlock { last: false, text, rest }),"
+  },
   "crates/norn-api/src/pack_registry/eviction.rs": {
     "@specification": "97ed64ab4f45a36920b927a72c7699ac47176fee6f804827d93d14144e79c9c6",
     "plan": "result => ensures\n    optimal(rows@, incoming, budget, result),"
@@ -51,6 +79,27 @@
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
+  "crates/norn-api/src/wire_order_core.rs": {
+    "@specification": "e162b99366ba4390b96fd98893766a0617408a901ee3f2021a8046591d17c44d",
+    "between_frames": "r => ensures\n    forall|acts: Seq<Act>| orderly(acts) && #[trigger] phase.follows(acts)\n        ==> r == orderly(acts.push(Act::Framed { opcode: 8 })),",
+    "opened": "r => ensures\n    orderly(Seq::empty()),\n    r.follows(Seq::empty()),",
+    "proof:every_answer_has_its_own_request": "proof fn every_answer_has_its_own_request(acts: Seq<Act>, first: int, second: int)\n        requires\n            orderly(acts),\n            0 <= first < second < acts.len(),\n            acts[first] is Answered,\n            acts[second] is Answered || acts[second] is Upgraded,\n        ensures\n            exists|between: int| first < between < second && #[trigger] acts[between] is Began,",
+    "proof:nothing_follows_the_end": "proof fn nothing_follows_the_end(acts: Seq<Act>, end: int)\n        requires\n            orderly(acts),\n            0 <= end < acts.len(),\n            acts[end] is TurnedAway || acts[end] == (Act::Framed { opcode: 8 })\n                || acts[end] matches Act::Answered { last: true, .. },\n        ensures\n            end == acts.len() - 1,",
+    "proof:only_frames_follow_an_upgrade": "proof fn only_frames_follow_an_upgrade(acts: Seq<Act>, begins: int, later: int)\n        requires\n            orderly(acts),\n            0 <= begins < later < acts.len(),\n            acts[begins] is Upgraded || acts[begins] is Forwarded || acts[begins] is Framed,\n        ensures\n            acts[later] is Forwarded || acts[later] is Framed,\n        decreases later,",
+    "step": "r => ensures\n    forall|acts: Seq<Act>| orderly(acts) && #[trigger] phase.follows(acts) ==> {\n        &&& r is Some <==> orderly(acts.push(act))\n        &&& r matches Some(next) ==> next.follows(acts.push(act))\n    },",
+    "suits": "r => ensures\n    forall|acts: Seq<Act>| orderly(acts) && acts.len() > 0\n        && acts.last() == (Act::Arrived { asks_upgrade })\n        ==> r == orderly(#[trigger] acts.push(reply)),",
+    "upgraded": "r => ensures\n    orderly(seq![Act::Began, Act::Arrived { asks_upgrade: true }, Act::Upgraded]),\n    r.follows(seq![Act::Began, Act::Arrived { asks_upgrade: true }, Act::Upgraded]),"
+  },
+  "crates/norn-api/src/ws_frame_core.rs": {
+    "@specification": "7e6d46df0d6c9c8ea7625709521d931cf3d170e59e82c7dba8f2f5edac727ce0",
+    "Written::bytes": "r => ensures r@ == self.text()",
+    "gathered": "r => ensures\n    r is None <==> held + more > limit,\n    r matches Some(total) ==> total == held + more,",
+    "last_digit": "r => ensures\n    r.0 == value / 256,\n    r.1 == value % 256,",
+    "number": "r => requires\n    from + digits <= bytes.len(),\n    digits <= 8,\nensures\n    r == big_endian(bytes@.subrange(from as int, from + digits)),",
+    "proof:a_refusal_stands_whatever_follows": "proof fn a_refusal_stands_whatever_follows(bytes: Seq<u8>, more: Seq<u8>, masked: bool)\n        requires refused(bytes, masked),\n        ensures refused(bytes + more, masked),",
+    "read_head": "r => ensures\n    r is Refused <==> refused(bytes@, masked),\n    r matches HeadRead::Need(size) ==> bytes.len() < size <= most_needed(bytes@),\n    r matches HeadRead::Head(head) ==> states(bytes@, head),",
+    "write_head": "r => ensures\n    r is Some <==> sendable(fin, opcode, length),\n    r matches Some(written) ==> !refused(written.text(), false)\n        && states(written.text(), Head {\n            fin, opcode, key: None, length, size: written.text().len() as usize,\n        }),"
+  },
   "crates/norn-authz/src/permission_core.rs": {
     "@specification": "30cd2f1b259d931ce137c96dc13574d5ee73d70b1daafd5c568be6a7780b6548",
     "Permissions::allows": "result => ensures\n        result == member(self.bits, self.overflow@, query),\n        forall |ids: Seq<u64>| #[trigger] represents(self.bits, self.overflow@, ids)\n            ==> result == listed(ids, query),",
@@ -82,6 +131,13 @@
     "proof:reserved_temp_and_admitted_key_are_disjoint": "proof fn reserved_temp_and_admitted_key_are_disjoint(name: Seq<char>)\n        ensures !(reserved_temp(name) && key_segment_admissible(name)),",
     "proof:upload_and_blob_temps_are_never_admitted_as_keys": "proof fn upload_and_blob_temps_are_never_admitted_as_keys(name: Seq<char>)\n        requires\n            (byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-upload-\"@))\n                || byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-blob-\"@))),\n            ascii_tmp_suffix(vstd::utf8::encode_utf8(name)),\n        ensures\n            reserved_temp(name),\n            !key_segment_admissible(name),",
     "starts_with_bytes": "result => ensures\n    result == byte_prefix(bytes@, prefix@),"
+  },
+  "crates/norn-cell-rivet/src/disclosure_reuse.rs": {
+    "@specification": "3be683408b62d2ebe542b84dc25ce4cc3dbed3a5b360b44023c833e514098b05",
+    "proof:an_unknown_authority_reuses_nothing": "proof fn an_unknown_authority_reuses_nothing(held: Stamp, now: Stamp)\n        requires held.authority is None || now.authority is None,\n        ensures !reuses(held, now),",
+    "proof:one_entry_answers_one_stamp": "proof fn one_entry_answers_one_stamp(held: Stamp, a: Stamp, b: Stamp)\n        requires reuses(held, a), reuses(held, b),\n        ensures a == b, a.authority is Some,",
+    "reusable": "result => ensures\n    result == reuses(held, now),",
+    "same": "result => ensures\n    result == (held == now),"
   },
   "crates/norn-cell-rivet/src/fork_core.rs": {
     "@specification": "ab3a2baf984ce2051915d8accf3acef2435f3ea6ad2341805ead60b2250c25d4",
@@ -125,16 +181,25 @@
     "same_reader": "result => ensures\n    result == reader(opened, current),"
   },
   "crates/norn-cell-rivet/src/seat_core.rs": {
-    "@specification": "04dc73591a3e90c33a937f5e58939dae13c2790a7f3f95246c5f1b9a23404814",
+    "@specification": "ea2b3a0769c3592071cf8677f0e425a00b039650cba9ee01567418ba5d520958",
+    "admits": "r => ensures r == admits_spec(now, offer)",
     "fits": "r => ensures r == fits_spec(count as nat, most as nat)",
+    "proof:a_copy_is_admitted_only_as_an_adopted_fork_without_a_move": "proof fn a_copy_is_admitted_only_as_an_adopted_fork_without_a_move(from: Facts, to: Facts, offer: Offer)\n        requires\n            copied(from, to), !(offer is Move),\n            to.paper is Missing ==> !(to.lineage is Origin),\n        ensures admits_spec(to, offer) ==> to.paper is Missing && to.key == Some(Kind::Fork) && to.pin is Named,",
     "proof:a_copy_never_acts": "proof fn a_copy_never_acts(from: Facts, to: Facts)\n        requires copied(from, to), to.enforced || !(to.lineage is Origin),\n        ensures !acts(to), !(seat_spec(to) is Preview),",
     "proof:a_fork_key_never_acts": "proof fn a_fork_key_never_acts(facts: Facts)\n        requires facts.key == Some(Kind::Fork),\n        ensures !acts(facts),",
     "proof:a_forked_store_has_no_effects": "proof fn a_forked_store_has_no_effects(wakes: Seq<Facts>)\n        requires forall|i: int| 0 <= i < wakes.len() ==>\n            (#[trigger] wakes[i]).pin !is Absent || wakes[i].lineage !is Origin\n                || (wakes[i].enforced && !(wakes[i].paper is Own)),\n        ensures effects(wakes) == 0,\n        decreases wakes.len()",
+    "proof:a_forked_store_is_never_admitted_as_main": "proof fn a_forked_store_is_never_admitted_as_main(now: Facts, offer: Offer)\n        requires now.key == Some(Kind::Main), !(now.pin is Absent) || !(now.lineage is Origin),\n        ensures !admits_spec(now, offer),",
     "proof:a_home_store_acts": "proof fn a_home_store_acts(facts: Facts)\n        requires\n            facts.key == Some(Kind::Main), facts.paper == Paper::Own(Kind::Main),\n            facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,\n        ensures acts(facts), effects(seq![facts]) == 1,",
+    "proof:a_moved_store_refuses_the_same_move": "proof fn a_moved_store_refuses_the_same_move(now: Facts)\n        requires admits_spec(now, Offer::Move),\n        ensures !admits_spec(seated(now), Offer::Move),",
+    "proof:a_quarantined_store_is_never_admitted": "proof fn a_quarantined_store_is_never_admitted(now: Facts, offer: Offer)\n        requires now.quarantined,\n        ensures !admits_spec(now, offer),",
     "proof:a_quarantined_store_never_acts": "proof fn a_quarantined_store_never_acts(facts: Facts)\n        requires facts.quarantined,\n        ensures seat_spec(facts) is Refused,",
+    "proof:an_admitted_store_takes_its_own_seat": "proof fn an_admitted_store_takes_its_own_seat(now: Facts, offer: Offer)\n        requires admits_spec(now, offer),\n        ensures\n            now.key == Some(Kind::Main) ==> seat_spec(seated(now)) is Main,\n            now.key == Some(Kind::Fork) ==> seat_spec(seated(now)) is Preview,\n            now.key is Some,",
+    "proof:an_honest_store_is_always_admitted": "proof fn an_honest_store_is_always_admitted(now: Facts)\n        requires honest(now),\n        ensures\n            now.paper is Missing ==> admits_spec(now, Offer::Current) && admits_spec(now, Offer::Previous),\n            now.paper is Own ==> admits_spec(now, Offer::Current),\n            now.paper is Displaced ==> admits_spec(now, Offer::Move),",
     "proof:an_uncertified_home_waits_only_when_enforced": "proof fn an_uncertified_home_waits_only_when_enforced(facts: Facts)\n        requires\n            facts.key == Some(Kind::Main), facts.paper is Missing,\n            facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,\n        ensures seat_spec(facts) == (if facts.enforced { Seat::Uncertified } else { Seat::Main }),",
     "proof:nothing_past_the_limit_fits": "proof fn nothing_past_the_limit_fits(count: nat, most: nat)\n        requires count > most,\n        ensures !fits_spec(count, most), fits_spec(most, most),",
+    "proof:nothing_replaces_a_foreign_paper": "proof fn nothing_replaces_a_foreign_paper(now: Facts, offer: Offer)\n        requires now.paper is Foreign,\n        ensures !admits_spec(now, offer),",
     "proof:only_a_certificate_acts_when_enforced": "proof fn only_a_certificate_acts_when_enforced(facts: Facts)\n        requires facts.enforced, acts(facts),\n        ensures facts.paper == Paper::Own(Kind::Main),",
+    "proof:only_a_move_replaces_a_displaced_paper": "proof fn only_a_move_replaces_a_displaced_paper(now: Facts, offer: Offer)\n        requires now.paper is Displaced, admits_spec(now, offer),\n        ensures offer is Move,",
     "seat": "r => ensures r == seat_spec(facts)"
   },
   "crates/norn-cell/src/bucket_sums.rs": {
@@ -208,6 +273,13 @@
     "model_is_a": "result => ensures\n    result == type_is_a(chain@, aliases@, ancestor@),",
     "proof:quarantine_is_monotone_when_adding_subject": "proof fn quarantine_is_monotone_when_adding_subject(\n        object_type: Seq<char>,\n        chain: Seq<String>,\n        aliases: Seq<&str>,\n        subjects: Seq<String>,\n        added: String,\n    )\n        ensures\n            any_subject_applies(object_type, chain, aliases, subjects)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),\n            subject_applies(object_type, chain, aliases, added@)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),",
     "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
+  },
+  "crates/norn-cell/src/search/bits_core.rs": {
+    "@specification": "625bbb665540b52f575123db1096c0736d3576aec83b3ec4f405637b3b3c00da",
+    "has_bit": "result => ensures\n    result == (bit < 64 && marked(word, bit)),",
+    "in_both": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) && marked(right, bit)),",
+    "in_either": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) || marked(right, bit)),",
+    "with_bit": "result => ensures\n    forall |other: u64| other < 64 ==> #[trigger] marked(result, other) == (marked(word, other) || other == bit),"
   },
   "crates/norn-cell/src/search/revision_core.rs": {
     "@specification": "c0272800d9e7964364e5b0f74c3d1adc787d0595a23e63d04405a12e0789acc6",
@@ -329,6 +401,17 @@
     "permits_all": "result =>\n    requires\n        forall|marking: &M| #[trigger] (*permits).requires((marking,)),\n        forall|marking: &M| !(#[trigger] (*permits).ensures((marking,), true)\n            && (*permits).ensures((marking,), false)),\n    ensures\n        result == all_permitted(markings@, *permits),",
     "project_row": "result =>\n    requires\n        forall|marking: &M| #[trigger] permits.requires((marking,)),\n        forall|marking: &M| !(#[trigger] permits.ensures((marking,), true)\n            && permits.ensures((marking,), false)),\n    ensures\n        result@ == shown_row(fields@, permits),",
     "proof:withheld_field_leaves_no_trace": "proof fn withheld_field_leaves_no_trace<K, V, M, P: Fn(&M) -> bool>(\n        before: Seq<RowField<K, V, M>>,\n        withheld: RowField<K, V, M>,\n        after: Seq<RowField<K, V, M>>,\n        permits: P,\n    )\n        requires\n            !field_shown(withheld, permits),\n        ensures\n            shown_row(before.push(withheld) + after, permits)\n                == shown_row(before + after, permits),\n        decreases after.len(),"
+  },
+  "crates/norn-checker/src/obligations/conservation_core.rs": {
+    "@specification": "645524b769687f62cb4f31597a0ab9076178af0242c56f74227e2910289d0be9",
+    "find_alias_pair": "result => ensures\n    match result {\n        Some((l, r)) => !legs_alias_free(legs@)\n            && l < r\n            && r < legs@.len()\n            && pair_may_alias(legs@[l as int], legs@[r as int]),\n        None => legs_alias_free(legs@),\n    }",
+    "proof:lemma_cross_partition_isolation": "proof fn lemma_cross_partition_isolation(\n        legs: Seq<EffectLeg>,\n        extra: EffectLeg,\n        p1: u64,\n        p2: u64,\n        x: Seq<int>,\n        n_vars: nat,\n    )\n        requires\n            p1 != p2,\n            extra.partition == p2,\n            extra.coeffs@.len() == n_vars,\n            x.len() == n_vars,\n        ensures\n            eval_partition_net(legs.push(extra), p1, x, (legs.len() + 1) as nat, n_vars)\n                == eval_partition_net(legs, p1, x, legs.len(), n_vars),",
+    "proof:lemma_nonzero_col_witnesses_imbalance": "proof fn lemma_nonzero_col_witnesses_imbalance(\n        legs: Seq<EffectLeg>,\n        p: u64,\n        col: int,\n        n_vars: nat,\n    )\n        requires\n            legs_well_formed(legs, n_vars),\n            partition_const_sum(legs, p, legs.len()) == 0,\n            0 <= col < n_vars,\n            partition_col_sum(legs, p, col, legs.len()) != 0,\n        ensures\n            exists|x: Seq<int>|\n                #![trigger eval_partition_net(legs, p, x, legs.len(), n_vars)]\n                x.len() == n_vars && eval_partition_net(legs, p, x, legs.len(), n_vars) != 0,",
+    "proof:lemma_nonzero_const_witnesses_imbalance": "proof fn lemma_nonzero_const_witnesses_imbalance(\n        legs: Seq<EffectLeg>,\n        p: u64,\n        n_vars: nat,\n    )\n        requires\n            legs_well_formed(legs, n_vars),\n            partition_const_sum(legs, p, legs.len()) != 0,\n        ensures\n            exists|x: Seq<int>|\n                #![trigger eval_partition_net(legs, p, x, legs.len(), n_vars)]\n                x.len() == n_vars && eval_partition_net(legs, p, x, legs.len(), n_vars) != 0,",
+    "proof:lemma_zero_residuals_imply_zero_net": "proof fn lemma_zero_residuals_imply_zero_net(\n        legs: Seq<EffectLeg>,\n        p: u64,\n        x: Seq<int>,\n        n_vars: nat,\n    )\n        requires\n            legs_well_formed(legs, n_vars),\n            partition_is_balanced(legs, p, n_vars),\n            x.len() == n_vars,\n        ensures\n            eval_partition_net(legs, p, x, legs.len(), n_vars) == 0,",
+    "sum_partition_col": "result =>\n    requires\n        legs_well_formed(legs@, n_vars as nat),\n        col < n_vars,\n    ensures\n        match result {\n            Some(s) => s as int == partition_col_sum(legs@, partition, col as int, legs@.len())\n                && col_prefix_fits(legs@, partition, col as int, legs@.len()),\n            None => !col_prefix_fits(legs@, partition, col as int, legs@.len()),\n        }",
+    "sum_partition_const": "result => ensures\n    match result {\n        Some(s) => s as int == partition_const_sum(legs@, partition, legs@.len())\n            && const_prefix_fits(legs@, partition, legs@.len()),\n        None => !const_prefix_fits(legs@, partition, legs@.len()),\n    }",
+    "verify_action_balance": "result => ensures\n    (result is Empty) <==> legs@.len() == 0,\n    result matches BalanceVerdict::Balanced(witness) ==> (\n        all_partitions_balanced(legs@, n_vars as nat)\n            && witness.leg_count == legs@.len()\n            && witness.var_count == n_vars\n            && forall|p: u64, x: Seq<int>|\n                x.len() == n_vars ==> eval_partition_net(legs@, p, x, legs@.len(), n_vars as nat) == 0\n    ),\n    result matches BalanceVerdict::Aliased { left_index, right_index } ==> (\n        !legs_alias_free(legs@)\n            && left_index < right_index\n            && right_index < legs@.len()\n            && pair_may_alias(legs@[left_index as int], legs@[right_index as int])\n    ),\n    result matches BalanceVerdict::Unbalanced { partition } ==> (\n        legs_well_formed(legs@, n_vars as nat)\n            && !partition_is_balanced(legs@, partition, n_vars as nat)\n            && exists|x: Seq<int>|\n                #![trigger eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat)]\n                x.len() == n_vars\n                    && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0\n    ),\n    (all_partitions_balanced(legs@, n_vars as nat) && all_sums_fit(legs@, n_vars as nat))\n        ==> (result is Balanced),"
   },
   "crates/norn-checker/src/obligations/frame_core.rs": {
     "@specification": "e85280c371b15aae0bea8961a500ae18413147e627a2896d0e2fd7aeabfbebd5",
@@ -529,6 +612,19 @@
     "same_named_call": "result => ensures\n    result == same_named_spec(*recorded, *call, payloads),",
     "same_optional_text": "result => ensures\n    result == optional_text_eq(left, right),",
     "same_trace": "result => ensures\n    result == trace_eq(left, right),"
+  },
+  "crates/norn-kernel/src/commit/change_core.rs": {
+    "@specification": "46df8f1fb958c4add0ff35df7a5e3ab65bddc95722c99aaa3a4aff185c922de5",
+    "decide_change": "result => ensures\n    #![verifier::proof_note(\"decide_change\")]\n    result == ChangeVerdict::Allowed <==> permitted(append_only, deleted, relinked, changes@),\n    result == ChangeVerdict::AppendOnly ==> append_only\n        && (deleted || relinked || any_differs(changes@)),\n    result == ChangeVerdict::FrozenState ==> any_frozen(changes@)\n        && (deleted || relinked || !only_transitions(changes@)),\n    result matches ChangeVerdict::CreateOnly { field } ==> !deleted && field < changes@.len()\n        && changes@[field as int].create_only && differs(changes@[field as int]),",
+    "is_frozen": "result => ensures\n    #![verifier::proof_note(\"is_frozen\")]\n    result == rests_frozen(*change),",
+    "is_joined": "result => ensures\n    #![verifier::proof_note(\"is_joined\")]\n    result == joined(edges@, from, to),",
+    "is_listed": "result => ensures\n    #![verifier::proof_note(\"is_listed\")]\n    result == listed(states@, state),",
+    "is_transition": "result => ensures\n    #![verifier::proof_note(\"is_transition\")]\n    result == follows_transition(*change),",
+    "proof:a_frozen_record_keeps_its_links": "proof fn a_frozen_record_keeps_its_links(\n        append_only: bool, deleted: bool, changes: Seq<FieldChange>, state: int,\n    )\n        requires\n            append_only || (0 <= state < changes.len() && rests_frozen(changes[state])),\n        ensures\n            !permitted(append_only, deleted, true, changes),",
+    "proof:append_only_never_changes": "proof fn append_only_never_changes(\n        deleted: bool, relinked: bool, changes: Seq<FieldChange>, i: int,\n    )\n        requires\n            permitted(true, deleted, relinked, changes),\n            0 <= i < changes.len(),\n        ensures\n            !deleted,\n            !relinked,\n            changes[i].before == changes[i].after,",
+    "proof:frozen_state_keeps_plain_fields": "proof fn frozen_state_keeps_plain_fields(\n        append_only: bool, deleted: bool, relinked: bool, changes: Seq<FieldChange>, state: int,\n        i: int,\n    )\n        requires\n            permitted(append_only, deleted, relinked, changes),\n            0 <= state < changes.len(),\n            rests_frozen(changes[state]),\n            0 <= i < changes.len(),\n            changes[i].machine is None,\n        ensures\n            !deleted,\n            !relinked,\n            changes[i].before == changes[i].after,",
+    "proof:untouched_record_is_permitted": "proof fn untouched_record_is_permitted(append_only: bool, changes: Seq<FieldChange>)\n        requires forall|i: int| 0 <= i < changes.len() ==> !differs(#[trigger] changes[i]),\n        ensures permitted(append_only, false, false, changes),",
+    "same": "result => ensures\n    #![verifier::proof_note(\"same\")]\n    result == (left == right),"
   },
   "crates/norn-kernel/src/commit/overlay_core.rs": {
     "@specification": "bcf27c4ad48afe54fc5dc5e8df89f9ba592d2ca16833bf6bbda64f8db053f9d1",

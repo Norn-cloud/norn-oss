@@ -452,11 +452,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .into_iter()
             .map(SqlRow)
             .map(|row| Ok((row.get(0)?, row.get(1)?)))
-            .collect::<Result<BTreeMap<String, String>, CellError>>()?;
+            .collect::<Result<BTreeMap<String, Option<String>>, CellError>>()?;
         Ok(older
             .into_iter()
             .map(|(id, _, commit)| Receipted {
-                stored: hashes.remove(&id),
+                stored: hashes.remove(&id).flatten(),
                 id,
                 commit,
             })

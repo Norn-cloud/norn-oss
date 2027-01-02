@@ -293,15 +293,47 @@ fn actor_items(path: &str, items: &[Item], inventory: &mut Inventory) -> Result<
             return Err(format!("{path}: unsupported actor type"));
         };
         let owner = t.path.get_ident().ok_or("unresolved actor type")?;
+        let action = handled(path, interface)?;
         for method in &i.items {
-            if let syn::ImplItem::Fn(f) = method
-                && production(&f.attrs)
-            {
-                inventory.insert(format!("actor {owner}.{}", f.sig.ident), path, &f.sig.ident)?;
+            let syn::ImplItem::Fn(f) = method else {
+                continue;
+            };
+            if !production(&f.attrs) {
+                continue;
             }
+            let entry = format!("actor {owner}.{}", f.sig.ident);
+            if let Some(action) = &action {
+                inventory.insert(format!("{entry}<{action}>"), path, &f.sig.ident)?;
+                if inventory.entries.contains_key(&entry) {
+                    continue;
+                }
+            }
+            inventory.insert(entry, path, &f.sig.ident)?;
         }
     }
     Ok(())
+}
+
+fn handled(path: &str, interface: &syn::Path) -> Result<Option<String>, String> {
+    let unresolved = || format!("{path}: unresolved actor action");
+    let last = interface.segments.last().ok_or_else(unresolved)?;
+    if last.ident != "Handler" {
+        return Ok(None);
+    }
+    let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else {
+        return Err(unresolved());
+    };
+    let mut arguments = arguments.args.iter();
+    let (Some(syn::GenericArgument::Type(syn::Type::Path(action))), None) =
+        (arguments.next(), arguments.next())
+    else {
+        return Err(unresolved());
+    };
+    let action = action.path.segments.last().ok_or_else(unresolved)?;
+    if !action.arguments.is_none() {
+        return Err(unresolved());
+    }
+    Ok(Some(action.ident.to_string()))
 }
 
 fn screens(root: &Path, inventory: &mut Inventory) -> Result<(), String> {
