@@ -534,8 +534,14 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
         assert!(is_older(&desk.path, storage)?, "{stop:?}");
     }
     drop(idle);
-    let left = [".converting-21", ".before-21.partial"]
-        .map(|ending| format!("{}{ending}", desk.path.display()));
+    let left = LAYOUTS_WITH_THE_LOG
+        .flat_map(|layout| {
+            [
+                format!("{}.converting-{layout}", desk.path.display()),
+                format!("{}.before-{layout}.partial", desk.path.display()),
+            ]
+        })
+        .collect::<Vec<_>>();
     for copy in &left {
         std::fs::write(copy, "left by the release before")?;
     }

@@ -575,19 +575,34 @@ fn a_history_with_later_saves_is_put_aside_at_once(tc: TestCase) {
 #[hegel::test(cases(16))]
 fn saves_of_another_writer_are_not_remembered_as_checked(tc: TestCase) {
     let (first, others, own) = draw(&tc, (1u64..4, 1u64..3, 0u64..4));
+    let damaged = draw(&tc, 0u8..2) == 1;
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    let signed = StoreOptions {
+        checkpoint_key: Some(CheckpointKey::from_bytes([7_u8; 32])),
+        ..StoreOptions::default()
+    };
+    let mut store = HostStore::open(&path, model(), signed).expect("open");
     for round in 1..=first {
         store.commit(&batch(round, 1)).expect("save");
     }
     assert!(store.checked_history().expect("history").is_some());
     let _others = saved(&path, 100..100 + others, 1);
+    if damaged {
+        let raw = rusqlite::Connection::open(&path).expect("raw");
+        let edit = "UPDATE _norn_clock SET peaks = zeroblob(length(peaks))";
+        assert_eq!(raw.execute(edit, []).expect("edit"), 1);
+    }
     for round in 200..200 + own {
         drop(store.commit(&batch(round, 1)));
         drop(store.transparency_checkpoint());
     }
     assert_eq!(store.checked_history().expect("history"), None);
+    drop(store);
+    let store = HostStore::open(&path, model(), signed).expect("reopen");
+    let told = store.transparency_checkpoint().expect("root");
+    let proven = crate::transparency::from_receipts(&store.conn).expect("receipts");
+    assert_eq!(told.as_bytes(), proven.root_digest());
 }
 
 fn copied(from: &rusqlite::Connection, to: &mut rusqlite::Connection) {
@@ -599,7 +614,7 @@ fn copied(from: &rusqlite::Connection, to: &mut rusqlite::Connection) {
 #[hegel::test(cases(24))]
 fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
     let (first, more, others, own) = draw(&tc, (0u64..4, 1u64..4, 0u64..5, 0u64..9));
-    let looked = draw(&tc, 0u8..2) == 1;
+    let (looked, level) = draw(&tc, (0u8..2, 0u8..2));
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
@@ -613,8 +628,9 @@ fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
     assert!(store.checked_history().expect("history").is_some());
     copied(&older, &mut rusqlite::Connection::open(&path).expect("raw"));
     let others = others.min(more);
+    let own = if level == 1 { more - others } else { own };
     let _others = (others > 0).then(|| saved(&path, 100..100 + others, 1));
-    if looked {
+    if looked == 1 {
         drop(store.transparency_checkpoint());
     }
     for round in 200..200 + own {

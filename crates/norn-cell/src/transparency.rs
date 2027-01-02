@@ -153,6 +153,12 @@ impl ReceiptLog {
         &self.peaks
     }
 
+    pub(crate) fn followed_by(&self, log: &Self, value: &str) -> bool {
+        let mut next = self.clone();
+        next.push(value);
+        next == *log
+    }
+
     pub(crate) fn push(&mut self, value: &str) {
         self.push_leaf(leaf_hash(value));
     }
@@ -219,10 +225,13 @@ pub(crate) fn kept<E: SqlEngine>(
 
 pub(crate) fn with_receipt<E: SqlEngine>(
     conn: &E,
+    held: &ReceiptLog,
     commit_seq: u64,
     receipt_hash: &str,
 ) -> Result<ReceiptLog, CellError> {
-    let mut log = match kept(conn, commit_seq.saturating_sub(1))? {
+    let before = commit_seq.saturating_sub(1);
+    let kept = kept(conn, before)?.filter(|kept| held.len() != before || kept == held);
+    let mut log = match kept {
         Some(kept) => kept,
         None => from_receipts(conn)?,
     };
