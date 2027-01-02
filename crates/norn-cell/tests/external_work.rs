@@ -101,7 +101,12 @@ impl Round {
 }
 
 type Told = (ReportedOutcome, u64, u64);
-type Attempt = (Option<String>, Option<Told>, Option<ReportedOutcome>, bool);
+type Attempt = (
+    Option<String>,
+    Option<Told>,
+    Option<ReportedOutcome>,
+    Option<bool>,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct View {
@@ -126,7 +131,7 @@ impl Job {
     fn view(&self) -> View {
         let rounds = self.rounds().map(|round| {
             let token = round.claim.as_ref().map(|claim| claim.token.clone());
-            (token, round.report, round.evidence, round.known.is_some())
+            (token, round.report, round.evidence, round.known)
         });
         View {
             rounds: rounds.collect(),

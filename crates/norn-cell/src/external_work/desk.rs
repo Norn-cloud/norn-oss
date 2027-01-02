@@ -1,7 +1,9 @@
 use hkdf::Hkdf;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::world::outbox::{OutboxState, Queue};
-use norn_kernel::world::outbox_ledger::{OperationLedger, OutboxRecord, OutboxRecordKind};
+use norn_kernel::world::outbox_ledger::{
+    GenerationRecord, OperationLedger, OutboxRecord, OutboxRecordKind,
+};
 use serde::Serialize;
 use transparency_sha2::{Digest as _, Sha256};
 
@@ -238,7 +240,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let known = ledger
                 .as_ref()
                 .and_then(|ledger| ledger.generation(row.generation))
-                .is_some_and(|round| round.outcome().is_some());
+                .and_then(GenerationRecord::outcome)
+                .map(|outcome| (outcome.ok, outcome.outcome_digest));
             seen.push(canonical_json(&(
                 row.generation,
                 row.token,
