@@ -26,6 +26,7 @@ pub enum ManifestFinding {
     MalformedHash { module: String },
     StaleSource { module: String },
     Tainted { module: String },
+    UnverifiedAxioms { module: String },
     Unrecorded { module: String },
 }
 
@@ -59,6 +60,9 @@ impl TrustedBaseLog {
             }
             if !entry.unstable_flags.is_empty() {
                 findings.push(ManifestFinding::Tainted { module: module() });
+            }
+            if !entry.axioms.is_empty() {
+                findings.push(ManifestFinding::UnverifiedAxioms { module: module() });
             }
         }
         let recorded: BTreeSet<&String> = self.entries.iter().map(|entry| &entry.module).collect();

@@ -330,19 +330,6 @@ fn farkas_evidence(
     farkas::check(multipliers, rows, columns)
 }
 
-fn hash_point(point: &[i64]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &v in point {
-        let mut x = v.cast_unsigned().wrapping_add(0x9e37_79b9_7f4a_7c15);
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        x ^= x >> 31;
-        h ^= x;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
 fn finite_evidence(
     variables: u32,
     domain_size: u64,
@@ -372,9 +359,17 @@ fn finite_evidence(
     if steps.is_none_or(|ops| ops > budget.steps) {
         return Err(CertError::StepBudgetExceeded);
     }
-    if rows.iter().any(|row| row.coefficients.len() != cols) {
+    if rows.iter().any(|row| row.coefficients.len() != cols)
+        || domain.iter().any(|point| point.len() != cols)
+    {
         return Err(CertError::MalformedShape);
     }
+    let mut order: Vec<usize> = (0..domain.len()).collect();
+    order.sort_unstable_by(|&a, &b| domain.get(a).cmp(&domain.get(b)).then_with(|| a.cmp(&b)));
+    let first_dup = order
+        .array_windows::<2>()
+        .filter_map(|&[a, b]| (domain.get(a) == domain.get(b)).then_some(b))
+        .min();
     let sparse_rows: Vec<(i128, Vec<(usize, i128)>)> = rows
         .iter()
         .map(|row| {
@@ -388,40 +383,8 @@ fn finite_evidence(
             (i128::from(row.constant), terms)
         })
         .collect();
-    let table_cap = domain
-        .len()
-        .saturating_mul(2)
-        .max(16)
-        .checked_next_power_of_two()
-        .ok_or(CertError::Oversized)?;
-    let mask = table_cap.saturating_sub(1);
-    let mask_u64 = u64::try_from(mask).unwrap_or(u64::MAX);
-    let mut table: Vec<u32> = vec![0; table_cap];
-    let mut flat_points: Vec<i64> = Vec::with_capacity(domain.len().saturating_mul(cols));
-    for (case_index, point) in domain.iter().enumerate() {
-        if point.len() != cols {
-            return Err(CertError::MalformedShape);
-        }
-        let slot_id =
-            u32::try_from(case_index.saturating_add(1)).map_err(|_ovf| CertError::Oversized)?;
-        let mut idx = usize::try_from(hash_point(point) & mask_u64).unwrap_or(0);
-        loop {
-            let occupied = table.get(idx).copied().unwrap_or(0);
-            if occupied == 0 {
-                if let Some(entry) = table.get_mut(idx) {
-                    *entry = slot_id;
-                }
-                break;
-            }
-            let prev_idx = usize::try_from(occupied.saturating_sub(1)).unwrap_or(usize::MAX);
-            let start = prev_idx.saturating_mul(cols);
-            if flat_points.get(start..start.saturating_add(cols)) == Some(point.as_slice()) {
-                return Err(CertError::DuplicateDomainPoint { case_index });
-            }
-            idx = idx.wrapping_add(1) & mask;
-        }
-        flat_points.extend_from_slice(point);
-
+    let check_limit = first_dup.unwrap_or(domain.len());
+    for (case_index, point) in domain.iter().enumerate().take(check_limit) {
         let mut refuted = false;
         for (constant, terms) in &sparse_rows {
             let mut sum = *constant;
@@ -440,6 +403,9 @@ fn finite_evidence(
         if !refuted {
             return Err(CertError::CounterexampleFound { case_index });
         }
+    }
+    if let Some(case_index) = first_dup {
+        return Err(CertError::DuplicateDomainPoint { case_index });
     }
     Ok(())
 }

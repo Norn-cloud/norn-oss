@@ -93,23 +93,25 @@ pub(crate) fn check(
     inequalities: &[LinearInequality],
     variables: usize,
 ) -> Result<(), CertError> {
-    let parsed = multipliers
-        .iter()
-        .enumerate()
-        .map(|(index, text)| parse_multiplier(text).ok_or(CertError::MalformedRational { index }))
-        .collect::<Result<Vec<_>, _>>()?;
-    let common = parsed.iter().try_fold(1_i128, |acc, multiplier| {
-        if multiplier.denominator == 1 {
-            Ok(acc)
-        } else {
-            lcm(acc, multiplier.denominator)
+    let mut active_parsed = Vec::new();
+    for (index, text) in multipliers.iter().enumerate() {
+        let multiplier = parse_multiplier(text).ok_or(CertError::MalformedRational { index })?;
+        if multiplier.numerator != 0 {
+            active_parsed.push((index, multiplier));
         }
-    })?;
-    let mut scaled = Vec::with_capacity(parsed.len());
-    for multiplier in &parsed {
-        let value = if multiplier.numerator == 0 {
-            0_i128
-        } else if multiplier.denominator == 1 {
+    }
+    let common = active_parsed
+        .iter()
+        .try_fold(1_i128, |acc, &(_, multiplier)| {
+            if multiplier.denominator == 1 {
+                Ok(acc)
+            } else {
+                lcm(acc, multiplier.denominator)
+            }
+        })?;
+    let mut active_scaled = Vec::with_capacity(active_parsed.len());
+    for &(_, multiplier) in &active_parsed {
+        let value = if multiplier.denominator == 1 {
             common
                 .checked_mul(multiplier.numerator)
                 .ok_or(CertError::ArithmeticOverflow)?
@@ -119,48 +121,55 @@ pub(crate) fn check(
                 .and_then(|factor| factor.checked_mul(multiplier.numerator))
                 .ok_or(CertError::ArithmeticOverflow)?
         };
-        scaled.push(value);
+        active_scaled.push(value);
     }
-    let rows: Vec<Vec<i128>> = inequalities
+    if inequalities
         .iter()
-        .map(|inequality| {
+        .any(|inequality| inequality.coefficients.len() != variables)
+    {
+        return Err(CertError::MalformedShape);
+    }
+    if inequalities.is_empty() {
+        return Err(CertError::NonNegativeConstant);
+    }
+    if inequalities.len() != multipliers.len() {
+        return Err(CertError::MalformedShape);
+    }
+    let mut active_rows = Vec::with_capacity(active_parsed.len());
+    let mut active_rhs = Vec::with_capacity(active_parsed.len());
+    for &(index, _) in &active_parsed {
+        let Some(inequality) = inequalities.get(index) else {
+            return Err(CertError::MalformedShape);
+        };
+        active_rows.push(
             inequality
                 .coefficients
                 .iter()
                 .copied()
                 .map(i128::from)
-                .collect()
-        })
-        .collect();
-    let rhs: Vec<i128> = inequalities
-        .iter()
-        .map(|inequality| i128::from(inequality.constant))
-        .collect();
-    if rows.iter().any(|row| row.len() != variables) {
-        return Err(CertError::MalformedShape);
+                .collect::<Vec<i128>>(),
+        );
+        active_rhs.push(i128::from(inequality.constant));
     }
-    if cert_core::verify_farkas_matrix(&rows, &rhs, &scaled) {
+    if cert_core::verify_farkas_matrix(&active_rows, &active_rhs, &active_scaled) {
         return Ok(());
-    }
-    if rows.is_empty() {
-        return Err(CertError::NonNegativeConstant);
-    }
-    if rows.len() != scaled.len() {
-        return Err(CertError::MalformedShape);
     }
     let mut uncancelled = None;
     for variable in 0..variables {
-        let Some(sum) = cert_core::farkas_column_sum(&rows, &scaled, variable) else {
+        let Some(sum) = cert_core::farkas_column_sum(&active_rows, &active_scaled, variable) else {
             return Err(CertError::ArithmeticOverflow);
         };
         if sum != 0 && uncancelled.is_none() {
             uncancelled = Some(variable);
         }
     }
-    if cert_core::farkas_weighted_sum(&rhs, &scaled).is_none() {
+    if cert_core::farkas_weighted_sum(&active_rhs, &active_scaled).is_none() {
         return Err(CertError::ArithmeticOverflow);
     }
-    let first_negative = scaled.iter().position(|multiplier| *multiplier < 0);
+    let first_negative = active_parsed
+        .iter()
+        .zip(&active_scaled)
+        .find_map(|(&(index, _), &multiplier)| (multiplier < 0).then_some(index));
     Err(match (first_negative, uncancelled) {
         (Some(index), _) => CertError::NegativeMultiplier { index },
         (None, Some(variable)) => CertError::VariableNotCancelled { variable },
