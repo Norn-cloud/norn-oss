@@ -611,13 +611,9 @@ impl CellActor {
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
                 let _ingress_permit = ingress_permit;
-                let _expansion_permit = if let Some(bytes) = expansion {
-                    let Some(permit) = global_ingress_budget().try_acquire(bytes) else {
-                        return (overloaded("runner ingress byte budget saturated"), None);
-                    };
-                    Some(permit)
-                } else {
-                    None
+                let _expansion_permit = match reserve_expansion(expansion) {
+                    Ok(permit) => permit,
+                    Err(message) => return (overloaded(message), None),
                 };
                 dispatch_on_slot(
                     slot,
@@ -930,6 +926,18 @@ fn wire_charge(buffered: usize, streamed: bool, limit: usize) -> usize {
     } else {
         buffered.max(1).min(limit)
     }
+}
+
+fn reserve_expansion(
+    bytes: Option<usize>,
+) -> Result<Option<crate::thread::IngressPermit>, &'static str> {
+    bytes
+        .map(|size| {
+            global_ingress_budget()
+                .try_acquire(size)
+                .ok_or("runner ingress byte budget saturated")
+        })
+        .transpose()
 }
 
 fn expansion_charge(request: &HttpRequest) -> Result<Option<usize>, Refusal> {
