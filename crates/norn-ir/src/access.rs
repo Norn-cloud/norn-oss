@@ -126,7 +126,7 @@ pub fn extract_marking_rules(
 #[doc = " The published schema is a `oneOf`: the forms are disjoint because each of"]
 #[doc = " the access and obligations forms requires a version member"]
 #[doc = " (`accessVersion`, `policyVersion`) that no other closed form admits."]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(transform = one_of_forms)]
 pub enum PolicyRoot {
@@ -135,6 +135,24 @@ pub enum PolicyRoot {
     #[doc = " Restricted `AccessIR`, selected by `accessVersion`; compiled to"]
     #[doc = " Cedar by `norn-authz` at admission."]
     Access(AccessIr),
+}
+
+impl<'de> Deserialize<'de> for PolicyRoot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::forms::decode(deserializer, "PolicyRoot", Self::from_json)
+    }
+}
+
+impl PolicyRoot {
+    pub fn from_json(value: serde_json::Value) -> serde_json::Result<Self> {
+        if value.get("accessVersion").is_some() {
+            serde_json::from_value(value).map(Self::Access)
+        } else if value.get("policyVersion").is_some() {
+            serde_json::from_value(value).map(Self::Obligations)
+        } else {
+            serde_json::from_value(value).map(Self::Approval)
+        }
+    }
 }
 
 crate::members::ir_types! {

@@ -64,7 +64,7 @@ pub enum EntityAuthorityDomain {
 }
 
 #[doc = " Typed payload of an EntityIR v2 `entity` artifact (one of the five v2 forms)."]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum EntityRoot {
     #[doc = " v2: one object type."]
@@ -79,7 +79,29 @@ pub enum EntityRoot {
     V2Markings(MarkingCatalogRootV2),
 }
 
+impl<'de> Deserialize<'de> for EntityRoot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::forms::decode(deserializer, "EntityRoot", Self::from_json)
+    }
+}
+
 impl EntityRoot {
+    pub fn from_json(value: serde_json::Value) -> serde_json::Result<Self> {
+        let named = ENTITY_IR_V2_DEFINITION_MEMBERS
+            .into_iter()
+            .find(|member| value.get(member).is_some());
+        match named {
+            Some("objectType") => serde_json::from_value(value).map(Self::V2),
+            Some("interface") => serde_json::from_value(value).map(Self::V2Interface),
+            Some("objectTypeExtension") => serde_json::from_value(value).map(Self::V2Extension),
+            Some("propertyTypes") => serde_json::from_value(value).map(Self::V2PropertyTypes),
+            Some("markings") => serde_json::from_value(value).map(Self::V2Markings),
+            Some(_) | None => Err(serde::de::Error::custom(
+                "data did not match any variant of untagged enum EntityRoot",
+            )),
+        }
+    }
+
     #[must_use]
     pub fn object_kind(&self) -> Option<&str> {
         match self {

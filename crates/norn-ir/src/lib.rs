@@ -34,6 +34,7 @@ pub mod entitlement;
 pub mod entity_v2;
 pub mod exact_sum;
 pub mod fact_change;
+mod forms;
 pub mod function;
 pub mod i18n;
 mod i18n_core;

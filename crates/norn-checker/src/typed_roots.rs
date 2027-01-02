@@ -114,20 +114,17 @@ fn check_entity_typed_root(
         ));
         return;
     }
-    let decoded = crate::ir_json::decode_entity_root_from_value(
-        &entity.0,
-        crate::ir_json::object_to_serde(&entity.0),
-    )
-    .ok()
-    .or_else(|| {
-        decode_typed!(
-            EntityRoot,
-            payload,
-            "entity.validation.invalid_payload",
-            diagnostics,
-            artifact_id
-        )
-    });
+    let decoded = EntityRoot::from_json(crate::ir_json::object_to_serde(&entity.0))
+        .ok()
+        .or_else(|| {
+            decode_typed!(
+                EntityRoot,
+                payload,
+                "entity.validation.invalid_payload",
+                diagnostics,
+                artifact_id
+            )
+        });
     if let Some(root) = decoded {
         match root {
             EntityRoot::V2(obj) => push_local(
