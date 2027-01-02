@@ -402,8 +402,9 @@
     "replay": "result => ensures\n    forall |expected: nat, current: nat|\n        #[trigger] route(Some((recorded@, receipt)), incoming@, expected, current) == result,"
   },
   "crates/norn-cell/src/subject_key_core.rs": {
-    "@specification": "784e4b20bf3336301faf2f6cea8ac23aeba0bc5f31406c3b52e431a9878461fa",
+    "@specification": "cd2653df6869da64ff7cdf8ddaf7c3efa44c9253a1c514d474997aeda2ea9a1a",
     "erased": "r => ensures\n    r == (checked && (state matches KeyState::Destroyed { recoverable_until } && recoverable_until <= now)),",
+    "looked": "r => ensures r == looked_spec(checked_at, now, doubted)",
     "may_ask": "r => ensures r == may_ask_spec(waiting as nat)",
     "moved": "r => ensures r == moved_spec(state, by)",
     "proof:a_key_in_use_is_deleted_only_after_its_wait": "proof fn a_key_in_use_is_deleted_only_after_its_wait(\n        asked: u64, until: u64, begun: u64, next: KeyState, last: KeyState,\n    )\n        requires\n            moved_spec(KeyState::Active, KeyMove::Suspend { now: asked, until }) == Some(next),\n            moved_spec(next, KeyMove::Begin { now: begun }) == Some(last),\n        ensures\n            last is Destroying,\n            begun >= asked + 604_800_000,\n            moved_spec(next, KeyMove::Cancel { now: begun }) is None,",
@@ -411,6 +412,7 @@
     "proof:a_key_seen_again_is_dated_by_its_last_deletion": "proof fn a_key_seen_again_is_dated_by_its_last_deletion(\n        state: KeyState, at: u64, backups_kept: u64, back: KeyState, gone: KeyState,\n    )\n        requires\n            moved_spec(state, KeyMove::Back) == Some(back),\n            moved_spec(back, KeyMove::Deleted { at, backups_kept }) == Some(gone),\n        ensures\n            !(back is Destroyed),\n            at + backups_kept <= recoverable(gone),\n            recoverable(state) <= recoverable(gone),",
     "proof:a_record_takes_a_key_once": "proof fn a_record_takes_a_key_once(from: KeyState, moves: Seq<KeyMove>)\n        requires !(from is Absent),\n        ensures\n            !(after(from, moves) is Absent),\n            moved_spec(after(from, moves), KeyMove::Keep) is None,\n        decreases moves.len(),",
     "proof:a_started_deletion_never_opens_again": "proof fn a_started_deletion_never_opens_again(from: KeyState, moves: Seq<KeyMove>)\n        requires ending(from),\n        ensures\n            ending(after(from, moves)),\n            recoverable(from) <= recoverable(after(from, moves)),\n        decreases moves.len(),",
+    "proof:an_erasure_in_doubt_is_never_shown_as_erased": "proof fn an_erasure_in_doubt_is_never_shown_as_erased(\n        state: KeyState, checked_at: u64, now: u64, checked: bool, shown: bool,\n    )\n        requires\n            checked == looked_spec(checked_at, now, true),\n            shown == (checked && (state matches KeyState::Destroyed { recoverable_until } && recoverable_until <= now)),\n        ensures !shown,",
     "proof:every_started_deletion_is_on_the_list": "proof fn every_started_deletion_is_on_the_list(state: KeyState)\n        requires ending(state),\n        ensures waits_spec(state),",
     "proof:one_person_never_has_more_than_a_hundred_waiting": "proof fn one_person_never_has_more_than_a_hundred_waiting(waiting: nat)\n        requires waiting <= 100, may_ask_spec(waiting),\n        ensures waiting + 1 <= 100,",
     "proof:only_a_wait_or_a_record_without_a_key_leads_to_deletion": "proof fn only_a_wait_or_a_record_without_a_key_leads_to_deletion(state: KeyState, by: KeyMove)\n        requires !ending(state), moved_spec(state, by) matches Some(next) && ending(next),\n        ensures by is Begin, state is Suspended || state is Absent,",

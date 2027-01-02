@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_api::personal::{Fetched, Shown, filled};
+use norn_api::personal::{Fetched, Shown, filled, named_in};
 use norn_api::{HttpRequest, LocalActor};
 use norn_cell::DataKey;
 use norn_cell::subject_keys::{
@@ -26,6 +26,7 @@ const PERSON: &str = "/v1/objects/care.Person/a";
 struct Keys {
     made: BTreeMap<String, u8>,
     checked: bool,
+    shown: usize,
 }
 
 impl Keys {
@@ -44,12 +45,17 @@ impl Keys {
         let person = LocalActor::new(format!("{role}@demo"), roles);
         let mut fetched = Vec::new();
         for _round in 0..4 {
-            let turn = cell.in_personal_turn(self.checked, fetched, |cell| {
+            let turn = cell.in_personal_turn(self.checked(cell), fetched, |cell| {
                 cell.dispatch(request, Some(&person))
             });
             let (answer, asks, shown) = turn.map_err(|error| format!("{error:?}"))?;
             if !asks.setup && asks.keys.is_empty() {
-                let body = filled(&answer.body, &self.texts(&shown, cell.clock_ms()));
+                let shown = named_in(&answer.body, shown);
+                self.shown = shown.len();
+                let body = filled(
+                    &answer.body,
+                    &self.texts(&shown, self.checked(cell), cell.clock_ms()),
+                );
                 let body = serde_json::from_str(&body).unwrap_or(Value::Null);
                 return Ok((answer.status, body));
             }
@@ -73,12 +79,21 @@ impl Keys {
         Err("the key never settled".into())
     }
 
-    fn texts(&self, shown: &[Shown], now: u64) -> BTreeMap<String, Zeroizing<String>> {
+    fn checked(&self, cell: &Cell) -> bool {
+        self.checked && cell.erasures_checked(cell.clock_ms(), cell.clock_ms())
+    }
+
+    fn texts(
+        &self,
+        shown: &[Shown],
+        checked: bool,
+        now: u64,
+    ) -> BTreeMap<String, Zeroizing<String>> {
         shown
             .iter()
             .map(|one| {
                 let text = one.opens_with().map_or_else(
-                    || one.without_text(self.checked, now),
+                    || one.without_text(checked, now),
                     |(_name, wrapped)| {
                         let byte = self.made.get(wrapped).copied().unwrap_or_default();
                         DataKey::new(vec![byte; 64])
@@ -117,11 +132,22 @@ fn story(keys: &mut Keys, cell: &Cell) -> Value {
 
 fn ends(cell: &Cell, by: impl Fn(u64) -> SubjectKeyMove) -> Result<SubjectKeyRow, Failure> {
     let row = |cell: &Cell| {
-        let ending = cell
-            .ending_personal_text(None)
-            .map_err(|error| format!("{error:?}"))?
-            .ok_or("no key service")?;
-        Ok::<_, Failure>(ending.rows.into_iter().next().ok_or("nothing is ending")?)
+        let mut rows = Vec::new();
+        for ended in [false, true] {
+            let ending = cell
+                .ending_personal_text(ended, None)
+                .map_err(|error| format!("{error:?}"))?
+                .ok_or("no key service")?;
+            for (_name, row) in &ending.rows {
+                assert_eq!(
+                    matches!(row.state, SubjectKeyState::Destroyed { .. }),
+                    ended
+                );
+            }
+            rows.extend(ending.rows);
+        }
+        assert!(rows.len() < 2, "one person is listed twice: {rows:?}");
+        Ok::<_, Failure>(rows.pop().ok_or("nothing is ending")?)
     };
     let (name, held) = row(cell)?;
     let now = cell.clock_ms();
@@ -143,6 +169,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     let mut keys = Keys {
         made: BTreeMap::new(),
         checked: true,
+        shown: 0,
     };
     let text = "first \"text\" {\"personal\":\"x\"} é";
     let enroll = act("enroll", &json!({"note": "n", "story": text}), "k1");
@@ -159,7 +186,9 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     let first = keys.sent(&cell, "clerk", &enroll);
     assert_eq!(first.0, 200, "{first:?}");
     assert_eq!(keys.sent(&cell, "clerk", &enroll), first);
+    assert_eq!(keys.shown, 0, "a receipt asks for a key");
     assert_eq!(story(&mut keys, &cell), json!(text));
+    assert_eq!(keys.shown, 1);
     let long = json!({"story": "x".repeat(2_001)});
     let refusals = [
         (
@@ -258,6 +287,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
         (&retried.1["state"], &retried.1["stuck"]),
         (&json!("destroying"), &Value::Null)
     );
+    assert_eq!(story(&mut keys, &cell), json!({"personal": "destroying"}));
     let gone = ends(&cell, |at| SubjectKeyMove::Deleted {
         at,
         backups_kept: DAY,
@@ -275,6 +305,20 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     );
     let _at = cell.advance_clock_to(until);
     assert_eq!(story(&mut keys, &cell), json!({"personal": "erased"}));
+    for doubt in [1, 2] {
+        let recheck = keys.sent(&cell, "admin", &about("recheck", &json!({})));
+        assert_eq!(recheck.0, 200, "{recheck:?}");
+        assert_eq!(story(&mut keys, &cell)["personal"], "destroyed");
+        let next = cell.next_erasure(cell.clock_ms(), cell.clock_ms());
+        assert!(next.is_ok_and(|next| next.is_some_and(|at| at <= cell.clock_ms())));
+        let found = cell.ending_personal_text(true, None);
+        assert!(found.is_ok_and(|found| found.is_some_and(|ending| ending.doubt == doubt)));
+    }
+    for (swept, word) in [(1, "destroyed"), (2, "erased")] {
+        cell.settle_erase_dates(swept)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(story(&mut keys, &cell)["personal"], word, "after {swept}");
+    }
     keys.checked = false;
     assert_eq!(
         story(&mut keys, &cell)["personal"],

@@ -1443,7 +1443,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Every finished erasure is deleted and dated again at the next check. Send this after the cell's storage was restored.",
+            "description": "Every finished erasure is looked for, deleted and dated again now. None is called erased until that is done. Send this after the cell's storage or the key service was restored.",
             "content": {
               "application/json": {
                 "schema": {

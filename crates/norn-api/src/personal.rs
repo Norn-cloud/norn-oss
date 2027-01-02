@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
@@ -140,7 +140,7 @@ fn withheld(state: SubjectKeyState, checked: bool, now: u64) -> (&'static str, O
     match state {
         SubjectKeyState::Absent | SubjectKeyState::Active => ("withheld", None),
         SubjectKeyState::Suspended { .. } => ("suspended", None),
-        SubjectKeyState::Destroying { .. } => ("destroyed", None),
+        SubjectKeyState::Destroying { .. } => ("destroying", None),
         SubjectKeyState::Destroyed { .. } if state.is_erased(checked, now) => ("erased", None),
         SubjectKeyState::Destroyed { recoverable_until } => ("destroyed", Some(recoverable_until)),
     }
@@ -200,6 +200,20 @@ impl Shown {
             None => serde_json::json!({ SHOWN: word }).to_string(),
         }
     }
+}
+
+#[must_use]
+#[doc = "`pub fn named_in(body: &str, mut shown: Vec<Shown>) -> Vec<Shown>`"]
+pub fn named_in(body: &str, mut shown: Vec<Shown>) -> Vec<Shown> {
+    let opening = format!("{{\"{SHOWN}\":\"");
+    let named: BTreeSet<&str> = body
+        .split(opening.as_str())
+        .skip(1)
+        .filter_map(|after| after.split_once("\"}"))
+        .map(|(token, _rest)| token)
+        .collect();
+    shown.retain(|one| named.contains(one.token.as_str()));
+    shown
 }
 
 #[must_use]

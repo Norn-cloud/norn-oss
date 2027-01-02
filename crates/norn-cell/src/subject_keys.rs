@@ -11,7 +11,7 @@ use crate::promotion::{keep, read_kept};
 use crate::promotion_core::Decision;
 use crate::read::HostReader;
 use crate::store::{CommitOutcome, HostStore, MAIN_WORLD};
-use crate::subject_key_core::{KeyMove, KeyState, erased, may_ask, moved};
+use crate::subject_key_core::{KeyMove, KeyState, erased, looked, may_ask, moved};
 use crate::system::META;
 
 #[doc = "`pub const KEY_MOVED: &str`"]
@@ -21,7 +21,8 @@ pub const NOT_SEALED: &str = "personal.not_sealed";
 
 const EVENT: &str = "norn.personal.key/v1";
 const ROW: &str = "personal:";
-const ENDING: &str = "personal-ending:";
+const ENDING: &str = "personal-ending";
+const ENDED: &str = "personal-ended";
 const SERVICE_EVENT: &str = "norn.personal.service/v1";
 const SERVICE: &str = "personal-service";
 const DATES_IN_DOUBT: &str = "personal-dates-in-doubt";
@@ -79,6 +80,12 @@ impl SubjectKeyState {
             None => matches!(self, Self::Destroying { .. }).then_some(self),
         }
     }
+}
+
+#[must_use]
+#[doc = "`pub const fn looked_for(checked_at: u64, now: u64, doubted: bool) -> bool`"]
+pub const fn looked_for(checked_at: u64, now: u64, doubted: bool) -> bool {
+    looked(checked_at, now, doubted)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,30 +252,33 @@ impl<E: SqlEngine> HostReader<'_, E> {
         read_kept(self.conn, SERVICE)
     }
 
-    #[doc = "`pub fn erase_dates_in_doubt(&self) -> Result<bool, CellError>`\n\n# Errors\n\n`Result<bool, CellError>`"]
-    pub fn erase_dates_in_doubt(&self) -> Result<bool, CellError> {
-        Ok(read_kept(self.conn, DATES_IN_DOUBT)?.unwrap_or_default())
+    #[doc = "`pub fn erase_doubt(&self) -> Result<u64, CellError>`\n\n# Errors\n\n`Result<u64, CellError>`"]
+    pub fn erase_doubt(&self) -> Result<u64, CellError> {
+        erase_doubt(self.conn)
     }
 
-    #[doc = "`pub fn ending_subject_keys(&self, after: Option<&KeyName>, limit: u32) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`\n\n# Errors\n\n`Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`"]
+    #[doc = "`pub fn ending_subject_keys(&self, ended: bool, after: Option<&KeyName>, limit: u32) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`\n\n# Errors\n\n`Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`"]
     pub fn ending_subject_keys(
         &self,
+        ended: bool,
         after: Option<&KeyName>,
         limit: u32,
     ) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError> {
-        let from = format!("{ENDING}{}", after.map_or("", KeyName::as_str));
+        let list = if ended { ENDED } else { ENDING };
+        let from = format!("{list}:{}", after.map_or("", KeyName::as_str));
         let rows = self.conn.query(
             &format!(
-                r#"SELECT "key","value" FROM "{META}" WHERE "key">?1 AND "key"<'personal-ending;' ORDER BY "key" LIMIT ?2"#
+                r#"SELECT "key","value" FROM "{META}" WHERE "key">?1 AND "key"<?3 ORDER BY "key" LIMIT ?2"#
             ),
-            params![from, i64::from(limit)],
+            params![from, i64::from(limit), format!("{list};")],
         )?;
         rows.into_iter()
             .map(|values| {
                 let row = crate::engine::SqlRow(values);
                 let key: String = row.get(0)?;
                 let name = key
-                    .strip_prefix(ENDING)
+                    .strip_prefix(list)
+                    .and_then(|key| key.strip_prefix(':'))
                     .and_then(KeyName::stored)
                     .ok_or(CellError::ComputeRefused(KEY_MOVED))?;
                 let held: SubjectKeyRow = serde_json::from_str(&row.get::<String>(1)?)?;
@@ -298,13 +308,23 @@ fn write<E: SqlEngine>(engine: &E, slot: &str, value: &impl Serialize) -> Result
 }
 
 fn list_ending<E: SqlEngine>(engine: &E, name: &str, row: &SubjectKeyRow) -> Result<(), CellError> {
-    let slot = format!("{ENDING}{name}");
-    if crate::subject_key_core::waits(row.state.core()) {
-        return write(engine, &slot, row);
-    }
+    let ended = matches!(row.state, SubjectKeyState::Destroyed { .. });
+    let (list, other) = if ended {
+        (ENDED, ENDING)
+    } else {
+        (ENDING, ENDED)
+    };
+    let slot = format!("{list}:{name}");
+    let other = format!("{other}:{name}");
+    let left = if crate::subject_key_core::waits(row.state.core()) {
+        write(engine, &slot, row)?;
+        &other
+    } else {
+        &slot
+    };
     engine.execute(
-        &format!(r#"DELETE FROM "{META}" WHERE "key"=?1"#),
-        params![slot],
+        &format!(r#"DELETE FROM "{META}" WHERE "key" IN (?1,?2)"#),
+        params![left, other],
     )
 }
 
@@ -328,9 +348,14 @@ pub(crate) fn land<E: SqlEngine>(engine: &E, events: &[RuntimeValue]) -> Result<
     Ok(())
 }
 
+fn erase_doubt<E: SqlEngine>(engine: &E) -> Result<u64, CellError> {
+    Ok(read_kept(engine, DATES_IN_DOUBT)?.unwrap_or_default())
+}
+
 pub(crate) fn doubt_erase_dates<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     if read_kept::<E, PersonalService>(engine, SERVICE)?.is_some() {
-        write(engine, DATES_IN_DOUBT, &true)?;
+        let next = erase_doubt(engine)?.saturating_add(1);
+        write(engine, DATES_IN_DOUBT, &next)?;
     }
     Ok(())
 }
@@ -358,11 +383,10 @@ impl<E: SqlEngine> HostStore<E> {
                 return Err(CellError::ComputeRefused(SAME_PERSON));
             }
             if let SubjectKeyMove::Suspend { by, .. } = &event.by {
-                let ending = reader.ending_subject_keys(None, u32::MAX)?;
-                let waiting = ending.iter().filter(|(_name, row)| {
-                    row.asked_by.as_ref() == Some(by)
-                        && !matches!(row.state, SubjectKeyState::Destroyed { .. })
-                });
+                let ending = reader.ending_subject_keys(false, None, u32::MAX)?;
+                let waiting = ending
+                    .iter()
+                    .filter(|(_name, row)| row.asked_by.as_ref() == Some(by));
                 if !may_ask(waiting.count()) {
                     return Err(CellError::ComputeRefused(TOO_MANY));
                 }
@@ -408,9 +432,19 @@ impl<E: SqlEngine> HostStore<E> {
         )
     }
 
-    #[doc = "`pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
-    pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), CellError> {
-        self.write_tx(|| write(&self.conn, DATES_IN_DOUBT, &in_doubt))
+    #[doc = "`pub fn doubt_erase_dates(&self) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
+    pub fn doubt_erase_dates(&self) -> Result<(), CellError> {
+        self.write_tx(|| doubt_erase_dates(&self.conn))
+    }
+
+    #[doc = "`pub fn settle_erase_dates(&self, doubt: u64) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
+    pub fn settle_erase_dates(&self, doubt: u64) -> Result<(), CellError> {
+        self.write_tx(|| {
+            if erase_doubt(&self.conn)? == doubt {
+                write(&self.conn, DATES_IN_DOUBT, &0_u64)?;
+            }
+            Ok(())
+        })
     }
 }
 

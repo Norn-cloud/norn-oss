@@ -437,6 +437,8 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 [layers.durable.callers]
 "crates/norn-cell/src/subject_key_core.rs#waits" = ["crates/norn-cell/src/subject_keys.rs::HostReader::ending_subject_keys", "crates/norn-cell/src/subject_keys.rs::list_ending"]
 "crates/norn-cell/src/subject_key_core.rs#erased" = ["crates/norn-cell/src/subject_keys.rs::SubjectKeyState::is_erased"]
+"crates/norn-cell/src/subject_key_core.rs#looked" = ["crates/norn-cell/src/subject_keys.rs::looked_for"]
+"crates/norn-cell/src/subject_key_core.rs#may_ask" = ["crates/norn-cell/src/subject_keys.rs::HostStore::move_subject_key"]
 "crates/norn-cell/src/subject_key_core.rs#moved" = ["crates/norn-cell/src/subject_keys.rs::SubjectKeyState::after"]
 "crates/norn-cell/src/personal_core.rs#admits" = ["crates/norn-cell/src/subject_keys.rs::guard_writes"]
 "crates/norn-cell/src/fork_clock_core.rs#aim" = ["crates/norn-cell/src/fork_clock.rs::HostStore::aim_clock"]

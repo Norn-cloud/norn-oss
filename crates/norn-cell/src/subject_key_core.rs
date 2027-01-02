@@ -89,6 +89,19 @@ verus! {
         ensures waiting + 1 <= 100,
     {}
 
+    pub(crate) closed spec fn looked_spec(checked_at: u64, now: u64, doubted: bool) -> bool {
+        !doubted && now - checked_at <= 87_300_000
+    }
+
+    proof fn an_erasure_in_doubt_is_never_shown_as_erased(
+        state: KeyState, checked_at: u64, now: u64, checked: bool, shown: bool,
+    )
+        requires
+            checked == looked_spec(checked_at, now, true),
+            shown == (checked && (state matches KeyState::Destroyed { recoverable_until } && recoverable_until <= now)),
+        ensures !shown,
+    {}
+
     pub(crate) closed spec fn waits_spec(state: KeyState) -> bool {
         !(state is Absent || state is Active)
     }
@@ -205,6 +218,14 @@ pub(crate) const fn moved(state: KeyState, by: KeyMove) -> Option<KeyState> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == may_ask_spec(waiting as nat)))]
 pub(crate) const fn may_ask(waiting: usize) -> bool {
     waiting < 100
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == looked_spec(checked_at, now, doubted)))]
+pub(crate) const fn looked(checked_at: u64, now: u64, doubted: bool) -> bool {
+    match now.checked_sub(checked_at) {
+        Some(since) => !doubted && since <= 87_300_000,
+        None => !doubted,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == waits_spec(state)))]

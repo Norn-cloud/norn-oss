@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use norn_api::key_service::{KeyService, KeyTrouble};
-use norn_api::personal::{Ask, Asks, Fetched, Shown, filled};
+use norn_api::personal::{Ask, Asks, Fetched, Shown, filled, named_in};
 use norn_api::personal_erase::Ending;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
@@ -25,7 +25,7 @@ use crate::thread::Slot;
 const AT_ONCE: usize = 16;
 const MOST_PEOPLE: usize = 100;
 const OPENING: Duration = Duration::from_secs(60);
-const DAY_MS: u64 = 86_400_000;
+const ERASING: Duration = Duration::from_secs(60);
 const LATER_MS: u64 = 900_000;
 const KEY_MISSING: &str = "a key in use is missing from the key service";
 
@@ -71,7 +71,7 @@ pub(crate) fn dispatched(
     if key_service().is_none() || request.path == "/v1/mcp" {
         return Turned::plain(runtime.dispatch(request, actor));
     }
-    let checked = now_ms().saturating_sub(checked_at) <= DAY_MS.saturating_add(LATER_MS);
+    let checked = runtime.erasures_checked(checked_at, now_ms());
     runtime
         .in_personal_turn(checked, fetched, |runtime| runtime.dispatch(request, actor))
         .map_or_else(
@@ -197,6 +197,7 @@ pub(crate) async fn with_text(_main: &MainExecution, turned: Turned) -> HttpResp
         checked,
         ..
     } = turned;
+    let shown = named_in(&response.body, shown);
     let Some(keys) = key_service().filter(|_keys| !shown.is_empty()) else {
         return response;
     };
@@ -254,7 +255,15 @@ struct Checked<'a> {
     scope: &'a CellScope,
     canary: KeyName,
     wrapped: String,
-    dates_in_doubt: bool,
+    doubted: bool,
+}
+
+pub(crate) struct Sweep {
+    started: u64,
+    doubt: u64,
+    again: bool,
+    after: Option<KeyName>,
+    settled: bool,
 }
 
 impl CellActor {
@@ -328,24 +337,28 @@ impl CellActor {
         let Standing::Main(main) = standing.as_ref() else {
             return None;
         };
-        let _alone = self.erasing.lock().await;
-        let checked = match self.check_erasures(main, keys, scope, now).await {
-            Ok(checked) => checked,
-            Err(error) => {
+        let mut sweep = self.erasing.lock().await;
+        let sweeping = self.check_erasures(main, keys, (scope, now), &mut sweep);
+        let checked = match tokio::time::timeout(ERASING, sweeping).await {
+            Ok(Ok(checked)) => checked,
+            Ok(Err(error)) => {
                 tell(&format!("erasures could not be checked: {error:#}"));
-                false
+                None
             }
+            Err(_goes_on) => return Some(now_ms()),
         };
+        *sweep = None;
+        drop(sweep);
         let scope = scope.clone();
         self.cell
             .call_announced(move |slot: &mut Slot| {
-                if checked {
-                    slot.keys_checked = now;
+                if let Some(checked) = checked {
+                    slot.keys_checked = checked;
                 }
                 let checked_at = slot.keys_checked;
                 let runtime = runtime_on_slot(slot, scope, now).ok()?;
                 let next = next_erasure_on(runtime, checked_at, now)?;
-                Some(if checked {
+                Some(if checked.is_some() {
                     next
                 } else {
                     next.max(now.saturating_add(LATER_MS))
@@ -359,51 +372,65 @@ impl CellActor {
         &self,
         main: &MainExecution,
         keys: &Arc<KeyService>,
-        scope: &CellScope,
-        now: u64,
-    ) -> Result<bool> {
-        let mut after: Option<KeyName> = None;
-        let mut settled = true;
-        let mut in_doubt = false;
+        (scope, now): (&CellScope, u64),
+        held: &mut Option<Sweep>,
+    ) -> Result<Option<u64>> {
         loop {
-            let from = after.clone();
+            let (again, from) = held
+                .as_ref()
+                .map_or((false, None), |sweep| (sweep.again, sweep.after.clone()));
             let ending = self
                 .on_runtime(scope, move |runtime| {
-                    runtime.ending_personal_text(from.as_ref())
+                    runtime.ending_personal_text(again, from.as_ref())
                 })
                 .await?;
             let Some(Ending {
                 service,
-                dates_in_doubt,
+                doubt,
                 rows,
             }) = ending
             else {
-                return Ok(true);
+                return Ok(Some(now));
             };
-            let Some((last, _row)) = rows.last() else {
-                break;
-            };
-            after = Some(last.clone());
-            in_doubt = dates_in_doubt;
+            let sweep = held.get_or_insert(Sweep {
+                started: now,
+                doubt,
+                again: false,
+                after: None,
+                settled: true,
+            });
+            if rows.is_empty() {
+                if !sweep.again {
+                    sweep.again = true;
+                    sweep.after = None;
+                    continue;
+                }
+                let doubt = sweep.doubt;
+                if sweep.settled && doubt > 0 {
+                    self.on_runtime(scope, move |runtime| runtime.settle_erase_dates(doubt))
+                        .await?;
+                }
+                return Ok(sweep.settled.then_some(sweep.started));
+            }
             let checked = Checked {
                 keys,
                 scope,
                 canary: PersonalService::canary_name(&service.origin)?,
                 wrapped: service.canary,
-                dates_in_doubt,
+                doubted: sweep.doubt > 0,
             };
             for (name, row) in rows {
-                if let Err(error) = self.end_one(main, &checked, (&name, row), now).await {
-                    tell(&format!("an erasure is not finished: {error:#}"));
-                    settled = false;
+                sweep.after = Some(name.clone());
+                let settled = std::mem::replace(&mut sweep.settled, false);
+                match self
+                    .end_one(main, &checked, (&name, row), now_ms().max(now))
+                    .await
+                {
+                    Ok(()) => sweep.settled = settled,
+                    Err(error) => tell(&format!("an erasure is not finished: {error:#}")),
                 }
             }
         }
-        if settled && in_doubt {
-            self.on_runtime(scope, |runtime| runtime.settle_erase_dates(false))
-                .await?;
-        }
-        Ok(settled)
     }
 
     async fn end_one(
@@ -451,7 +478,7 @@ impl CellActor {
                     .await
                     .map_err(|trouble| told(&trouble))?
                 };
-                if gone && !checked.dates_in_doubt {
+                if gone && !checked.doubted {
                     return Ok(());
                 }
                 moves(SubjectKeyMove::Back, state).await?

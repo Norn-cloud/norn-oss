@@ -310,6 +310,16 @@ fn personal_text_is_declared_once_and_never_as_an_input() {
         }
     };
     let source = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_person.ts");
+    let client = match v2::compile_source("/app/personal.ts", source, &v2::Options::default()) {
+        Ok(v2::Outcome::Ok(read)) => v2::envelopes(&read, &EnvelopeOptions::default())
+            .ok()
+            .and_then(|artifacts| v2::render_client(&artifacts, "personal.ts").ok()),
+        Ok(_) | Err(_) => None,
+    };
+    let shown = client.map_or(0, |client| {
+        client.matches("  readonly story: PersonalText\n").count()
+    });
+    assert_eq!(shown, 2, "the record and the view show personal text");
     let told = |limit: &str| source.replace("maxBytes: 2_000", &format!("maxBytes: {limit}"));
     let input = source.replacen(
         "input: { note: T.text({ maxBytes: 64 }) }",

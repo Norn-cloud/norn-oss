@@ -394,18 +394,19 @@ These requests need the right to manage storage and go to the live cell.
 | `POST /v1/cell/personal:erase` with `{"objectType", "record", "waitDays"}` | Hides the text at once and deletes its key after the wait, 7 to 14 days. |
 | `POST /v1/cell/personal:keep` with `{"objectType", "record"}` | Stops the erasure during the wait and shows the text again. |
 | `POST /v1/cell/personal:state` with `{"objectType", "record"}` | Tells how far it has come. |
-| `POST /v1/cell/personal:recheck` | Checks every ended key again. Use it after OpenBao was restored. |
+| `POST /v1/cell/personal:recheck` | Looks for every ended key again, deletes it and dates it again. Nothing is called `erased` until that is done. Use it after the cell or OpenBao was restored. |
 
 Once the cell has seen two people who may manage it, the person who asked for an
 erasure cannot stop it alone. One person may have at most 100 erasures waiting;
-someone else asks for more.
+someone else asks for more. A record that never held personal text has nothing to
+hide, so its erasure starts at once and cannot be stopped.
 
 | State | Meaning |
 |---|---|
 | `suspended` | The text is hidden. The key is deleted at `destroysAtMs`. |
 | `destroying` | The wait is over and the key is being deleted. This can no longer be stopped. If `stuck` is filled, OpenBao gave no clear answer: look at OpenBao, then send `erase` again. |
 | `destroyed` | The key is gone from OpenBao. A backup of OpenBao could still bring it back until `recoverableUntilMs`. |
-| `erased` | That date has passed too, and the key was seen missing in the last day. |
+| `erased` | That date has passed too, and the key was seen missing in the last day. No recheck is waiting. |
 
 A record whose text was erased can still be used and edited. It can never hold
 personal text again.
@@ -416,9 +417,9 @@ backups are kept longer than stated, the key can come back after that date.
 ### After a restore
 
 - **The cell was restored.** Stop the cell before restoring it and wait 10
-  seconds before starting it. Ask again for every erasure requested after that
+  seconds before starting it. Send `personal:recheck`. Ask again for every erasure requested after that
   backup. Keys already deleted stay deleted; their text
-  reads `missing` until the erasure is asked for again. The cell checks and dates all earlier erasures again.
+  reads `missing` until the erasure is asked for again.
 - **OpenBao was restored.** Stop the runners first. Start them after the restore,
   send `personal:recheck` to each cell and wait until no erasure is `destroying`
   before OpenBao's next backup. Keys made after that backup are lost, and so is

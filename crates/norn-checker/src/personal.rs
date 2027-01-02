@@ -43,6 +43,18 @@ pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
         .filter(|held| held.artifact.kind() == ArtifactKind::Entity)
         .flat_map(|held| declared(held, &mut out))
         .collect();
+    for held in &read {
+        if let Some((pointer, fault)) = elsewhere(held, &personal) {
+            out.push(Diagnostic::artifact_error(
+                DECLARATION,
+                format!(
+                    "a personal property is declared in a way Norn cannot keep private: {fault}"
+                ),
+                held.artifact,
+                format!("/payload{pointer}"),
+            ));
+        }
+    }
     for one in &personal {
         for held in &read {
             if !scopes_overlap(&one.artifact.scope, &held.artifact.scope) {
@@ -125,6 +137,47 @@ fn declared<'a>(held: &Read<'a>, out: &mut Vec<Diagnostic>) -> Vec<Personal<'a>>
         });
     }
     found
+}
+
+fn elsewhere(held: &Read<'_>, personal: &[Personal<'_>]) -> Option<(String, String)> {
+    let parent = at(&held.payload, &["objectType", "extends"]).and_then(Value::as_str);
+    if let Some(parent) = parent
+        && personal.iter().any(|one| one.object_type == parent)
+    {
+        return Some((
+            "/objectType/extends".to_owned(),
+            format!("{parent} has personal text, so no other type can extend it"),
+        ));
+    }
+    let mut rest = held.payload.clone();
+    for one in personal {
+        if held.artifact.artifact_id == one.artifact.artifact_id {
+            without_declaration(&mut rest, one);
+        }
+    }
+    let fault = "only the type's own definition can declare one";
+    Some((limited(&rest)?, fault.to_owned()))
+}
+
+fn limited(value: &Value) -> Option<String> {
+    let inside = |(step, held): (String, &Value)| {
+        limited(held).map(|rest| format!("/{}{rest}", step.replace('~', "~0").replace('/', "~1")))
+    };
+    match value {
+        Value::Object(all) => all
+            .get("personal")
+            .filter(|held| serde_json::from_value::<PersonalText>((*held).clone()).is_ok())
+            .map(|_limit| "/personal".to_owned())
+            .or_else(|| {
+                all.iter()
+                    .find_map(|(name, held)| inside((name.clone(), held)))
+            }),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(index, held)| inside((index.to_string(), held))),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
+    }
 }
 
 fn names_itself(object: Option<&Value>) -> bool {
@@ -318,7 +371,7 @@ mod tests {
     use norn_ir::{ArtifactEnvelope, ArtifactKind};
     use serde_json::{Value, json};
 
-    use super::{WRITTEN_FOR_PEOPLE, check, whole};
+    use super::{WRITTEN_FOR_PEOPLE, at, check, whole};
 
     fn places(value: &Value, at: &str, out: &mut Vec<String>) {
         out.push(at.to_owned());
@@ -350,6 +403,23 @@ mod tests {
         let artifacts: Vec<Value> = serde_json::from_str(text).unwrap();
         let read: Vec<ArtifactEnvelope> = serde_json::from_str(text).unwrap();
         assert_eq!(check(&read, &[]), Vec::new());
+        let person = read
+            .iter()
+            .find(|held| at(&whole(held), &["objectType", "properties"]).is_some())
+            .unwrap();
+        for other in [
+            json!({"objectType": {"name": "care.Patient", "extends": "care.Person"}}),
+            json!({"objectTypeExtension": {"namespace": "more", "target": "care.Visit", "properties": [
+                {"id": "more__told", "type": {"kind": "text"}, "personal": {"maxBytes": 9}}
+            ]}}),
+        ] {
+            let mut changed = serde_json::to_value(person).unwrap();
+            changed["artifactId"] = json!("care.other");
+            changed["payload"] = other;
+            let changed: ArtifactEnvelope = serde_json::from_value(changed).unwrap();
+            let found = check(&[changed], &read);
+            assert_eq!(found.len(), 1, "{found:?}");
+        }
         let mut cases = Vec::new();
         for (index, artifact) in read.iter().enumerate() {
             if artifact.kind() == ArtifactKind::Labels {

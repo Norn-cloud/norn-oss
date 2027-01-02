@@ -41,7 +41,8 @@ const BAO_SHA = "5c89a3f9548bcde54f33f2c55b7eb378814d100c63a7ce8f332ba9330f9ec04
 const FIXTURE = join(import.meta.dir, "../../crates/norn-cell-rivet/tests/fixtures/hosted_person.json")
 const FAKETIME = "/usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1"
 const PEOPLE = "/v1/objects/care.Person"
-const WEEK = 8 * 86_400_000
+const DAY = 86_400_000
+const CROWD = Array.from({ length: 70 }, (_one, at) => `p${at}`)
 const PERSONAL = "/v1/cell/personal:"
 const POLICY = [
   `path "transit/keys/*" { capabilities = ["create", "update", "read", "delete"] }`,
@@ -53,7 +54,7 @@ const Started = Schema.Struct({ keys_base64: Schema.Array(Schema.String), root_t
 const Token = Schema.Struct({ auth: Schema.Struct({ client_token: Schema.String }) })
 const Keys = Schema.Struct({ data: Schema.Struct({ keys: Schema.Array(Schema.String) }) })
 const Person = Schema.Struct({ values: Schema.Struct({ note: Schema.String, story: Schema.Unknown }) })
-const State = Schema.Struct({ state: Schema.String })
+const State = Schema.Struct({ state: Schema.String, recoverableUntilMs: Schema.NullOr(Schema.Number) })
 
 interface Bao {
   readonly env: EnvMap
@@ -104,7 +105,7 @@ function openBao(lab: Lab, file: string): Effect.Effect<{ readonly bao: Bao; rea
       env: {
         NORN_OPENBAO_ADDR: address,
         NORN_OPENBAO_TOKEN_FILE: tokenFile,
-        NORN_OPENBAO_BACKUPS_KEPT_DAYS: "0",
+        NORN_OPENBAO_BACKUPS_KEPT_DAYS: "1",
       },
       run: Effect.gen(function* () {
         const child = yield* serve
@@ -143,7 +144,7 @@ const stands = (d: Desk, id: string) =>
   Effect.gen(function* () {
     const told = yield* d.main(`${PERSONAL}state`, { objectType: "care.Person", record: id })
     if (told.status !== 200) return yield* Effect.fail(refused(JSON.stringify(told)))
-    return (yield* shaped(Schema.decodeUnknownEffect(State)(told.body))).state
+    return yield* shaped(Schema.decodeUnknownEffect(State)(told.body))
   })
 
 function holding(dir: string, text: string): readonly string[] {
@@ -250,6 +251,34 @@ function outage(d: Desk, bao: Bao, running: Child, told: Told): Effect.Effect<Ch
   })
 }
 
+function copies(from: string, to: string): void {
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith("bao") || entry.name === "cell-backup") continue
+    rmSync(join(to, entry.name), { recursive: true, force: true })
+    cpSync(join(from, entry.name), join(to, entry.name), { recursive: true })
+  }
+}
+
+const engineOf = (d: Desk, lab: Lab) => Effect.gen(function* () {
+  const engine = yield* start(lab, "engine", lab.engine, d.engineEnv)
+  yield* until("the engine", Effect.map(d.rivet("GET", "/actors?name=cell"), seen => seen.status === 200))
+  return engine
+})
+
+const erasesMany = (d: Desk, told: Told) => Effect.gen(function* () {
+  const asked = yield* Effect.forEach(CROWD, id => Effect.gen(function* () {
+    yield* act(d, "enroll", id, { note: told.control })
+    return yield* d.main(`${PERSONAL}erase`, { objectType: "care.Person", record: id })
+  }), { concurrency: 8 })
+  yield* d.ok("records without personal text are erased at once", asked.every(one => one.status === 200), asked[0])
+})
+
+const allStand = (d: Desk, word: string) =>
+  until(`everyone to be ${word}`, Effect.map(
+    Effect.forEach(CROWD, id => stands(d, id), { concurrency: 8 }),
+    all => all.every(one => one.state === word),
+  ), 90).pipe(Effect.andThen(d.ok(`all ${CROWD.length} others are ${word} too`, true)))
+
 function asksToErase(d: Desk, told: Told): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const named = { objectType: "care.Person", record: "a" }
@@ -273,25 +302,34 @@ function asksToErase(d: Desk, told: Told): Effect.Effect<void, AppError> {
   })
 }
 
-const staysErased = (d: Desk, bao: Bao, before: number, told: Told) =>
+interface Ended {
+  readonly bao: Bao
+  readonly before: number
+  readonly told: Told
+}
+
+const ends = (d: Desk, { bao, before, told }: Ended, word: "destroyed" | "erased", after = 0) =>
   Effect.gen(function* () {
-    yield* until("the erasure", Effect.gen(function* () {
+    let date = 0
+    yield* until(`the text to be ${word}`, Effect.gen(function* () {
       yield* d.main(`${PEOPLE}/a`)
-      return (yield* stands(d, "a")) === "erased" && (yield* bao.names).length === before - 1
+      const now = yield* stands(d, "a")
+      date = now.recoverableUntilMs ?? 0
+      return now.state === word && date > after && (yield* bao.names).length === before - 1
     }), 90)
     const seen = yield* person(d, "a")
-    yield* d.ok("the text is erased and the record stays", shows("erased")(seen.story) && seen.note === told.control, seen)
+    yield* d.ok(`the text is ${word} and the record stays`, shows(word)(seen.story) && seen.note === told.control, seen)
     for (const id of ["b", "c"] as const) {
       yield* d.ok(`${id}'s text is still shown`, (yield* person(d, id)).story === told.stories[id])
     }
+    return date
   })
 
 function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const d = desk(lab)
     yield* d.prepare
-    yield* start(lab, "engine", lab.engine, d.engineEnv)
-    yield* until("the engine", Effect.map(d.rivet("GET", "/actors?name=cell"), seen => seen.status === 200))
+    let engine = yield* engineOf(d, lab)
     const env = d.runnerEnv(yield* d.told("key"))
     let running = yield* d.runner(env)
     yield* opensMain(d)
@@ -302,18 +340,44 @@ function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effe
     const told = yield* saves(d, bao)
     yield* staysOut(d, lab, told)
     const open = yield* outage(d, bao, service, told)
+    const cellBackup = join(lab.dir, "cell-backup")
+    const stops = Effect.gen(function* () {
+      running.kill("SIGKILL")
+      engine.kill("SIGKILL")
+      yield* Effect.sleep(10_000)
+    })
+    yield* stops
+    yield* ensureDir(cellBackup)
+    copies(lab.dir, cellBackup)
+    engine = yield* engineOf(d, lab)
+    running = yield* d.runner(keyed)
+    yield* until("main after its backup", Effect.map(d.main(`${PEOPLE}/z`), seen => seen.status === 200), 60)
     yield* asksToErase(d, told)
+    yield* erasesMany(d, told)
     const before = (yield* bao.names).length
     yield* bao.stop(open)
     const kept = join(lab.dir, "bao-backup")
     cpSync(bao.data, kept, { recursive: true })
     let again = yield* bao.run
 
-    clock.ahead = WEEK
-    const later = { ...keyed, LD_PRELOAD: FAKETIME, FAKETIME: "+8d", FAKETIME_DONT_FAKE_MONOTONIC: "1" }
-    running = yield* restarts(d, running, later)
-    yield* until("main eight days later", Effect.map(d.main(`${PEOPLE}/z`), seen => seen.status === 200), 60)
-    yield* staysErased(d, bao, before, told)
+    const wakes = (days: number) => Effect.gen(function* () {
+      clock.ahead = days * DAY
+      const later = { LD_PRELOAD: FAKETIME, FAKETIME: `+${days}d`, FAKETIME_DONT_FAKE_MONOTONIC: "1" }
+      running = yield* restarts(d, running, { ...keyed, ...later })
+      yield* until(`main ${days} days later`, Effect.map(d.main(`${PEOPLE}/z`), seen => seen.status === 200), 60)
+    })
+    const ended: Ended = { bao, before, told }
+    yield* wakes(8)
+    const first = yield* ends(d, ended, "destroyed")
+    yield* wakes(10)
+    yield* ends(d, ended, "erased")
+    yield* allStand(d, "erased")
+    const asked = yield* d.main(`${PERSONAL}recheck`, {})
+    yield* d.ok("a recheck is asked for", asked.status === 200, asked)
+    const doubted = yield* person(d, "a")
+    yield* d.ok("and nothing is called erased until it is done", !shows("erased")(doubted.story), doubted)
+    const second = yield* ends(d, ended, "destroyed", first)
+    yield* allStand(d, "destroyed")
     const late = yield* act(d, "rewrite", "a", { story: "after" })
     yield* d.ok("an erased person takes no text", codeOf(late) === "personal.destroyed", late)
     const edited = yield* act(d, "annotate", "a", { note: told.control })
@@ -324,15 +388,28 @@ function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effe
     cpSync(kept, bao.data, { recursive: true })
     again = yield* bao.run
     yield* d.ok("a restored key service holds the key again", (yield* bao.names).length === before)
-    running = yield* restarts(d, running, later)
-    yield* until("main after that restore", Effect.map(d.main(`${PEOPLE}/z`), seen => seen.status === 200), 60)
-    yield* staysErased(d, bao, before, told)
+    yield* wakes(11)
+    yield* ends(d, ended, "destroyed", second)
+    yield* wakes(13)
+    yield* ends(d, ended, "erased")
+
+    yield* stops
+    copies(cellBackup, lab.dir)
+    engine = yield* engineOf(d, lab)
+    yield* wakes(13)
+    const named = { objectType: "care.Person", record: "a" }
+    const older = yield* person(d, "a")
+    yield* d.ok("a restored cell does not bring erased text back", shows("missing")(older.story), older)
+    const repeated = yield* d.main(`${PERSONAL}erase`, named)
+    yield* d.ok("the erasure is asked for again", repeated.status === 200, repeated)
+    yield* wakes(21)
+    yield* ends(d, ended, "destroyed")
     yield* Effect.forEach(yield* bao.names, bao.loses)
     const lost = yield* d.main(PEOPLE)
     const words = JSON.stringify(lost.body)
     yield* d.ok(
       "a lost key shows as missing and the list still answers",
-      lost.status === 200 && words.split('"personal":"missing"').length === 3 && words.includes('"personal":"erased"'),
+      lost.status === 200 && words.split('"personal":"missing"').length === 3 && words.includes('"personal":"destroyed"'),
       lost,
     )
     yield* writeLine(`${d.passed()} checks passed`)

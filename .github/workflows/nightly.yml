@@ -1017,6 +1017,15 @@ jobs:
           echo "0f5cc6a966b5d84ca3db712f15ce4a6469e10b21af19fea9465721a433bff04d  $RUNNER_TEMP/engine.tgz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP/engine"
           bun scripts/ci/hosted-forks.ts "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug
+      - name: Erase a person's text against a real key service
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bao.tgz" https://github.com/openbao/openbao/releases/download/v2.7.4/openbao_2.7.4_linux_amd64.tar.gz
+          echo "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4  $RUNNER_TEMP/bao.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/bao.tgz" -C "$RUNNER_TEMP" bao
+          sudo apt-get install -y -q faketime
+          bun scripts/ci/hosted-personal.ts "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug "$RUNNER_TEMP/bao"
 
   nightly:
     name: nightly

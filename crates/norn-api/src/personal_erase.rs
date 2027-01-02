@@ -98,7 +98,7 @@ pub struct PersonalRecheck {
 #[derive(Debug)]
 pub struct Ending {
     pub service: PersonalService,
-    pub dates_in_doubt: bool,
+    pub doubt: u64,
     pub rows: Vec<(KeyName, SubjectKeyRow)>,
 }
 
@@ -227,6 +227,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         else {
             return Err(crate::personal::setup_needed());
         };
+        let stored = reader
+            .object(norn_cell::MAIN_WORLD, object_type, record)
+            .map_err(Refusal::host)?;
+        if let Some(stored) = stored.filter(|stored| stored.object_type != object_type) {
+            return Err(Refusal::invalid(format!(
+                "this record is a {}; name that type",
+                stored.object_type
+            )));
+        }
         let scope = self.scope();
         let name = KeyName::of(&KeyOwner {
             organization: &scope.org_id,
@@ -382,23 +391,31 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
     ) -> Result<PersonalRecheck, Refusal> {
         self.may_manage_personal_text(scope, actor)?;
-        self.settle_erase_dates(true)?;
+        self.host()
+            .cell()?
+            .owner()
+            .doubt_erase_dates()
+            .map_err(Refusal::host)?;
         Ok(PersonalRecheck {
             dates_in_doubt: true,
         })
     }
 
-    #[doc = "`pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), Refusal>`\n\n# Errors\n\n`Result<(), Refusal>`"]
-    pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), Refusal> {
+    #[doc = "`pub fn settle_erase_dates(&self, doubt: u64) -> Result<(), Refusal>`\n\n# Errors\n\n`Result<(), Refusal>`"]
+    pub fn settle_erase_dates(&self, doubt: u64) -> Result<(), Refusal> {
         self.host()
             .cell()?
             .owner()
-            .settle_erase_dates(in_doubt)
+            .settle_erase_dates(doubt)
             .map_err(Refusal::host)
     }
 
-    #[doc = "`pub fn ending_personal_text(&self, after: Option<&KeyName>) -> Result<Option<Ending>, Refusal>`\n\n# Errors\n\n`Result<Option<Ending>, Refusal>`"]
-    pub fn ending_personal_text(&self, after: Option<&KeyName>) -> Result<Option<Ending>, Refusal> {
+    #[doc = "`pub fn ending_personal_text(&self, ended: bool, after: Option<&KeyName>) -> Result<Option<Ending>, Refusal>`\n\n# Errors\n\n`Result<Option<Ending>, Refusal>`"]
+    pub fn ending_personal_text(
+        &self,
+        ended: bool,
+        after: Option<&KeyName>,
+    ) -> Result<Option<Ending>, Refusal> {
         let cell = self.host().cell()?;
         let reader = cell.owner().read();
         let Some(service) = reader.personal_service().map_err(Refusal::host)? else {
@@ -406,18 +423,39 @@ impl<E: SqlEngine> CellRuntime<E> {
         };
         Ok(Some(Ending {
             service,
-            dates_in_doubt: reader.erase_dates_in_doubt().map_err(Refusal::host)?,
+            doubt: reader.erase_doubt().map_err(Refusal::host)?,
             rows: reader
-                .ending_subject_keys(after, ROUND)
+                .ending_subject_keys(ended, after, ROUND)
                 .map_err(Refusal::host)?,
         }))
     }
 
+    fn erase_doubt(&self) -> Result<u64, Refusal> {
+        self.host()
+            .cell()?
+            .owner()
+            .read()
+            .erase_doubt()
+            .map_err(Refusal::host)
+    }
+
+    #[must_use]
+    #[doc = "`pub fn erasures_checked(&self, checked_at: u64, now: u64) -> bool`"]
+    pub fn erasures_checked(&self, checked_at: u64, now: u64) -> bool {
+        let doubted = self.erase_doubt().map_or(true, |doubt| doubt > 0);
+        norn_cell::subject_keys::looked_for(checked_at, now, doubted)
+    }
+
     #[doc = "`pub fn next_erasure(&self, checked_at: u64, now: u64) -> Result<Option<u64>, Refusal>`\n\n# Errors\n\n`Result<Option<u64>, Refusal>`"]
     pub fn next_erasure(&self, checked_at: u64, now: u64) -> Result<Option<u64>, Refusal> {
+        let checked_at = if self.erase_doubt()? > 0 {
+            0
+        } else {
+            checked_at
+        };
         let mut next: Option<u64> = None;
         let mut after = None;
-        while let Some(ending) = self.ending_personal_text(after.as_ref())? {
+        while let Some(ending) = self.ending_personal_text(false, after.as_ref())? {
             let Some((last, _row)) = ending.rows.last() else {
                 break;
             };
@@ -426,6 +464,13 @@ impl<E: SqlEngine> CellRuntime<E> {
                 let at = due(row, checked_at, now);
                 next = Some(next.map_or(at, |next| next.min(at)));
             }
+        }
+        let ended = self
+            .ending_personal_text(true, None)?
+            .is_some_and(|ending| !ending.rows.is_empty());
+        if ended {
+            let at = checked_at.saturating_add(DAY_MS);
+            next = Some(next.map_or(at, |next| next.min(at)));
         }
         Ok(next)
     }
@@ -477,7 +522,7 @@ pub(crate) fn state_route<E: SqlEngine>(
     runtime.personal_text_state(scope, actor, body)
 }
 
-#[utoipa::path(post, path = "/v1/cell/personal:recheck", operation_id = "recheck_erasures", params(ScopeQuery), responses((status = 200, description = "Every finished erasure is deleted and dated again at the next check. Send this after the cell's storage was restored.", body = PersonalRecheck), (status = 400, description = "The request was refused as invalid, or the type has no personal text.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, or this host keeps no keys.", body = Refusal), (status = 404, description = "There is no such record.", body = Refusal), (status = 409, description = "The request was refused: the text is not in a state that allows it, or the same person asked.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (retryable): the key service does not answer.", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell/personal:recheck", operation_id = "recheck_erasures", params(ScopeQuery), responses((status = 200, description = "Every finished erasure is looked for, deleted and dated again now. None is called erased until that is done. Send this after the cell's storage or the key service was restored.", body = PersonalRecheck), (status = 400, description = "The request was refused as invalid, or the type has no personal text.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, or this host keeps no keys.", body = Refusal), (status = 404, description = "There is no such record.", body = Refusal), (status = 409, description = "The request was refused: the text is not in a state that allows it, or the same person asked.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (retryable): the key service does not answer.", body = Refusal)))]
 pub(crate) fn recheck_route<E: SqlEngine>(
     runtime: &CellRuntime<E>,
     scope: &ScopeQuery,

@@ -33,7 +33,7 @@ use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, decides};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
 use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
-use crate::personal_text::{Turned, dispatched, earliest, next_erasure_on, with_text};
+use crate::personal_text::{Sweep, Turned, dispatched, earliest, next_erasure_on, with_text};
 use crate::search_follow::ReadSearchChanges;
 use crate::thread::CellThread;
 
@@ -117,7 +117,7 @@ pub struct CellActor {
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
-    pub(crate) erasing: tokio::sync::Mutex<()>,
+    pub(crate) erasing: tokio::sync::Mutex<Option<Sweep>>,
 }
 
 #[async_trait::async_trait]
@@ -143,7 +143,7 @@ impl Actor for CellActor {
             failed_wakes: AtomicU32::new(0),
             live: live_updates().then(|| Arc::new(Live::new(Arc::clone(&resolver)))),
             resolver,
-            erasing: tokio::sync::Mutex::new(()),
+            erasing: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -248,11 +248,7 @@ impl Handler<WakeNow> for CellActor {
                     this.failed_wakes.store(failed, Ordering::Release);
                     let timers = this.deliver_due_timers(&wake_ctx, now).await;
                     let erasure = match this.resolve_alarm_scope(&wake_ctx).await? {
-                        Some(scope) => {
-                            tokio::time::timeout(ERASING, this.finish_erasures(&scope, now))
-                                .await
-                                .unwrap_or_else(|_late| Some(now.saturating_add(900_000)))
-                        }
+                        Some(scope) => this.finish_erasures(&scope, now).await,
                         None => None,
                     };
                     let erasure = erasure.map(|at| i64::try_from(at).unwrap_or(i64::MAX));
@@ -613,7 +609,6 @@ impl CellActor {
 }
 
 const KEY_ROUNDS: usize = 4;
-const ERASING: Duration = Duration::from_secs(60);
 
 struct AskedOf {
     request: HttpRequest,

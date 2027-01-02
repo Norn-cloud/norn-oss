@@ -181,9 +181,10 @@ export const rewrite = Norn.action(care, {
 Do not declare the input. An action that writes `input.story` to `story` takes it under that name, with the limit of the property.
 
 - Only a write of its own input and a view column that shows it may name a personal property. `norn check` refuses every other use: a rule, a condition, a key, a title, a sort, a search, a mapping, a policy. It also refuses another property with the same name.
+- Declare it in the type's own definition. A type with personal text cannot be extended by another type, and an extension cannot add personal text.
 - A signed-in person saves it by calling the action directly in the live cell. Timers, approvals, imports, MCP tools and forks answer `personal.not_here`. Studio leaves such actions out of the tools it offers.
 - A list or view shows the text to anyone who may read the field. An answer covers at most 100 people.
-- Where the text cannot be shown, its place holds `{ "personal": "withheld" }`, or `"suspended"`, `"destroyed"` or `"erased"`. `"missing"` means the key is lost although nobody asked for an erasure, which can follow a restore. Live updates and MCP answers always say `withheld`; read the record again to get the text. History, receipts and exports hold the encrypted text as it was saved.
+- Where the text cannot be shown, its place holds `{ "personal": "withheld" }`, or `"suspended"`, `"destroying"`, `"destroyed"` or `"erased"`. `"missing"` means the key is lost although nobody asked for an erasure, which can follow a restore. Live updates and MCP answers always say `withheld`; read the record again to get the text. History, receipts and exports hold the encrypted text as it was saved.
 - The saved size shows roughly how long the text is, in steps of 64, 256, 1,024, 4,096 and 16,384 bytes. When it was written, by whom and for which record stay visible.
 - Text that an installed version keeps in clear cannot become `T.personal`, and the reverse is refused too. Add a new property instead.
 - What people write about someone in another field, in a chat or in an agent's proposal is not covered.

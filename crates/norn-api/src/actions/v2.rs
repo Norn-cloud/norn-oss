@@ -1015,11 +1015,14 @@ fn asked(action_id: &str, verb: &str, body: &[u8]) -> Result<native::Asked, Box<
         ));
     }
     let body: Body = serde_json::from_slice(body).map_err(|error| {
-        refusal(
-            "action.invalid",
-            RefusalCategory::Invalid,
-            &error.to_string(),
-        )
+        let told = error.to_string();
+        let told = match told.rsplit_once(", expected ") {
+            Some((found, wanted)) if !found.starts_with("unknown field") => {
+                format!("expected {wanted}")
+            }
+            Some(_) | None => told,
+        };
+        refusal("action.invalid", RefusalCategory::Invalid, &told)
     })?;
     if body
         .action_id

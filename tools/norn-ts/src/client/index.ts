@@ -29,10 +29,27 @@ export type CoreTypeJson =
   | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string }
   | { readonly kind: "quantity"; readonly amount: { readonly scale: number; readonly lo: string; readonly hi: string } }
   | { readonly kind: "text"; readonly maxBytes: number; readonly prose?: true }
+  | { readonly kind: "personal"; readonly maxBytes: number }
   | { readonly kind: "enum"; readonly values: ReadonlyArray<string> }
   | { readonly kind: "option"; readonly inner: FieldSchema }
   | { readonly kind: "list"; readonly elem: FieldSchema; readonly maxLen: number }
   | { readonly kind: "record"; readonly members: Readonly<Record<string, FieldSchema>> }
+
+export type PersonalText = string | null | WithoutText
+
+/** Required fields: `personal`. Optional fields: `recoverableUntil`. */
+export interface WithoutText {
+  readonly personal: "withheld" | "suspended" | "destroying" | "destroyed" | "erased" | "missing"
+  readonly recoverableUntil?: number
+}
+
+const WITHOUT_TEXT: ReadonlySet<unknown> = new Set<WithoutText["personal"]>(["withheld", "suspended", "destroying", "destroyed", "erased", "missing"])
+
+const isWithoutText = (value: unknown): value is WithoutText => {
+  if (!isRecord(value) || !WITHOUT_TEXT.has(value["personal"])) return false
+  const until = value["recoverableUntil"]
+  return Object.keys(value).length === (until === undefined ? 1 : 2) && (until === undefined || Number.isSafeInteger(until))
+}
 
 export type Decoded<V> = { readonly ok: true; readonly value: V } | { readonly ok: false; readonly pointer: string; readonly expected: string }
 
@@ -111,6 +128,9 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
       return typeof value === "string" ? pass(value) : fail(pointer, `a ${schema.kind}`)
     case "text":
       return typeof value === "string" && encoder.encode(value).length <= schema.maxBytes ? pass(value) : fail(pointer, "text")
+    case "personal":
+      if (isWithoutText(value)) return pass(value)
+      return decodeField({ kind: "option", inner: { kind: "text", maxBytes: schema.maxBytes } }, value, pointer)
     case "enum":
       return typeof value === "string" && schema.values.includes(value) ? pass(value) : fail(pointer, schema.values.join(" | "))
     case "option":

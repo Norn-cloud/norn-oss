@@ -4347,6 +4347,14 @@
       "after": "recoverable_until <= now"
     },
     {
+      "name": "erased-while-a-recheck-waits",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "looked",
+      "before": "Some(since) => !doubted && since <= 87_300_000",
+      "after": "Some(since) => since <= 87_300_000"
+    },
+    {
       "name": "places-run-together",
       "law": "information-flow",
       "module": "crates/norn-cell/src/binding_core.rs",
