@@ -1995,7 +1995,7 @@
         "interface-limit-misses-a-subtype": {
           "suite": "link_limits",
           "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
-          "failure": "memo: None, letter: None, draft: Some(\"stock.Written\")",
+          "failure": "invariant model is missing interface stock.Listed",
           "edits": [
             {
               "path": "crates/norn-kernel/src/decision_commit/object_index.rs",
