@@ -70,6 +70,7 @@ mod open_checkpoint;
 pub use open_checkpoint::{CheckedHistories, CheckedHistory, CheckpointKey};
 mod outbox_generations;
 pub(crate) mod outbox_ledger;
+pub mod plain_rows;
 mod predicate_scan;
 #[doc = "`pub mod promotion`"]
 pub mod promotion;

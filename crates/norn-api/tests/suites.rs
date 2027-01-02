@@ -122,6 +122,8 @@ mod outcome_choice;
 ))]
 #[cfg(test)]
 mod parallel_reads;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod plain_lists;
 mod read_authority;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod retired_drive_store;

@@ -10,11 +10,11 @@ use crate::refusal::{Refusal, RefusalDiagnostic};
 
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 200;
-const MAX_SORT_KEYS: usize = 3;
+pub(crate) const MAX_SORT_KEYS: usize = 3;
 const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
 const CURSOR_KEY: &[u8] = b"norn.object-cursor/2";
-const CURSOR_FORM: u8 = 4;
+const CURSOR_FORM: u8 = 5;
 
 #[doc = " Whether a read answers with marks a later save can send back."]
 #[derive(Debug, Default, Clone, Copy, utoipa::IntoParams)]
@@ -946,10 +946,6 @@ impl Cursor {
 
     pub(crate) fn bound(asked: &str, scope: &str, actor: &str) -> Bound {
         short_digest(&serde_json::json!(["query", asked, scope, actor]).to_string())
-    }
-
-    pub(crate) fn row_digest(id: &str) -> String {
-        URL_SAFE_NO_PAD.encode(short_digest(&serde_json::json!(["row", id]).to_string()))
     }
 }
 
