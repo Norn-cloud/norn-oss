@@ -2198,3 +2198,58 @@ fn deletions_outlive_compaction_in_any_order(tc: TestCase) {
         }
     });
 }
+
+#[test]
+fn related_is_the_closest_readable_or_nothing_until_all_are_held() {
+    use super::related::{HeldMeaning, ReadableText, related};
+    let (near, far) = ([2_i16, 0], [1_i16, 9]);
+    let states = [
+        HeldMeaning::Missing,
+        HeldMeaning::Refused,
+        HeldMeaning::Vector(&near),
+        HeldMeaning::Vector(&far),
+        HeldMeaning::Vector(&[0, 9]),
+    ];
+    for picked in 0..625_usize {
+        let texts: Vec<ReadableText<'_>> = ["d", "b", "c", "a"]
+            .into_iter()
+            .zip([1_usize, 5, 25, 125])
+            .map(|(object_id, unit)| ReadableText {
+                object_type: "Report",
+                object_id,
+                version: 1,
+                meaning: states[picked / unit % 5],
+            })
+            .collect();
+        let hit = |object_id: &str| SearchHit {
+            object_type: "Report".to_owned(),
+            object_id: object_id.to_owned(),
+            version: 1,
+            score: 1.0,
+            snippet: None,
+        };
+        let mut wanted: Vec<(i64, &str)> = texts
+            .iter()
+            .filter(|text| text.object_id != "c")
+            .filter_map(|text| match text.meaning {
+                HeldMeaning::Vector(vector) => Some((-i64::from(vector[0]), text.object_id)),
+                HeldMeaning::Missing | HeldMeaning::Refused => None,
+            })
+            .filter(|(score, _)| *score < 0)
+            .collect();
+        wanted.sort_unstable();
+        wanted.truncate(2);
+        let wanted: Vec<&str> = wanted.into_iter().map(|(_, id)| id).collect();
+        let all_held = texts
+            .iter()
+            .all(|text| text.meaning != HeldMeaning::Missing);
+        let found = related(&[1, 0], 1, 2, texts, &[hit("c")]);
+        let found: Option<Vec<String>> =
+            found.map(|hits| hits.into_iter().map(|hit| hit.object_id).collect());
+        assert_eq!(
+            found,
+            all_held.then(|| wanted.into_iter().map(str::to_owned).collect()),
+            "the related records are wrong: {picked}"
+        );
+    }
+}

@@ -402,6 +402,7 @@ shape StreamHit
 
 shape StreamDirectory
   matches: StreamHit[]
+  related: StreamHit[]
   prompt: string
 
 component RecordQuickFind
@@ -435,7 +436,7 @@ component RecordQuickFind
   action checkSelection
     match fresh
       case some(result)
-        if query == railQuery and result.matches.filter(hit => hit.id == selected and hit.version == version).length == 1
+        if query == railQuery and result.matches.concat(result.related).filter(hit => hit.id == selected and hit.version == version).length == 1
           closeRailSearch()
           openRecord(selected)
         else
@@ -448,6 +449,11 @@ component RecordQuickFind
         if records.prompt != "" and records.matches.length > 0
           text records.prompt font="type.meta" color="ink.muted" role="status"
         for hit in records.matches.slice(0, 5) key=hit.id
+          button class=RailView press=choose(hit.id, hit.version) disabled=pending(fresh) title=hit.subtitle
+            text hit.title font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+        if records.related.length > 0
+          text "Related" font="type.meta" color="ink.muted"
+        for hit in records.related key=hit.id
           button class=RailView press=choose(hit.id, hit.version) disabled=pending(fresh) title=hit.subtitle
             text hit.title font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
 

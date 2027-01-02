@@ -15,7 +15,7 @@ import { scopedPath } from "../exact/installed.ts"
 import { sampleSessions, samplePin, sampleTopics, sampleViews, type SampleSend } from "./operations-sample.ts"
 import { connectLive, liveGateway, livePath, type LiveConnection, type LiveGrant } from "./live-gateway.ts"
 import { suggestIntent, type IntentClassifier } from "./studio-intent-host.ts"
-import { type EmbedQuery, disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
+import { disclosedActivity, overdueActions, searchDirectory, studioEvents } from "./studio-live-bridge.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -79,7 +79,6 @@ export type OperationsHostOptions = {
   port?: number
   binary?: string
   searchEnabled?: boolean
-  embedQuery?: (scope:{org:string;environment:string;actor:string}) => EmbedQuery | undefined
   classifier?: IntentClassifier
   tokenLifetimeSeconds?: number
 }
@@ -621,7 +620,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return searchDirectory(bodyBytes, body => fetch(origin + endpoint + "?" + query, {
             method:"POST", headers:{authorization:"Bearer " + latestBearer, "content-type":"application/json"},
             body, redirect:"error", signal:AbortSignal.timeout(1000),
-          }), path => !runtime || managed?.allowed(path) === true, stillCurrent, options.embedQuery?.(principal))
+          }), path => !runtime || managed?.allowed(path) === true, stillCurrent)
         }
         const target = request.method === "POST" ? revealTarget(endpoint) : null
         if (target && !versionedReveal) return denied(403)

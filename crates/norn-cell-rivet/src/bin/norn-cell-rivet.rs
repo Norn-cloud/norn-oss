@@ -1,17 +1,18 @@
 #![doc = module_path!()]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use axum::serve::ListenerExt as _;
-use norn_api::http_server::install_post_quantum_tls_provider;
+use norn_api::http_server::{PrincipalResolver, install_post_quantum_tls_provider};
 use norn_api::live::HeldBudget;
 use norn_cell_rivet::actor::{install_live_updates, install_pseudonym_secret, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::home::{HomeTrust, install_home_trust};
+use norn_cell_rivet::meaning_endpoint::{MeaningEndpoint, install_meaning};
 use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
 use norn_cell_rivet::services::{StorageServices, switch};
@@ -64,6 +65,25 @@ fn read_pseudonym_secret() -> Result<bool> {
     Ok(true)
 }
 
+fn open_storage(
+    dir: &Path,
+    resolver: Arc<PrincipalResolver>,
+    client: Client,
+    services: StorageServices,
+) -> Result<()> {
+    norn_cell_rivet::access::install(resolver, client, services)?;
+    let store = LocalFsBlobStore::open(dir.to_owned()).context("open NORN_LAKE_DIR")?;
+    install_blob_store(Arc::new(store))?;
+    let Some(path) = std::env::var_os("NORN_SEARCH_MEANING_FILE").filter(|_| services.search)
+    else {
+        return Ok(());
+    };
+    let endpoint = MeaningEndpoint::read(Path::new(&path))
+        .map_err(|why| anyhow::anyhow!("NORN_SEARCH_MEANING_FILE: {why}"))?;
+    install_meaning(endpoint);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -107,9 +127,7 @@ async fn main() -> Result<()> {
     );
     let client = Client::new(ClientConfig::new(endpoint));
     if let Some(dir) = directory.as_ref() {
-        norn_cell_rivet::access::install(resolver, client.clone(), services)?;
-        let store = LocalFsBlobStore::open(dir.clone()).context("open NORN_LAKE_DIR")?;
-        install_blob_store(Arc::new(store))?;
+        open_storage(dir, resolver, client.clone(), services)?;
     }
     let live_updates = switch(
         "NORN_LIVE_UPDATES_ENABLED",

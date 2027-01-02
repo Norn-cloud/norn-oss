@@ -3059,6 +3059,14 @@
       "after": "if readable == u64::MAX {"
     },
     {
+      "name": "relate-a-record-below-the-floor",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "closer_meaning",
+      "before": "if found < floor {",
+      "after": "if found < floor && best.is_some() {"
+    },
+    {
       "name": "stop-search-on-tied-bound",
       "law": "feature-completeness",
       "module": "crates/norn-cell/src/search/visibility_core.rs",
@@ -5202,7 +5210,7 @@
         "crates/norn-cell/src/search/visibility_core.rs",
         "verification/engine/search_noninterference.rs"
       ],
-      "scope": "for one caller, search over any two corpora that agree on the current disclosed projection returns the same hits, order, scores and total, equals exhaustive ranking of that projection under early termination, never returns a document whose query terms are all withheld, and corrects a typo to the same word whatever words hidden documents hold",
+      "scope": "for one caller, search over any two corpora that agree on the current disclosed projection returns the same hits, order, scores and total, equals exhaustive ranking of that projection under early termination, never returns a document whose query terms are all withheld, corrects a typo to the same word whatever words hidden documents hold, and once every readable record has its vector gives the same related records, closeness and order",
       "queries": {
         "noninterference": {
           "mode": "proof",
@@ -5251,6 +5259,16 @@
             }
           }
         },
+        "hidden_records_never_change_related_ones": {
+          "mode": "proof",
+          "faults": {
+            "search-model-relate-by-the-number-of-records": {
+              "target": "offered",
+              "before": "Some(view) => match close(key, view)",
+              "after": "Some(view) => match close(world.docs.len(), view)"
+            }
+          }
+        },
         "withheld_match_is_absent": {
           "mode": "proof",
           "faults": {}
@@ -5272,12 +5290,13 @@
         "every block bound is at least the score of each matching document it covers",
         "one place in the index holds one document and the key sequence covers every indexed key",
         "scores are exact integers and depend only on the disclosed corpus and the row",
-        "the word list of an index holds every word of every document the caller may read"
+        "the word list of an index holds every word of every document the caller may read",
+        "one record with one text has one vector, and how close it is depends only on that vector and the query"
       ],
       "open_steps": [
         "prove bound dominance for floating-point term scores and block summaries",
         "relate the shipped maps, postings, sort and block loading to the modelled corpus, order and scan",
-        "extend the model to vector scores, rank fusion, snippets, errors, fetch counts and timing",
+        "extend the model to fused vector scores, rank fusion, snippets, errors, fetch counts and timing",
         "derive disclosure and binding from the caller's grants at the queried revision"
       ]
     }

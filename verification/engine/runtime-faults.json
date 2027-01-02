@@ -894,6 +894,18 @@
             }
           ]
         },
+        "relate-before-every-vector-is-held": {
+          "suite": "search",
+          "test": "related_is_the_closest_readable_or_nothing_until_all_are_held",
+          "failure": "the related records are wrong",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/related.rs",
+              "before": "HeldMeaning::Missing | HeldMeaning::Vector(_) => return None,",
+              "after": "HeldMeaning::Missing | HeldMeaning::Vector(_) => continue,"
+            }
+          ]
+        },
         "match-withheld-field": {
           "suite": "search",
           "test": "search_never_matches_a_withheld_field",

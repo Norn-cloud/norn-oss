@@ -350,6 +350,16 @@ impl<'a> SearchSnapshot<'a> {
         Ok((response, found.skipped))
     }
 
+    pub async fn matching_records<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<BTreeSet<Place>, SearchError> {
+        let corpus = self.matching_corpus(host, visibility, query).await?;
+        Ok(corpus.by_location.keys().copied().collect())
+    }
+
     async fn matching_corpus<H: SegmentHost>(
         &self,
         host: &H,

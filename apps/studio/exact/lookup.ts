@@ -176,7 +176,6 @@ export function reviewLookup(rows: unknown, query: unknown) {
 }
 
 export type DirectoryRow = ReviewIndexRow & { type: string; version: number }
-export const embeddingPin = Object.freeze({model_id:"embeddinggemma",dims:256,metric:"cosine"} as const)
 type DirectorySend = (path: string, init: RequestInit) => Promise<Response>
 const directoryKey = (row: Pick<DirectoryRow,"type" | "id" | "version">) => JSON.stringify([row.type,row.id,row.version])
 
@@ -185,7 +184,7 @@ export function directoryLookup(rows: readonly DirectoryRow[], query: string) {
   return reviewLookup(rows, query.trim().replace(/^@/, "")).hits.map(hit => versions.get(hit.id)!)
 }
 
-type DirectoryMatches = { matches: DirectoryRow[]; prompt?: string; corrected?: boolean }
+type DirectoryMatches = { matches: DirectoryRow[]; related?: DirectoryRow[]; prompt?: string; corrected?: boolean }
 
 function respelled(rows: readonly DirectoryRow[], local: readonly DirectoryRow[], text: string, corrections: unknown): DirectoryMatches | undefined {
   if (!Array.isArray(corrections) || !corrections.length) return
@@ -219,19 +218,21 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
   const text = query.trim().replace(/^@/, "")
   if (!send || !text || text.length > 200) return hits
   const response = await send("/v2/search/query", {
-    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text,embedding:embeddingPin}),
+    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text}),
     ...(signal ? {signal} : {}),
   }).catch(() => undefined)
   if (response && [401,403,409].includes(response.status)) throw Error("Directory access changed")
   if (!response?.ok) return hits
   const index = await response.json().catch(() => null)
   if (!Array.isArray(index?.hits) || index.hits.length > 24 ||
-      Object.keys(index).some((key) => key !== "hits" && key !== "corrections")) return hits
-  const rank = new Map<string,number>()
-  for (const [i, hit] of index.hits.entries()) {
-    if (!hit || Object.keys(hit).length !== 3 || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
-      return hits
-    rank.set(directoryKey(hit), i)
-  }
-  return respelled(rows, local, text, index.corrections) ?? { matches: local.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24)) }
+      Object.keys(index).some((key) => !["hits", "corrections", "related"].includes(key))) return hits
+  const close = index.related ?? []
+  const named = (hit: any) => hit && Object.keys(hit).length === 3 && typeof hit.id === "string" &&
+    typeof hit.type === "string" && Number.isSafeInteger(hit.version)
+  if (!Array.isArray(close) || ![...index.hits, ...close].every(named)) return hits
+  const rank = new Map<string,number>(index.hits.map((hit: DirectoryRow, i: number) => [directoryKey(hit), i]))
+  const found = respelled(rows, local, text, index.corrections) ?? { matches: local.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24)) }
+  const related = close.flatMap((hit: DirectoryRow) => rows.filter((row) => directoryKey(row) === directoryKey(hit)))
+    .filter((row: DirectoryRow) => !found.matches.includes(row))
+  return related.length ? { ...found, related } : found
 }

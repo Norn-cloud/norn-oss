@@ -13,6 +13,7 @@ mod packed_writer;
 mod posting_list;
 mod postings;
 mod ranking;
+mod related;
 mod revision_core;
 pub mod scoring;
 mod sealed;
@@ -35,6 +36,7 @@ pub use analyzer::{extract_trigrams, fold, tokenize};
 pub use follow::{AnswerLimits, Followed, Listed, Removed, SearchChanges};
 pub use governed::{ReadableRecords, SearchSnapshot};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
+pub use related::{HeldMeaning, MEANING_ONE, ReadableText, related};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
     AuthorizedCorpus, AuthorizedDoc, BM25_B, BM25_K1, RRF_K, TrigramOutcome, VectorOutcome,
