@@ -115,6 +115,7 @@ export interface ActionReversalSpec<Pi = unknown, Pr = unknown> {
 }
 
 declare const revBrand: unique symbol
+declare const immBrand: unique symbol
 
 /** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `immutable`, `createOnly`, `catalog`, `presentation`, `reversible`. */
 export interface ObjectDef<
@@ -124,6 +125,7 @@ export interface ObjectDef<
   State extends string = string,
   Rows extends Collections = Collections,
   Rev extends boolean = boolean,
+  Imm extends boolean = boolean,
 > {
   readonly kind: "object"
   readonly objectType: Type
@@ -144,10 +146,13 @@ export interface ObjectDef<
   readonly ownedRows: Rows
   readonly reversible?: ReversalOption
   readonly [revBrand]?: Rev
+  readonly [immBrand]?: Imm
 }
 
 type IsReversible<R> = [R] extends [false | undefined] ? false : true
 type BaseRev<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, string, Collections, infer Rev> ? Rev : false
+type BaseImm<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, string, Collections, boolean, infer Imm> ? Imm : false
+type EffectiveImm<B, I extends boolean> = [BaseImm<B>] extends [true] ? true : I
 
 type BaseRows<B> = Bound<B> extends ObjectDef ? Bound<B>["ownedRows"] : NoSpecs
 type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : NoSpecs
@@ -155,7 +160,10 @@ type BaseLinks<B> = Bound<B> extends ObjectDef<string, PropertySpecs, infer Link
 type BaseState<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
 type StoredPropKeys<Props> = {
-  [K in keyof Props]: Props[K] extends LinkSpec<unknown> ? never : K
+  [K in keyof Props]: RawSpec<Props[K]> extends LinkSpec<unknown> ? never : K
+}[keyof Props] & string
+type CreateOnlyKeys<Props> = {
+  [K in keyof Props]: RawSpec<Props[K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K
 }[keyof Props] & string
 type DisplayKeys<Props, State> = StoredPropKeys<Props> | ([State] extends [never] ? never : "status")
 
@@ -612,6 +620,7 @@ export const Define = {
     const State extends string = BaseState<Base>,
     const Rows extends Collections = NoSpecs,
     const Rev extends ReversalOption | undefined = undefined,
+    const Imm extends boolean = false,
   >(
     domain: DomainDef<NS>,
     spec: Presentation<
@@ -623,8 +632,8 @@ export const Define = {
       readonly extends?: Base
       readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
       readonly consumption?: Consumption
-      readonly immutable?: boolean
-      readonly createOnly?: ReadonlyArray<StoredPropKeys<Merged<BaseProps<Base>, Props>>>
+      readonly immutable?: Imm & NoInfer<[BaseImm<Base>] extends [true] ? true : boolean>
+      readonly createOnly?: readonly [CreateOnlyKeys<Merged<BaseProps<Base>, Props>>, ...CreateOnlyKeys<Merged<BaseProps<Base>, Props>>[]]
       readonly properties: Props
       readonly links?: Links
       readonly lifecycle?: Lifecycle<State>
@@ -638,12 +647,15 @@ export const Define = {
       readonly invariants?: Readonly<
         Record<
           string,
-          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>>>>
+          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>, EffectiveImm<Base, Imm>>>>
         >
       >
     },
-  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>> => {
+  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>, EffectiveImm<Base, Imm>> => {
     const { ref, base } = inheritance(spec)
+    const immutable = base?.immutable === true ? true : (spec.immutable ?? base?.immutable)
+    const mergedCreateOnly = [...new Set([...(base?.createOnly ?? []), ...(spec.createOnly ?? [])])]
+    const createOnly = mergedCreateOnly.length === 0 ? undefined : mergedCreateOnly
     return {
       kind: "object",
       ...presentation(spec),
@@ -651,8 +663,8 @@ export const Define = {
       ...(spec.conceptId === undefined ? {} : { conceptId: spec.conceptId }),
       implements: spec.implements ?? base?.implements ?? mint<readonly [InterfaceName]>([]),
       consumption: spec.consumption ?? base?.consumption ?? "unrestricted",
-      ...(spec.immutable === undefined ? {} : { immutable: spec.immutable }),
-      ...(spec.createOnly === undefined ? {} : { createOnly: spec.createOnly }),
+      ...(immutable === undefined ? {} : { immutable }),
+      ...(createOnly === undefined ? {} : { createOnly }),
       properties: mint<Merged<BaseProps<Base>, Props>>({ ...base?.properties, ...spec.properties }),
       links: mint<Merged<BaseLinks<Base>, Links>>({ ...base?.links, ...spec.links }),
       lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(base?.lifecycle ?? null),

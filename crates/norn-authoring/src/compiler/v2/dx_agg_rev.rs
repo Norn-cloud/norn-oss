@@ -331,6 +331,15 @@ pub(super) fn parse_object_reversal(
         };
         (order, parent_link)
     };
+    if decl.immutable {
+        return Err(rev_error(
+            node,
+            format!(
+                "immutable object {} cannot declare reversible because reversals mutate reversed",
+                decl.name.0
+            ),
+        ));
+    }
 
     ensure_sealed_bool(decl, "reversed", node)?;
     ensure_sealed_bool(decl, "is_reversal", node)?;
@@ -426,6 +435,15 @@ pub(super) fn apply_parent_chain(
     parent: &mut ObjectDecl,
     pending: &PendingParentChain,
 ) -> Result<(), CompileError> {
+    if parent.immutable {
+        return Err(rev_error(
+            pending.node,
+            format!(
+                "immutable object {} cannot host latest_first reversal chain for {}",
+                parent.name.0, pending.event.0
+            ),
+        ));
+    }
     if parent.properties.contains_key(&pending.latest_link)
         || parent.links.contains_key(&pending.latest_link)
     {
@@ -559,6 +577,24 @@ pub(super) fn lower_pending_aggregate(
     registry: &Registry,
     pending: &PendingAggregate,
 ) -> Result<DerivedAggregate, CompileError> {
+    let parent = registry.local_object(&pending.parent.0).ok_or_else(|| {
+        agg_error(
+            pending.node,
+            format!(
+                "derived aggregate parent {} is unavailable",
+                pending.parent.0
+            ),
+        )
+    })?;
+    if parent.immutable {
+        return Err(agg_error(
+            pending.node,
+            format!(
+                "immutable object {} cannot host derived aggregate {:?}",
+                pending.parent.0, pending.property
+            ),
+        ));
+    }
     let from = resolve_pending_ref(registry, &pending.from, pending.node)?;
     let child = registry.local_object(&from.0).ok_or_else(|| {
         agg_error(
@@ -566,15 +602,6 @@ pub(super) fn lower_pending_aggregate(
             format!(
                 "derived aggregate child {} must be a Norn.object declared in this module",
                 from.0
-            ),
-        )
-    })?;
-    let parent = registry.local_object(&pending.parent.0).ok_or_else(|| {
-        agg_error(
-            pending.node,
-            format!(
-                "derived aggregate parent {} is unavailable",
-                pending.parent.0
             ),
         )
     })?;

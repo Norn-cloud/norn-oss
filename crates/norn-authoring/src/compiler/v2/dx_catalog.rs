@@ -38,6 +38,15 @@ pub(super) fn lower(
                 .properties
                 .get(name)
                 .ok_or_else(|| invalid(prop, format!("unknown catalog field {name}")))?;
+            if property.sealed_kernel {
+                return Err(invalid(
+                    prop,
+                    format!(
+                        "catalog field {name:?} on {} is maintained by the kernel and cannot be set in a catalog row",
+                        object.name.0
+                    ),
+                ));
+            }
             if object
                 .naming_series
                 .as_ref()

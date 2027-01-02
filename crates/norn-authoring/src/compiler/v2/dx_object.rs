@@ -44,6 +44,10 @@ pub(super) fn inherit(
     let Some(parent) = parent else {
         return Ok(());
     };
+    let parent_has_sealed_kernel = parent.reversal.is_some()
+        || !parent.derived_aggregates.is_empty()
+        || parent.properties.values().any(|prop| prop.sealed_kernel)
+        || parent.links.values().any(|link| link.sealed_kernel);
     let redeclared_status = decl.properties.contains_key(super::lifecycle::STATUS)
         || decl.links.contains_key(super::lifecycle::STATUS);
     for (id, inherited) in parent.properties {
@@ -149,6 +153,16 @@ pub(super) fn inherit(
             ));
         }
         decl.immutable = true;
+    }
+    if decl.immutable && parent_has_sealed_kernel {
+        let imm_node = immutable.map_or(at, |(_, node)| node);
+        return Err(extends_error(
+            imm_node,
+            format!(
+                "subtype {} cannot set immutable to true because {} carries kernel-maintained derived or reversal state",
+                decl.name.0, parent.name.0
+            ),
+        ));
     }
     if consumption.is_none() {
         decl.consumption = parent.consumption;

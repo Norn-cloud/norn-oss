@@ -209,6 +209,18 @@ fn parse_base_object(
         if obj.get("immutable").and_then(Value::as_bool) == Some(true) {
             schema.immutable = true;
         }
+        if let Some(canonical_lc) = parse_entity_lifecycle(obj.get("lifecycles")) {
+            match &mut schema.lifecycle {
+                Some(lc) => {
+                    super::lifecycle::merge_inherited_immutable(lc, &canonical_lc);
+                    super::lifecycle::merge_inherited_endings(lc, &canonical_lc);
+                }
+                None if v2.get("lifecycle").is_none_or(Value::is_null) => {
+                    schema.lifecycle = Some(canonical_lc);
+                }
+                None => {}
+            }
+        }
         for property in obj
             .get("properties")
             .and_then(Value::as_array)

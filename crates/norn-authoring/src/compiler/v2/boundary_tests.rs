@@ -2872,3 +2872,337 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [undo] } })"#;
         }
     });
 }
+
+fn verify_immutable_ledger_and_rev_case(case: u8, imm_base_opts: &Options) {
+    let (file, src, opts, code) = match case {
+        0 => (
+            "/hl0.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl", version: "1.0.0", scope: ["org", "environment"], access: "hl.ops" })
+export const Vault = Norn.object(app, { name: "Vault", implements: ["core.Entity"], immutable: true, properties: { balance: T.int({ lo: 0, hi: 1000 }) } })
+export const bal = Norn.ledger(app, { id: "bal", on: Vault, quantity: "balance" })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            Options::default(),
+            "NORN-V2-LEDGER",
+        ),
+        1 => (
+            "/hl1.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl_sub", version: "1.0.0", scope: ["org", "environment"], access: "hl_sub.ops" })
+export const SubVault = Norn.object(app, { name: "SubVault", extends: "hbase.FixedBase", properties: { extra: T.text({ maxBytes: 16 }) } })
+export const bal = Norn.ledger(app, { id: "bal", on: SubVault, quantity: "balance" })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            imm_base_opts.clone(),
+            "NORN-V2-LEDGER",
+        ),
+        2 => (
+            "/hl2.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl", version: "1.0.0", scope: ["org", "environment"], access: "hl.ops" })
+export const Entry = Norn.object(app, { name: "Entry", implements: ["core.Entity"], immutable: true, reversible: true, properties: { qty: T.int({ lo: 1, hi: 100 }) } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            Options::default(),
+            "NORN-V2-REVERSAL",
+        ),
+        3 => (
+            "/hl3.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl_sub", version: "1.0.0", scope: ["org", "environment"], access: "hl_sub.ops" })
+export const SubEntry = Norn.object(app, { name: "SubEntry", extends: "hbase.FixedBase", reversible: { order: "any" }, properties: {} })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            imm_base_opts.clone(),
+            "NORN-V2-REVERSAL",
+        ),
+        4 => (
+            "/hl4.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl", version: "1.0.0", scope: ["org", "environment"], access: "hl.ops" })
+export const Bucket = Norn.object(app, { name: "Bucket", implements: ["core.Entity"], immutable: true, properties: { code: T.text({ maxBytes: 16 }) } })
+export const Posting = Norn.object(app, { name: "Posting", implements: ["core.Entity"], reversible: { order: "latest_first", parent: "bucket" }, properties: { qty: T.int({ lo: 1, hi: 100 }) }, links: { bucket: T.link(Bucket, "one") } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            Options::default(),
+            "NORN-V2-REVERSAL",
+        ),
+        _ => (
+            "/hl5.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl_sub", version: "1.0.0", scope: ["org", "environment"], access: "hl_sub.ops" })
+export const SubBucket = Norn.object(app, { name: "SubBucket", extends: "hbase.FixedBase", properties: {} })
+export const Posting = Norn.object(app, { name: "Posting", implements: ["core.Entity"], reversible: { order: "latest_first", parent: "bucket" }, properties: { qty: T.int({ lo: 1, hi: 100 }) }, links: { bucket: T.link(SubBucket, "one") } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            imm_base_opts.clone(),
+            "NORN-V2-REVERSAL",
+        ),
+    };
+    let diags = expect_err(&[(file, src)], &opts);
+    assert!(
+        diags.iter().any(|d| d.code == code),
+        "case {case}: expected {code}, got: {diags:?}"
+    );
+}
+
+fn verify_immutable_agg_and_extends_case(
+    case: u8,
+    imm_base_opts: &Options,
+    chain_base_opts: &Options,
+) {
+    if case == 8 {
+        let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl", version: "1.0.0", scope: ["org", "environment"], access: "hl.ops" })
+export const Bucket = Norn.object(app, { name: "Bucket", implements: ["core.Entity"], properties: { count: T.derivedCount({ from: "hl.Posting", via: "bucket" }), total: T.derivedSum({ from: "hl.Posting", via: "bucket", field: "qty", type: T.int({ lo: 0, hi: 10000 }) }) } })
+export const Posting = Norn.object(app, { name: "Posting", implements: ["core.Entity"], immutable: true, reversible: false, properties: { qty: T.int({ lo: 1, hi: 100 }) }, links: { bucket: T.link(Bucket, "one") } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+        let _ = expect_ok(&[("/hl8.ts", src)], &Options::default());
+        return;
+    }
+    let (file, src, opts, code) = match case {
+        6 => (
+            "/hl6.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl", version: "1.0.0", scope: ["org", "environment"], access: "hl.ops" })
+export const Bucket = Norn.object(app, { name: "Bucket", implements: ["core.Entity"], immutable: true, properties: { count: T.derivedCount({ from: "hl.Posting", via: "bucket" }) } })
+export const Posting = Norn.object(app, { name: "Posting", implements: ["core.Entity"], properties: { qty: T.int({ lo: 1, hi: 100 }) }, links: { bucket: T.link(Bucket, "one") } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            Options::default(),
+            "NORN-V2-AGGREGATE",
+        ),
+        7 => (
+            "/hl7.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl_sub", version: "1.0.0", scope: ["org", "environment"], access: "hl_sub.ops" })
+export const SubBucket = Norn.object(app, { name: "SubBucket", extends: "hbase.FixedBase", properties: { total: T.derivedSum({ from: "hl_sub.Posting", via: "bucket", field: "qty", type: T.int({ lo: 0, hi: 10000 }) }) } })
+export const Posting = Norn.object(app, { name: "Posting", implements: ["core.Entity"], properties: { qty: T.int({ lo: 1, hi: 100 }) }, links: { bucket: T.link(SubBucket, "one") } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            imm_base_opts.clone(),
+            "NORN-V2-AGGREGATE",
+        ),
+        9 => (
+            "/hl9.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl_sub", version: "1.0.0", scope: ["org", "environment"], access: "hl_sub.ops" })
+export const FrozenBucket = Norn.object(app, { name: "FrozenBucket", extends: "cbase.Bucket", immutable: true, properties: {} })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            chain_base_opts.clone(),
+            "NORN-V2-EXTENDS",
+        ),
+        _ => (
+            "/hl10.ts",
+            r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hl_sub", version: "1.0.0", scope: ["org", "environment"], access: "hl_sub.ops" })
+export const FrozenPosting = Norn.object(app, { name: "FrozenPosting", extends: "cbase.Posting", immutable: true, properties: {} })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#,
+            chain_base_opts.clone(),
+            "NORN-V2-EXTENDS",
+        ),
+    };
+    let diags = expect_err(&[(file, src)], &opts);
+    assert!(
+        diags.iter().any(|d| d.code == code),
+        "case {case}: expected {code}, got: {diags:?}"
+    );
+}
+
+fn verify_catalog_and_base_lifecycle_case(case: u8, chain_base_opts: &Options) {
+    match case {
+        11 => {
+            for bad_row in ["count: 0", "total: 0"] {
+                let src = format!(
+                    r#"import {{ Norn, T }} from "@norn/authoring/v2"
+export const app = Norn.domain({{ namespace: "cat", version: "1.0.0", scope: ["org", "environment"], access: "cat.ops" }})
+export const Bucket = Norn.object(app, {{ name: "Bucket", implements: ["core.Entity"], properties: {{ code: T.text({{ maxBytes: 16 }}), count: T.derivedCount({{ from: "cat.Posting", via: "bucket" }}), total: T.derivedSum({{ from: "cat.Posting", via: "bucket", field: "qty", type: T.int({{ lo: 0, hi: 1000 }}) }}) }}, unique: [["code"]], catalog: {{ tier: "config", action: "cat.seed", rows: [{{ key: "a", fields: {{ code: "A", {bad_row} }} }}] }} }})
+export const Posting = Norn.object(app, {{ name: "Posting", implements: ["core.Entity"], properties: {{ qty: T.int({{ lo: 1, hi: 100 }}) }}, links: {{ bucket: T.link(Bucket, "one") }} }})
+export const ops = Norn.access(app, {{ id: "ops", roles: ["viewer"] }})"#
+                );
+                let diags = expect_err(&[("/cat1.ts", &src)], &Options::default());
+                assert!(diags.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+            }
+        }
+        12 => {
+            for bad_row in ["reversed: false", "is_reversal: false"] {
+                let src = format!(
+                    r#"import {{ Norn, T }} from "@norn/authoring/v2"
+export const app = Norn.domain({{ namespace: "cat", version: "1.0.0", scope: ["org", "environment"], access: "cat.ops" }})
+export const Event = Norn.object(app, {{ name: "Event", implements: ["core.Entity"], reversible: true, properties: {{ code: T.text({{ maxBytes: 16 }}) }}, unique: [["code"]], catalog: {{ tier: "config", action: "cat.seed", rows: [{{ key: "a", fields: {{ code: "A", {bad_row} }} }}] }} }})
+export const ops = Norn.access(app, {{ id: "ops", roles: ["viewer"] }})"#
+                );
+                let diags = expect_err(&[("/cat2.ts", &src)], &Options::default());
+                assert!(diags.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+            }
+        }
+        13 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "cat_sub", version: "1.0.0", scope: ["org", "environment"], access: "cat_sub.ops" })
+export const SubBucket = Norn.object(app, { name: "SubBucket", extends: "cbase.Bucket", properties: {}, catalog: { tier: "config", action: "cat_sub.seed", rows: [{ key: "a", fields: { code: "A", posting_revision: 0 } }] } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let diags = expect_err(&[("/cat3.ts", src)], chain_base_opts);
+            assert!(diags.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+        }
+        _ => {
+            let merged_envelope = json!({
+                "kind": "entity",
+                "payload": {
+                    "objectType": {
+                        "name": "lc.Record",
+                        "properties": [{ "id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "posted" }, { "value": "voided" }] } }],
+                        "lifecycles": [{ "property": "status", "initial": ["draft"], "immutable": ["posted"], "transitions": [{ "id": "post", "from": ["draft"], "to": "posted" }] }]
+                    },
+                    "extensions": { (super::envelope::EXTENSION_KEY): { "object": { "name": "lc.Record", "implements": ["core.Entity"], "properties": { "status": { "type": { "kind": "enum", "values": ["draft", "posted", "voided"] } } }, "lifecycle": { "states": ["draft", "posted", "voided"], "initial": "draft", "immutable": ["voided"] } } } }
+                }
+            });
+            let omitted_envelope = json!({
+                "kind": "entity",
+                "payload": {
+                    "objectType": {
+                        "name": "lc.Plain",
+                        "properties": [{ "id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "posted" }] } }],
+                        "lifecycles": [{ "property": "status", "initial": ["draft"], "immutable": ["posted"], "transitions": [{ "id": "post", "from": ["draft"], "to": "posted" }] }]
+                    },
+                    "extensions": { (super::envelope::EXTENSION_KEY): { "object": { "name": "lc.Plain", "implements": ["core.Entity"], "properties": { "status": { "type": { "kind": "enum", "values": ["draft", "posted"] } } }, "lifecycle": { "states": ["draft", "posted"], "initial": "draft" } } } }
+                }
+            });
+            let reloaded = base_objects_from_envelopes(&[merged_envelope, omitted_envelope]);
+            let record = reloaded
+                .get(&norn_ir::ObjectTypeName("lc.Record".to_owned()))
+                .expect("reloaded lc.Record");
+            assert_eq!(
+                record
+                    .lifecycle
+                    .as_ref()
+                    .expect("merged lifecycle")
+                    .immutable,
+                vec!["voided".to_owned(), "posted".to_owned()]
+            );
+            let plain = reloaded
+                .get(&norn_ir::ObjectTypeName("lc.Plain".to_owned()))
+                .expect("reloaded lc.Plain");
+            assert_eq!(
+                plain
+                    .lifecycle
+                    .as_ref()
+                    .expect("merged plain lifecycle")
+                    .immutable,
+                vec!["posted".to_owned()]
+            );
+        }
+    }
+}
+
+fn verify_snapshot_required_first_hop_case(case: u8) {
+    match case {
+        15 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snapreq", version: "1.0.0", scope: ["org", "environment"], access: "snapreq.ops" })
+export const Folder = Norn.object(app, { name: "Folder", implements: ["core.Entity"], properties: { note: T.option(T.text({ maxBytes: 32 })) } })
+export const Row = Norn.object(app, { name: "Row", implements: ["core.Entity"], properties: { folder: T.link(Folder, "one"), folder_note: T.snapshot("folder", "note") } })
+export const bad = Norn.action(app, { id: "bad", produces: { row: Row }, decide: (_ctx) => ({ write: {} }) })
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [bad] } })"#;
+            let diags = expect_err(&[("/snapreq1.ts", src)], &Options::default());
+            assert!(
+                diags.iter().any(|d| d.code == "NORN-V2-WRITE"),
+                "expected NORN-V2-WRITE, got: {diags:?}"
+            );
+        }
+        16 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snapreq", version: "1.0.0", scope: ["org", "environment"], access: "snapreq.ops" })
+export const Holder = Norn.object(app, { name: "Holder", implements: ["core.Entity"], properties: { name: T.text({ maxBytes: 32 }) } })
+export const Folder = Norn.object(app, { name: "Folder", implements: ["core.Entity"], properties: { holder: T.link(Holder, "optional") } })
+export const Row = Norn.object(app, { name: "Row", implements: ["core.Entity"], properties: { folder: T.link(Folder, "one"), holder_name: T.snapshot(["folder", "holder"], "name") } })
+export const bad = Norn.action(app, { id: "bad", produces: { row: Row }, decide: (_ctx) => ({ write: {} }) })
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [bad] } })"#;
+            let diags = expect_err(&[("/snapreq2.ts", src)], &Options::default());
+            assert!(
+                diags.iter().any(|d| d.code == "NORN-V2-WRITE"),
+                "expected NORN-V2-WRITE, got: {diags:?}"
+            );
+        }
+        17 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snapreq", version: "1.0.0", scope: ["org", "environment"], access: "snapreq.ops" })
+export const Folder = Norn.object(app, { name: "Folder", implements: ["core.Entity"], properties: { note: T.option(T.text({ maxBytes: 32 })) } })
+export const Row = Norn.object(app, { name: "Row", implements: ["core.Entity"], properties: { folder: T.link(Folder, "one"), folder_note: T.snapshot("folder", "note") } })
+export const good = Norn.action(app, { id: "good", pins: { folder: Folder }, produces: { row: Row }, decide: (ctx) => ({ write: { row: { folder: ctx.folder } } }) })
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [good] } })"#;
+            let out = expect_ok(&[("/snapreq3.ts", src)], &Options::default());
+            let core = out
+                .core_programs
+                .get("snapreq.good.write.row.folder_note")
+                .expect("synthesized snapshot write");
+            assert!(core.body.lets.iter().any(|entry| matches!(
+                &entry.op,
+                Op::Read { path } if path.alias == "folder" && path.property.0 == "note"
+            )));
+        }
+        _ => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snapopt", version: "1.0.0", scope: ["org", "environment"], access: "snapopt.ops" })
+export const Folder = Norn.object(app, { name: "Folder", implements: ["core.Entity"], properties: { note: T.option(T.text({ maxBytes: 32 })) } })
+export const Row = Norn.object(app, { name: "Row", implements: ["core.Entity"], properties: { folder: T.link(Folder, "optional"), folder_note: T.snapshot("folder", "note") } })
+export const good = Norn.action(app, { id: "good", produces: { row: Row }, decide: (_ctx) => ({ write: {} }) })
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [good] } })"#;
+            let out = expect_ok(&[("/snapopt.ts", src)], &Options::default());
+            let core = out
+                .core_programs
+                .get("snapopt.good.write.row.folder_note")
+                .expect("synthesized optional snapshot write");
+            assert!(core.body.lets.iter().any(|entry| matches!(
+                &entry.op,
+                Op::Const {
+                    value: norn_ir::v2::core::Literal::None
+                }
+            )));
+        }
+    }
+}
+
+#[test]
+fn immutability_catalog_base_lifecycle_and_snapshot_hardening_laws() {
+    let imm_base_src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "hbase", version: "1.0.0", scope: ["org", "environment"], access: "hbase.ops" })
+export const FixedBase = Norn.object(app, {
+  name: "FixedBase",
+  implements: ["core.Entity"],
+  immutable: true,
+  properties: { balance: T.int({ lo: 0, hi: 1000 }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+    let imm_out = expect_ok(&[("/hbase.ts", imm_base_src)], &Options::default());
+    let imm_docs = envelopes(&imm_out, &EnvelopeOptions::default()).unwrap();
+    let imm_base_opts = Options {
+        base_objects: base_objects_from_envelopes(&imm_docs),
+        ..Options::default()
+    };
+
+    let chain_base_src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "cbase", version: "1.0.0", scope: ["org", "environment"], access: "cbase.ops" })
+export const Bucket = Norn.object(app, {
+  name: "Bucket",
+  implements: ["core.Entity"],
+  properties: {
+    code: T.text({ maxBytes: 16 }),
+    count: T.derivedCount({ from: "cbase.Posting", via: "bucket" }),
+  },
+  unique: [["code"]],
+})
+export const Posting = Norn.object(app, {
+  name: "Posting",
+  implements: ["core.Entity"],
+  reversible: { order: "latest_first", parent: "bucket" },
+  properties: { qty: T.int({ lo: 1, hi: 100 }) },
+  links: { bucket: T.link(Bucket, "one") },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+    let chain_out = expect_ok(&[("/cbase.ts", chain_base_src)], &Options::default());
+    let chain_docs = envelopes(&chain_out, &EnvelopeOptions::default()).unwrap();
+    let chain_base_opts = Options {
+        base_objects: base_objects_from_envelopes(&chain_docs),
+        ..Options::default()
+    };
+
+    norn_testkit::finite::check_property(0_u8..=18_u8, |case| match case {
+        0..=5 => verify_immutable_ledger_and_rev_case(case, &imm_base_opts),
+        6..=10 => verify_immutable_agg_and_extends_case(case, &imm_base_opts, &chain_base_opts),
+        11..=14 => verify_catalog_and_base_lifecycle_case(case, &chain_base_opts),
+        _ => verify_snapshot_required_first_hop_case(case),
+    });
+}

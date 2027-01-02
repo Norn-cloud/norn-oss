@@ -279,6 +279,13 @@ fn ledger(
             on_node,
         ));
     };
+    if decl.immutable {
+        return Err(CompileError::new(
+            "NORN-V2-LEDGER",
+            format!("immutable object {} cannot host a ledger", object_type.0),
+            on_node,
+        ));
+    }
     let quantity_node = record.require("quantity")?;
     let quantity = scope.string(quantity_node)?;
     let property = decl

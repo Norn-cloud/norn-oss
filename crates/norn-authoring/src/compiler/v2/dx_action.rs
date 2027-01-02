@@ -965,13 +965,16 @@ fn synthesize_snapshots(
                         property: snap.property.clone(),
                     },
                 }
-            } else if linked.is_none() && matches!(prop.ty, CoreType::Option { .. }) {
-                if let Some(first_link) = decl.link(first_hop.as_str())
-                    && ctx.bindings.iter().any(|other| {
-                        other.mode != BindingMode::Produce
-                            && related_types(ctx.registry, &other.object_type, &first_link.target)
-                    })
-                {
+            } else if linked.is_none()
+                && matches!(prop.ty, CoreType::Option { .. })
+                && let Some(first_link) = decl
+                    .link(first_hop.as_str())
+                    .filter(|link| !link.cardinality.required)
+            {
+                if ctx.bindings.iter().any(|other| {
+                    other.mode != BindingMode::Produce
+                        && related_types(ctx.registry, &other.object_type, &first_link.target)
+                }) {
                     return Err(write_error(
                         spec,
                         format!(
