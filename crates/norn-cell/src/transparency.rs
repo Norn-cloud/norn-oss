@@ -4,8 +4,7 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use crate::{
     CellError, HostStore,
-    commit_log::LOG,
-    engine::{SqlEngine, params, params_ref},
+    engine::{SqlEngine, params_ref},
     read::to_i64,
 };
 
@@ -230,8 +229,7 @@ pub(crate) fn with_receipt<E: SqlEngine>(
     receipt_hash: &str,
 ) -> Result<ReceiptLog, CellError> {
     let before = commit_seq.saturating_sub(1);
-    let kept = kept(conn, before)?.filter(|kept| held.len() != before || kept == held);
-    let mut log = match kept {
+    let mut log = match kept(conn, before)?.filter(|kept| kept == held) {
         Some(kept) => kept,
         None => from_receipts(conn)?,
     };
@@ -290,18 +288,6 @@ fn each_receipt<E: SqlEngine>(conn: &E, mut read: impl FnMut(&str)) -> Result<()
     }
 }
 
-pub(crate) fn load<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
-    let count: i64 =
-        conn.query_row(&format!("SELECT COUNT(*) FROM \"{LOG}\""), params![], |r| {
-            r.get(0)
-        })?;
-    let num_leaves = u64::try_from(count).map_err(|_err| CellError::OutOfRange("receipt count"))?;
-    if let Some(kept) = kept(conn, num_leaves)? {
-        return Ok(kept);
-    }
-    from_receipts(conn)
-}
-
 pub(crate) fn from_receipts<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
     let mut log = ReceiptLog::new();
     each_receipt(conn, |receipt| log.push(receipt))?;
@@ -324,14 +310,15 @@ pub fn checkpoint_json(checkpoint: &Checkpoint) -> Result<String, CellError> {
 impl<E: SqlEngine> HostStore<E> {
     pub(crate) fn refresh_transparency(&self) -> Result<(), CellError> {
         self.forget_checked_history();
-        self.transparency.replace(load(&self.conn)?);
+        self.transparency.replace(from_receipts(&self.conn)?);
         Ok(())
     }
 
     fn leaves_at(&self, at: u64, size: u64) -> Result<(usize, Vec<[u8; 32]>), CellError> {
         let mut leaves = Vec::new();
         each_receipt(&self.conn, |receipt| leaves.push(leaf_hash(receipt)))?;
-        if u64::try_from(leaves.len()).ok() != Some(size) {
+        let known = self.transparency.borrow();
+        if known.len() != size || known.root_digest() != range_hash(&leaves) {
             return Err(CellError::OutOfRange("receipt count"));
         }
         let at = usize::try_from(at).map_err(|_err| CellError::OutOfRange("receipt number"))?;
@@ -414,6 +401,13 @@ mod tests {
                 Some(expected)
             );
             let kept = frontier.kept();
+            let (mut rest, mut expected_kept) = (leaves.as_slice(), Vec::new());
+            while !rest.is_empty() {
+                let (whole, after) = rest.split_at(1_usize.rotate_left(rest.len().ilog2()));
+                expected_kept.extend_from_slice(&reference_subtree(whole));
+                rest = after;
+            }
+            assert_eq!(kept, expected_kept);
             assert_eq!(ReceiptLog::from_kept(i, &kept).as_ref(), Some(&frontier));
             let (short, long) = (kept.get(1..), [kept.as_slice(), &[0; 32]].concat());
             for other in [short, Some(&long)] {

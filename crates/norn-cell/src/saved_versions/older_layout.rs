@@ -434,7 +434,7 @@ impl Moving {
             for rebuilt in KEYED {
                 self.run(&to.conn, &rebuilt.refill())?;
             }
-            let receipts = crate::transparency::load(&to)?;
+            let receipts = crate::transparency::from_receipts(&to)?;
             let peaks = hex::encode(receipts.kept());
             self.run(
                 &to.conn,

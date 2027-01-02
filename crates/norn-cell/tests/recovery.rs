@@ -599,6 +599,15 @@ fn saves_of_another_writer_are_not_remembered_as_checked(tc: TestCase) {
     }
     assert_eq!(store.checked_history().expect("history"), None);
     drop(store);
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    let sql = "SELECT json_extract(value, '$.payload.headCommitSeq') FROM _norn_meta WHERE key = 'open:checkpoint'";
+    let covered: i64 = raw.query_row(sql, [], |row| row.get(0)).expect("signed");
+    assert_eq!(
+        u64::try_from(covered),
+        Ok(first),
+        "a history nobody checked was signed"
+    );
+    drop(raw);
     let store = HostStore::open(&path, model(), signed).expect("reopen");
     let told = store.transparency_checkpoint().expect("root");
     let proven = crate::transparency::from_receipts(&store.conn).expect("receipts");
@@ -614,7 +623,7 @@ fn copied(from: &rusqlite::Connection, to: &mut rusqlite::Connection) {
 #[hegel::test(cases(24))]
 fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
     let (first, more, others, own) = draw(&tc, (0u64..4, 1u64..4, 0u64..5, 0u64..9));
-    let (looked, level) = draw(&tc, (0u8..2, 0u8..2));
+    let (looked, level, stale) = draw(&tc, (0u8..2, 0u8..2, 0u8..2));
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
@@ -626,7 +635,15 @@ fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
         store.commit(&batch(round, 1)).expect("save");
     }
     assert!(store.checked_history().expect("history").is_some());
-    copied(&older, &mut rusqlite::Connection::open(&path).expect("raw"));
+    let mut raw = rusqlite::Connection::open(&path).expect("raw");
+    let peaks = "SELECT peaks FROM _norn_clock";
+    let newest: Vec<u8> = raw.query_row(peaks, [], |row| row.get(0)).expect("peaks");
+    copied(&older, &mut raw);
+    if stale == 1 {
+        let edit = "UPDATE _norn_clock SET peaks = ?1";
+        assert_eq!(raw.execute(edit, [newest]).expect("edit"), 1);
+    }
+    drop(raw);
     let others = others.min(more);
     let own = if level == 1 { more - others } else { own };
     let _others = (others > 0).then(|| saved(&path, 100..100 + others, 1));
@@ -637,6 +654,12 @@ fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
         store.commit(&batch(round, 1)).expect("save");
     }
     assert_eq!(store.checked_history().expect("history"), None);
+    if let Ok(Some(proof)) = store.transparency_inclusion(0) {
+        let root = store.transparency_checkpoint().expect("root");
+        let heads = crate::commit_log::heads_after(&store.conn, 0, 1).expect("heads");
+        let (_, head) = heads.first().expect("a save");
+        assert!(root.verify_inclusion(&head.receipt, 0, &proof).is_ok());
+    }
 }
 
 #[hegel::test(cases(24))]

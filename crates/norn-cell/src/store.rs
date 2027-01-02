@@ -1170,7 +1170,7 @@ impl<E: SqlEngine> HostStore<E> {
             store.model = Model::from_snapshot(&install.model, &stated)?;
             store
                 .transparency
-                .replace(crate::transparency::load(&store.conn)?);
+                .replace(crate::transparency::from_receipts(&store.conn)?);
         }
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1378,7 +1378,7 @@ impl<E: SqlEngine> HostStore<E> {
             return Ok(None);
         };
         let stored = crate::transparency::kept(&self.conn, commits)?;
-        if stored.is_none_or(|stored| stored.root_digest() != transparency.root_digest()) {
+        if stored.as_ref() != Some(&*transparency) {
             return Ok(None);
         }
         crate::open_checkpoint::checked(
