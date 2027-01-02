@@ -549,9 +549,9 @@ function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppErr
     const same = yield* shaped(Schema.decodeUnknownEffect(Change)(again.body))
     yield* d.ok("proposing again keeps the same terms", JSON.stringify(same.terms) === JSON.stringify(change.terms), again)
     const late = yield* d.within(fork, "/v2/actions/bench.open", {
-      ids: { order: "late" }, input: {}, idempotencyKey: "open-late",
+      ids: { order: "late" }, input: { note: "late" }, idempotencyKey: "open-late",
     })
-    yield* d.ok("the fork takes no writes while main decides", late.status >= 400, late)
+    yield* d.ok("the fork takes no writes while main decides", late.status === 409, late)
     const read = yield* d.within(fork, "/v1/objects/bench.Order/o2")
     yield* d.ok("it can still be read", read.status === 200, read)
 
@@ -582,7 +582,7 @@ function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppErr
     const dropped = yield* d.main(`${DEFINITIONS}abort`, { operation: "promote-2" })
     yield* d.ok("a proposal can be withdrawn", dropped.status === 200, dropped)
     const free = yield* d.within(other, "/v2/actions/bench.open", {
-      ids: { order: "f2" }, input: {}, idempotencyKey: "open-f2",
+      ids: { order: "f2" }, input: { note: "f2" }, idempotencyKey: "open-f2",
     })
     yield* d.ok("its fork takes writes again", free.status === 200, free)
   })

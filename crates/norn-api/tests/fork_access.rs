@@ -289,6 +289,19 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     };
     let (hidden, draft) = (named("Hidden")?, named("Draft")?);
     installed.push(hidden);
+    let desk = installed
+        .iter_mut()
+        .find(|document| document["artifactId"] == "bench.desk.policy")
+        .ok_or("no desk policy")?;
+    desk["payload"]["extensions"][EXTENSION]["access"]["roles"] = json!(["clerk", "auditor"]);
+    let mut closed = desk["payload"]["rules"][2].clone();
+    closed["resourceType"] = json!("bench.Hidden");
+    closed["ruleId"] = json!("read_Hidden");
+    closed["allOf"][0]["role"]["anyOf"] = json!(["auditor"]);
+    desk["payload"]["rules"]
+        .as_array_mut()
+        .ok_or("no rules")?
+        .push(closed);
     filled(
         &stored,
         &installed,
