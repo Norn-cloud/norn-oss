@@ -2,6 +2,7 @@
 
 mod cert_core;
 mod farkas;
+pub mod optimality;
 pub mod proof_log;
 #[cfg(test)]
 mod tests;
