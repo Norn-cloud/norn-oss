@@ -2184,8 +2184,10 @@ const ENGINE_METHODS: [&str; 12] = [
         let readable = self.readable_counts(host, allowed, &words).await?;
         let mut kept: BTreeMap<String, u32> = BTreeMap::new();
         let mut corrections = Vec::new();
+        let mut left = MOST_WORDS_LOOKED_UP;
         for ((word, times), readable) in asked.into_iter().zip(readable) {
-            let read_as = if readable == 0 {
+            let read_as = if readable == 0 && left > 0 {
+                left = left.saturating_sub(1);
                 self.nearest_word(host, allowed, &word).await?
             } else {
                 None

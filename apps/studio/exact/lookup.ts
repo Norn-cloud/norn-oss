@@ -8,6 +8,7 @@ export function words(text: string) {
       .toLowerCase()
       .replace(/[\p{M}ـ]/gu, "")
       .replace(/ى/g, "ي")
+      .replace(/ة/g, "ه")
       .replace(/[٠-٩۰-۹]/g, (c) => String(c.charCodeAt(0) & 15))
       .replace(/(?<=\d)[,٬](?=\d{3}(?:\D|$))/gu, "")
       .replace(/(?<=\d)٫(?=\d)/gu, ".")
@@ -184,7 +185,24 @@ export function directoryLookup(rows: readonly DirectoryRow[], query: string) {
   return reviewLookup(rows, query.trim().replace(/^@/, "")).hits.map(hit => versions.get(hit.id)!)
 }
 
-type DirectoryMatches = { matches: DirectoryRow[]; prompt?: string }
+type DirectoryMatches = { matches: DirectoryRow[]; prompt?: string; corrected?: boolean }
+
+function respelled(rows: readonly DirectoryRow[], text: string, corrections: unknown): DirectoryMatches | undefined {
+  if (!Array.isArray(corrections) || !corrections.length) return
+  const spelling = new Map<string, string>()
+  for (const fix of corrections) {
+    if (typeof fix?.word !== "string" || typeof fix.read_as !== "string") return
+    spelling.set(fix.word, fix.read_as)
+  }
+  const used: string[] = []
+  const query = words(text).split(" ").map((word) => {
+    const read = spelling.get(word.replace(/^ال(?=.{3})/u, ""))
+    if (read) used.push(read)
+    return read ?? word
+  })
+  const matches = used.length ? directoryLookup(rows, query.join(" ")) : []
+  return matches.length ? { matches, prompt: "Showing results for " + used.join(", "), corrected: true } : undefined
+}
 
 export async function rankedDirectory(rows: readonly DirectoryRow[], query: string, send?: DirectorySend,
   signal?:AbortSignal): Promise<DirectoryMatches> {
@@ -200,15 +218,13 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
   if (!response?.ok) return hits
   const index = await response.json().catch(() => null)
   if (!Array.isArray(index?.hits) || index.hits.length > 24 ||
-      Object.keys(index).some((key) => key !== "hits" && key !== "readAs")) return hits
+      Object.keys(index).some((key) => key !== "hits" && key !== "corrections")) return hits
   const rank = new Map<string,number>()
   for (const [i, hit] of index.hits.entries()) {
     if (!hit || Object.keys(hit).length !== 3 || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
       return hits
     rank.set(directoryKey(hit), i)
   }
-  const found = local.length ? local : rows.filter((row) => rank.has(directoryKey(row)))
-  const matches = found.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24))
-  if (local.length || !matches.length || !Array.isArray(index.readAs)) return { matches }
-  return { matches, prompt: index.readAs.length ? "Showing results for " + index.readAs.join(", ") : "Showing similar spellings" }
+  if (!local.length) return respelled(rows, text, index.corrections) ?? hits
+  return { matches: local.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24)) }
 }

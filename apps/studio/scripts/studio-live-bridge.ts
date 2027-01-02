@@ -100,7 +100,7 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
   if (!Array.isArray(result?.hits) || result.hits.length > 24 ||
       Object.keys(result).some(key => !["hits","total_hits","corrections"].includes(key))) return new Response(null, {status:503})
   const fixes = result.corrections ?? []
-  if (!Array.isArray(fixes) || fixes.length > 200 || fixes.some(fix => !record(fix) || Object.keys(fix).length !== 2 ||
+  if (!Array.isArray(fixes) || fixes.length > 32 || fixes.some(fix => !record(fix) || Object.keys(fix).length !== 2 ||
       typeof fix.word !== "string" || typeof fix.read_as !== "string" || !fix.read_as)) return new Response(null, {status:503})
   const hits = result.hits.flatMap((hit: Record<string,unknown>) => {
     const {object_type:type, object_id:id, version} = hit ?? {}
@@ -110,10 +110,18 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
       !allowed("/v1/objects/" + type)) return []
     return [{type, id, version}]
   })
+  const inScope = await Promise.all(fixes.map(async fix => {
+    if (fix.read_as.startsWith("ال")) return false
+    const reply = await send(JSON.stringify({embedding:embeddingPin,query:{
+      mode:"bm25_wand", text:fix.read_as, filters:[], top_k:24, include_snippets:false,
+    }})).catch(() => null)
+    const found = reply?.ok ? await reply.json().catch(() => null) : null
+    return Array.isArray(found?.hits) && found.hits.some((hit:unknown) =>
+      record(hit) && typeof hit.object_type === "string" && allowed("/v1/objects/" + hit.object_type))
+  }))
+  const admitted = fixes.length > 0 && inScope.every(Boolean)
   if (!await current()) return new Response(null, {status:409})
-  const wholeAnswer = hits.length === result.hits.length && result.total_hits === hits.length
-  const readAs = wholeAnswer ? fixes.map(fix => fix.read_as) : []
-  return Response.json({hits, ...(fixes.length ? {readAs} : {})}, {headers:{"cache-control":"no-store"}})
+  return Response.json({hits, ...(admitted ? {corrections:fixes} : {})}, {headers:{"cache-control":"no-store"}})
 }
 
 function record(input:unknown): input is Record<string,unknown> {

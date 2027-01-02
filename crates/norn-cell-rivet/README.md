@@ -52,7 +52,7 @@ is in no record the caller can read whole is then read as the nearest word that
 is. Words of four to seven letters may differ by one edit, longer ones by two. Swapping
 two neighbours counts as one edit, unless another letter was added or lost
 between them. The first letter has to be right. Words with
-digits are never changed. The answer lists each change in `corrections`, as
+digits are never changed. At most 32 words of a query are looked up this way. The answer lists each change in `corrections`, as
 `word` and `read_as`. Without `fix_typos`, words are taken as written.
 
 The search index follows its workspace. Each `POST /v2/search/query` first

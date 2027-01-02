@@ -87,7 +87,7 @@ export async function routeIntent(binding:IntentBinding, draft:Draft, actions:re
     if (suggestion) {
       const extraction:Awaited<ReturnType<typeof clairic>> | undefined = result.extraction
       const summary = extraction?.evidence.fields.map(field => field.label+" "+field.value) ?? []
-      return {matches,suggestion:suggestion.id,extraction,
+      return {matches,corrected:found.corrected,suggestion:suggestion.id,extraction,
         prompt:["Suggested action",suggestion.phrases[0],...summary].join(" · ")}
     }
   }
