@@ -45,6 +45,7 @@ pub mod codes {
     pub const MARKING_ON_SAVED_RECORDS: &str = "defs.marking_on_saved_records";
     pub const MARKING_DROPPED: &str = "defs.marking_dropped";
     pub const MARKING_ON_LINKED_RECORDS: &str = "defs.marking_on_linked_records";
+    pub const KEY_SHARED_BY_RECORDS: &str = "defs.key_shared_by_records";
     pub const ACCESS_ENDS: &str = "defs.access_ends";
     pub const ACCESS_CHANGED: &str = "defs.access_changed";
     pub const MARKING_ON_COPIED_VALUES: &str = "defs.marking_on_copied_values";
@@ -683,6 +684,18 @@ fn copied_values<E: SqlEngine>(
     Ok(copied)
 }
 
+fn key_advice(shared: &[String]) -> Option<RefusalDiagnostic> {
+    (!shared.is_empty()).then(|| {
+        warning(
+            codes::KEY_SHARED_BY_RECORDS,
+            format!(
+                "some saved records share a value that must be unique: {}. They stay, and saves can't add more of them. Make the values differ",
+                shared.join("; ")
+            ),
+        )
+    })
+}
+
 fn marking_advice(changes: &norn_cell::MarkingChanges) -> Vec<RefusalDiagnostic> {
     let mut found = Vec::new();
     if !changes.marked_after_saving.is_empty() {
@@ -884,6 +897,9 @@ fn prepare_change<E: SqlEngine>(
         } else {
             let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
             diagnostics.extend(marking_advice(&changes));
+            diagnostics.extend(key_advice(
+                &store.keys_still_shared(&model).map_err(preflight_refusal)?,
+            ));
             diagnostics.extend(access_advice(host, &cell, (&model, &saved))?);
             store
                 .newly_marked(&model, &changes.marked_after_saving)

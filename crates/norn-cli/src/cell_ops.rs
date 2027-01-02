@@ -275,14 +275,32 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .unwrap_or(0);
     Ok((
         format!(
-            "restored {commits} commits into {} ({fenced} commands fenced){}{}{}",
+            "restored {commits} commits into {} ({fenced} commands fenced){}{}{}{}",
             target.display(),
             left_out_line(&report),
             not_compared_line(&report, "/restored/addedFieldsNotCompared"),
             missing_lines(&report, "/restored/versionRecordsMissing"),
+            shared_keys_line(&report),
         ),
         true,
     ))
+}
+
+fn shared_keys_line(report: &serde_json::Value) -> String {
+    let keys: Vec<_> = report
+        .pointer("/restored/keysSharedByRecords")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    if keys.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nsome saved records share a value that must be unique; saves can't add more of them: {}",
+        keys.join(", ")
+    )
 }
 
 fn left_out_line(report: &serde_json::Value) -> String {

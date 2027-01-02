@@ -12,7 +12,7 @@ use crate::identity::subtype::{KeyRows, insert_prefix};
 use crate::migration::refused;
 use crate::store::meta_get;
 use crate::system::META;
-use crate::{CellError, Model};
+use crate::{CellError, HostStore, Model};
 
 const SETTLED: &str = "stored_keys";
 const UNIQUE: &str = "CREATE UNIQUE INDEX ";
@@ -76,8 +76,9 @@ impl Unique {
 }
 
 type Added<'a> = &'a dyn Fn(&str, &PropertyColumn) -> Result<Option<String>, CellError>;
+type Missing<'a> = Option<Added<'a>>;
 
-fn object_keys(rows: &Model, target: &Model, added: Added<'_>) -> Result<Vec<Unique>, CellError> {
+fn object_keys(rows: &Model, target: &Model, added: Missing<'_>) -> Result<Vec<Unique>, CellError> {
     let mut found = Vec::new();
     for table in &target.schema().object_tables {
         let owner = table.object_type.as_str();
@@ -95,7 +96,8 @@ fn object_keys(rows: &Model, target: &Model, added: Added<'_>) -> Result<Vec<Uni
                     match (source.property(property), wanted.property(property)) {
                         (Some((_, expression)), _) => expression,
                         (None, Some((column, _))) => {
-                            added(owner, column)?.unwrap_or_else(|| "NULL".to_owned())
+                            let default = added.map(|find| find(owner, column)).transpose()?;
+                            default.flatten().unwrap_or_else(|| "NULL".to_owned())
                         }
                         (None, None) => "NULL".to_owned(),
                     },
@@ -139,14 +141,10 @@ fn link_ends(rows: &Model, target: &Model) -> Vec<Unique> {
     found
 }
 
-fn uniques(rows: &Model, target: &Model, added: Added<'_>) -> Result<Vec<Unique>, CellError> {
+fn uniques(rows: &Model, target: &Model, added: Missing<'_>) -> Result<Vec<Unique>, CellError> {
     let mut found = object_keys(rows, target, added)?;
     found.extend(link_ends(rows, target));
     Ok(found)
-}
-
-fn no_default(_: &str, _: &PropertyColumn) -> Result<Option<String>, CellError> {
-    Ok(None)
 }
 
 pub(crate) fn preflight<E: SqlEngine>(
@@ -159,8 +157,8 @@ pub(crate) fn preflight<E: SqlEngine>(
     if crate::test_door::earlier_keys() {
         return Ok(());
     }
-    let before = uniques(previous, previous, &no_default)?;
-    for unique in uniques(previous, candidate, added)? {
+    let before = uniques(previous, previous, None)?;
+    for unique in uniques(previous, candidate, Some(added))? {
         if before.iter().any(|held| held.same_rule(&unique)) {
             continue;
         }
@@ -243,6 +241,59 @@ fn creates(statement: &str, tables: &BTreeSet<String>) -> bool {
     })
 }
 
+fn states(statement: &str, index: &str) -> bool {
+    statement.starts_with(&format!(
+        "{UNIQUE}IF NOT EXISTS {} ON ",
+        quote_identifier(index)
+    ))
+}
+
+fn shared<E: SqlEngine>(
+    engine: &E,
+    model: &Model,
+    unsure: impl Fn(&Unique) -> bool,
+) -> Result<BTreeMap<String, u64>, CellError> {
+    let mut held = BTreeMap::new();
+    for unique in uniques(model, model, None)?.into_iter().filter(unsure) {
+        let count = unique.repeats(engine)?;
+        if count > 0 {
+            held.insert(unique.index, count);
+        }
+    }
+    Ok(held)
+}
+
+fn drop_stale<'a, E: SqlEngine>(
+    engine: &E,
+    found: &'a [Stored],
+    keep: impl Fn(&Stored) -> bool,
+) -> Result<BTreeSet<&'a str>, CellError> {
+    let keyed = |part: &Stored| part.name.contains(KEY_PART);
+    let (tables, indexes): (Vec<&Stored>, Vec<&Stored>) = found
+        .iter()
+        .filter(|part| {
+            let ours =
+                !part.table && (part.sql.starts_with(UNIQUE) || part.owner.starts_with("l:"));
+            ours || keyed(part)
+        })
+        .partition(|part| part.table);
+    let mut standing = BTreeSet::new();
+    for part in tables {
+        if keep(part) {
+            standing.insert(part.name.as_str());
+        } else {
+            engine.execute_batch(&format!("DROP TABLE {}", quote_identifier(&part.name)))?;
+        }
+    }
+    for part in indexes.into_iter().filter(|part| !keep(part)) {
+        engine.execute_batch(&format!(
+            "DROP INDEX IF EXISTS {}",
+            quote_identifier(&part.name)
+        ))?;
+    }
+    Ok(standing)
+}
+
 pub(crate) fn settle<E: SqlEngine>(
     engine: &E,
     previous: &Model,
@@ -275,34 +326,19 @@ pub(crate) fn settle<E: SqlEngine>(
         .is_some_and(|state| state.ddl_hash == previous.ddl_hash());
     let found = stored(engine)?;
     let present: BTreeSet<&str> = found.iter().map(|part| part.sql.as_str()).collect();
-    let mut held = BTreeMap::new();
-    if repeats == Repeats::Refused {
-        for unique in uniques(model, model, &no_default)? {
-            let start = format!(
-                "{UNIQUE}IF NOT EXISTS {} ON ",
-                quote_identifier(&unique.index)
-            );
-            let enforced = rest
-                .iter()
-                .any(|text| text.starts_with(&start) && present.contains(as_stored(text).as_str()));
-            if !enforced || !trusted {
-                let count = unique.repeats(engine)?;
-                if count > 0 {
-                    held.insert(unique.index, count);
-                }
-            }
-        }
-    }
+    let held = match repeats {
+        Repeats::Refused => shared(engine, model, |unique| {
+            let enforced = rest.iter().any(|text| {
+                states(text, &unique.index) && present.contains(as_stored(text).as_str())
+            });
+            !enforced || !trusted
+        })?,
+        Repeats::Replayed => BTreeMap::new(),
+    };
     let wanted: Vec<String> = rest
         .iter()
         .map(|text| {
-            let holds = |index: &String| {
-                text.starts_with(&format!(
-                    "{UNIQUE}IF NOT EXISTS {} ON ",
-                    quote_identifier(index)
-                ))
-            };
-            if repeats == Repeats::Replayed || held.keys().any(holds) {
+            if repeats == Repeats::Replayed || held.keys().any(|index| states(text, index)) {
                 plain(text)
             } else {
                 (*text).to_owned()
@@ -310,28 +346,9 @@ pub(crate) fn settle<E: SqlEngine>(
         })
         .collect();
     let kept: BTreeSet<String> = wanted.iter().map(|text| as_stored(text)).collect();
-    let mut standing = BTreeSet::new();
-    for part in found
-        .iter()
-        .filter(|part| part.table && part.name.contains(KEY_PART))
-    {
-        if trusted && kept.contains(&part.sql) {
-            standing.insert(part.name.as_str());
-        } else {
-            engine.execute_batch(&format!("DROP TABLE {}", quote_identifier(&part.name)))?;
-        }
-    }
-    for part in found.iter().filter(|part| !part.table) {
-        let ours = part.sql.starts_with(UNIQUE)
-            || part.name.contains(KEY_PART)
-            || part.owner.starts_with("l:");
-        if ours && !kept.contains(&part.sql) {
-            engine.execute_batch(&format!(
-                "DROP INDEX IF EXISTS {}",
-                quote_identifier(&part.name)
-            ))?;
-        }
-    }
+    let standing = drop_stale(engine, &found, |part| {
+        kept.contains(&part.sql) && (trusted || !part.table)
+    })?;
     for statement in &wanted {
         engine.execute_batch(statement)?;
     }
@@ -354,6 +371,19 @@ pub(crate) fn settle<E: SqlEngine>(
     Ok(())
 }
 
+impl<E: SqlEngine> HostStore<E> {
+    pub fn keys_still_shared(&self, candidate: &Model) -> Result<Vec<String>, CellError> {
+        let Some(state) = settled(&self.conn)? else {
+            return Ok(Vec::new());
+        };
+        let stated = uniques(candidate, candidate, None)?.into_iter();
+        Ok(stated
+            .filter(|unique| state.held.contains_key(&unique.index))
+            .map(|unique| format!("{} ({})", unique.owner, unique.fields.join(", ")))
+            .collect())
+    }
+}
+
 #[cfg(feature = "native")]
 pub(crate) fn held_keys<E: SqlEngine>(engine: &E) -> Result<Vec<String>, CellError> {
     let state = settled(engine)?.unwrap_or_default();
@@ -365,7 +395,7 @@ pub(crate) fn check_held<E: SqlEngine>(engine: &E, model: &Model) -> Result<(), 
         return Ok(());
     };
     let mut fewer = false;
-    for unique in uniques(model, model, &no_default)? {
+    for unique in uniques(model, model, None)? {
         let Some(allowed) = state.held.get_mut(&unique.index) else {
             continue;
         };

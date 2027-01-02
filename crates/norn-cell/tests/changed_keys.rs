@@ -7,7 +7,7 @@ use norn_cell::{CellError, FactWriteRow, HostStore, Model, StoreOptions, Without
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use serde_json::{Value, json};
 
-use super::builders::{install_input, put_row, writes_batch};
+use super::builders::{add_link, install_input, links_batch, put_row, writes_batch};
 use super::common::model_of;
 
 const PARTY: &str = "desk.Party";
@@ -24,6 +24,22 @@ struct Rule {
 }
 
 type Row = [String; 3];
+
+fn model(types: &[Value; 2]) -> Model {
+    let types = types.clone().map(serde_json::from_value::<ObjectTypeDef>);
+    model_of(&types.map(|found| found.expect("type")))
+}
+
+fn artifacts(types: &[Value; 2]) -> Result<String, CellError> {
+    let stated = types.each_ref().map(|object| {
+        json!({"irVersion": "0.1", "artifactId": object["name"], "kind": "entity",
+            "namespace": "desk", "name": object["name"], "version": "1.0.0",
+            "lifecycle": "active", "scope": {}, "dependencies": [],
+            "provenance": {"source": "system"},
+            "payload": {"entityVersion": "2.0", "objectType": object}})
+    });
+    norn_cell::codec::canonical_json(&stated)
+}
 
 impl Rule {
     fn of(number: usize) -> Self {
@@ -54,29 +70,12 @@ impl Rule {
         [party, firm]
     }
 
-    fn model(self) -> Model {
-        let types = self.types().map(serde_json::from_value::<ObjectTypeDef>);
-        model_of(&types.map(|found| found.expect("type")))
-    }
-
     fn open(self, path: &Path) -> HostStore {
-        HostStore::open(path, self.model(), StoreOptions::default()).expect("open")
+        HostStore::open(path, model(&self.types()), StoreOptions::default()).expect("open")
     }
 
     fn install(self, store: &mut HostStore, at: u64) -> Result<(), CellError> {
-        let artifacts = self.types().map(|object| {
-            json!({"irVersion": "0.1", "artifactId": object["name"], "kind": "entity",
-                "namespace": "desk", "name": object["name"], "version": "1.0.0",
-                "lifecycle": "active", "scope": {}, "dependencies": [],
-                "provenance": {"source": "system"},
-                "payload": {"entityVersion": "2.0", "objectType": object}})
-        });
-        let set = norn_cell::codec::canonical_json(&artifacts)?;
-        let input = install_input(set, format!("{at:064x}"), json!({}), at);
-        let live = store.read().active_definitions_version()?;
-        store
-            .install_definitions(self.model(), input, Some(live.unwrap_or_default()), SCOPE)
-            .map(|_installed| ())
+        install_types(store, &self.types(), at)
     }
 
     fn key(self, row: &Row) -> Option<Vec<&str>> {
@@ -86,7 +85,8 @@ impl Rule {
 
     fn surplus(self, held: &BTreeMap<usize, Row>) -> usize {
         let keys: Vec<_> = held.values().filter_map(|row| self.key(row)).collect();
-        keys.len() - keys.iter().collect::<BTreeSet<_>>().len()
+        keys.len()
+            .saturating_sub(keys.iter().collect::<BTreeSet<_>>().len())
     }
 
     fn finds(self, store: &HostStore, held: &BTreeMap<usize, Row>) {
@@ -145,6 +145,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     let mut held: BTreeMap<usize, Row> = BTreeMap::new();
     let steps = draw(&tc, 4usize..14);
     for (step, at) in (0..steps).zip((10_u64..).step_by(10)) {
+        let later = at.saturating_add(1);
         if step < earlier {
             let next = Rule::of(draw(&tc, 0usize..32));
             let id = draw(&tc, 0usize..5);
@@ -154,7 +155,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
                 if next.install(&mut store, at).is_ok() {
                     rule = next;
                 }
-                if put(&mut store, at + 1, id, &row).is_ok() {
+                if put(&mut store, later, id, &row).is_ok() {
                     held.insert(id, row);
                 }
             });
@@ -182,7 +183,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         }
         let mut after = held.clone();
         after.insert(id, row.clone());
-        let saved = put(&mut store, at + 1, id, &row);
+        let saved = put(&mut store, later, id, &row);
         let allowed = rule.surplus(&after) <= rule.surplus(&held);
         assert_eq!(
             saved.is_ok(),
@@ -203,11 +204,112 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     let mut copy = restored(rule, &path, dir.path(), 1_000);
     rule.finds(&copy, &held);
     for (id, row) in &held {
-        let saved = put(&mut copy, 1_001, 90 + id, row);
+        let saved = put(&mut copy, 1_001, id.saturating_add(90), row);
         assert_eq!(
             saved.is_ok(),
             rule.fields == 0,
             "{rule:?} {held:?} {saved:?}"
         );
+    }
+}
+
+const BOX: &str = "yard.Box";
+const BAY: &str = "yard.Bay";
+
+fn ends(limits: usize) -> [&'static str; 2] {
+    [0, 1].map(|at| if limits >> at & 1 == 1 { "one" } else { "many" })
+}
+
+fn linked_types(limits: usize) -> [Value; 2] {
+    let [from, to] = ends(limits);
+    let label = json!([{"id": "label", "type": {"kind": "text"}}]);
+    let link = json!({"id": "bay", "target": BAY, "cardinality": {"from": from, "to": to}});
+    [
+        json!({"name": BOX, "properties": label, "links": [link]}),
+        json!({"name": BAY, "properties": label}),
+    ]
+}
+
+fn install_types(store: &mut HostStore, types: &[Value; 2], at: u64) -> Result<(), CellError> {
+    let input = install_input(artifacts(types)?, format!("{at:064x}"), json!({}), at);
+    let live = store.read().active_definitions_version()?;
+    store
+        .install_definitions(model(types), input, Some(live.unwrap_or_default()), SCOPE)
+        .map(|_installed| ())
+}
+
+fn over_limit(limits: usize, held: &BTreeSet<(usize, usize)>) -> [usize; 2] {
+    let targets: BTreeSet<_> = held.iter().map(|(_, target)| target).collect();
+    let sources: BTreeSet<_> = held.iter().map(|(source, _)| source).collect();
+    let extra = [targets.len(), sources.len()].map(|distinct| held.len().saturating_sub(distinct));
+    [0, 1].map(|at| if limits >> at & 1 == 1 { extra[at] } else { 0 })
+}
+
+#[hegel::test(cases(64))]
+fn a_store_keeps_exactly_the_link_limits_its_definitions_state(tc: TestCase) {
+    let earlier = draw(&tc, 0usize..6);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut limits = draw(&tc, 0usize..4);
+    let open = |path: &Path, limits| {
+        HostStore::open(path, model(&linked_types(limits)), StoreOptions::default()).expect("open")
+    };
+    let mut store = open(&path, limits);
+    install_types(&mut store, &linked_types(limits), 1).expect("install");
+    let rows = [BOX, BAY].into_iter().flat_map(|ty| {
+        (0..3).map(move |id| {
+            let label = BTreeMap::from([("label".to_owned(), RuntimeValue::from("a"))]);
+            put_row(ty, format!("p{id}"), label)
+        })
+    });
+    store
+        .commit(&writes_batch(SCOPE, 2, rows.collect()))
+        .expect("save");
+    let mut held = BTreeSet::new();
+    for (step, at) in (0..draw(&tc, 4usize..14)).zip((10_u64..).step_by(10)) {
+        let later = at.saturating_add(1);
+        let (next, pair) = draw(&tc, (0usize..4, (0usize..3, 0usize..3)));
+        let link = add_link(BOX, "bay", format!("p{}", pair.0), format!("p{}", pair.1));
+        let batch = links_batch(SCOPE, later, vec![link]);
+        let mut after = held.clone();
+        after.insert(pair);
+        if step < earlier {
+            with_earlier_keys(|| {
+                if install_types(&mut store, &linked_types(next), at).is_ok() {
+                    limits = next;
+                }
+                if store.commit(&batch).is_ok() {
+                    held = after;
+                }
+            });
+            continue;
+        }
+        if step == earlier {
+            drop(store);
+            store = open(&path, limits);
+        }
+        let added = over_limit(next & !limits, &held);
+        let installed = install_types(&mut store, &linked_types(next), at);
+        assert_eq!(
+            installed.is_ok(),
+            added == [0, 0],
+            "{limits} {next} {held:?}"
+        );
+        if installed.is_ok() {
+            limits = next;
+        }
+        let (before, now) = (over_limit(limits, &held), over_limit(limits, &after));
+        let allowed = now[0] <= before[0] && now[1] <= before[1];
+        let saved = store.commit(&batch);
+        assert_eq!(
+            saved.is_ok(),
+            allowed,
+            "{limits} {held:?} {pair:?} {saved:?}"
+        );
+        if allowed {
+            held = after;
+        }
+        drop(store);
+        store = open(&path, limits);
     }
 }
