@@ -22,6 +22,7 @@ table_consts! {
     LINK_CREATION = "_norn_link_creation";
     LINK_MARKINGS = "_norn_link_markings";
     META = "_norn_meta";
+    COMPANION_STATE = "_norn_companion_state";
     MARKING_ADOPTION_META = "marking_snapshot_adopted_through";
     DEFINITION_VERSION = "_norn_definition_version";
     DEFINITION_REGISTRY = "_norn_definition_registry";
@@ -413,6 +414,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_quantity_posting/reversal" ON "_norn_quantity_posting" ("world", "ledger", "reverses")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_quantity_posting/commit_seq" ON "_norn_quantity_posting" ("commit_seq", "world", "ledger", "id")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_meta" ("key" TEXT NOT NULL PRIMARY KEY, "value" TEXT NOT NULL)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_companion_state" ("slot" INTEGER NOT NULL PRIMARY KEY CHECK ("slot"=1), "envelope" TEXT NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_ledger" ("seq" INTEGER NOT NULL PRIMARY KEY, "commit_seq" INTEGER NOT NULL, "world" TEXT NOT NULL, "event_kind" INTEGER, "qty_ledger" TEXT, "qty_original_id" TEXT, "fact_type" TEXT, "fact_key" TEXT)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/commit" ON "_norn_ledger" ("commit_seq")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_latest" ON "_norn_ledger" ("world", "qty_ledger", "seq" DESC) WHERE "event_kind" IN (1, 2)"#,

@@ -390,7 +390,7 @@ const OUTSIDE_THIS_RUNTIME: [&str; 4] = [
     "/v2/search/",
 ];
 
-fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<Question> {
+fn route_bodies(known: &Value, confidential: bool) -> BTreeMap<&'static str, Value> {
     let goal = json!({
         "population": "label", "period": "balance", "count": "balance", "through": 1000,
         "horizon": 1, "historyBlocks": 1, "maxMae": 1000, "minCoverageBps": 1,
@@ -419,7 +419,7 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
     });
     let mut accepted = evidence.clone();
     accepted["acceptance"] = json!("none");
-    let bodies = BTreeMap::from([
+    let mut bodies = BTreeMap::from([
         (
             "/v1/views/{viewId}/lookup",
             json!({"key": {"label": "main"}}),
@@ -454,6 +454,67 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
             json!({"property": "balance", "purpose": "audit", "idempotencyKey": "again"}),
         ),
     ]);
+    bodies.extend(companion_route_bodies());
+    bodies
+}
+
+fn companion_route_bodies() -> [(&'static str, Value); 4] {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let sample_key = p256::ecdsa::SigningKey::from_bytes(&[7_u8; 32].into())
+        .unwrap_or_else(|err| unreachable!("{err:?}"));
+    let sample_p256_b64 =
+        URL_SAFE_NO_PAD.encode(sample_key.verifying_key().to_sec1_point(false).as_bytes());
+    let sample_auth_b64 = URL_SAFE_NO_PAD.encode([1_u8; 16]);
+    [
+        (
+            "/v1/companion/passkeys",
+            json!({
+                "credential_id": "cred-carried",
+                "challenge_id": "missing-registration",
+                "algorithm": "es256",
+                "public_key_b64": sample_p256_b64,
+                "client_data_json_b64": "e30",
+                "authenticator_data_b64": "e30",
+                "proof_signature_b64": "e30"
+            }),
+        ),
+        (
+            "/v1/companion/step-up/challenges",
+            json!({
+                "proposal_digest": "0".repeat(64),
+                "action_id": "treasury.disburse",
+                "rp_id": "cell.example.test",
+                "expected_origin": "https://cell.example.test"
+            }),
+        ),
+        (
+            "/v1/companion/step-up/verify",
+            json!({
+                "challenge_id": "missing-challenge",
+                "credential_id": "missing-credential",
+                "client_data_json_b64": "e30",
+                "authenticator_data_b64": "e30",
+                "signature_b64": "e30",
+                "proposal_digest": "0".repeat(64),
+                "action_id": "treasury.disburse"
+            }),
+        ),
+        (
+            "/v1/companion/push/subscriptions",
+            json!({
+                "device_id": "device-carried",
+                "endpoint": "https://push.example.test/v1/sub/opaque",
+                "keys": {
+                    "p256dh": sample_p256_b64,
+                    "auth": sample_auth_b64
+                }
+            }),
+        ),
+    ]
+}
+
+fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<Question> {
+    let bodies = route_bodies(known, confidential);
     ROUTE_TABLE
         .iter()
         .filter(|route| {
@@ -467,6 +528,8 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
                 ("{viewId}", "treasury.all"),
                 ("{goalId}", "treasury.balance_goal"),
                 ("{actionId}", "treasury.disburse"),
+                ("{credentialId}", "cred-carried"),
+                ("{deviceId}", "device-carried"),
                 ("{id}", "v1"),
             ]
             .into_iter()

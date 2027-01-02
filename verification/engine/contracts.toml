@@ -179,6 +179,7 @@ laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation"
 sources = [
     "crates/norn-api/src/actions/timers.rs",
     "crates/norn-api/src/authz.rs",
+    "crates/norn-api/src/companion/store.rs",
     "crates/norn-api/src/declared_reads.rs",
     "crates/norn-api/src/goal_routes.rs",
     "crates/norn-api/src/host.rs",
@@ -373,6 +374,7 @@ units = [
     "crates/norn-cell/src/bucket_sums.rs",
     "crates/norn-cell/src/companion_core.rs",
     "crates/norn-cell/src/count_groups.rs",
+    "crates/norn-cell/src/fork_isolation_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
     "crates/norn-cell/src/record_vouch.rs",
@@ -393,6 +395,8 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell-rivet/src/seat_core.rs#seat" = ["crates/norn-cell-rivet/src/home.rs::standing"]
 "crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
 "crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]
+"crates/norn-cell/src/fork_isolation_core.rs#fork_world_only" = ["crates/norn-cell/src/fork.rs::adopt_fork"]
+"crates/norn-cell/src/fork_isolation_core.rs#main_world_only" = ["crates/norn-cell/src/store.rs::HostStore::read_companion_envelope", "crates/norn-cell/src/store.rs::HostStore::write_companion_envelope"]
 "crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
 "crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
 "crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
@@ -1215,6 +1219,24 @@ unit = "crates/norn-cell-rivet/src/ignored_rule.rs"
 law = "diagnostic-redaction"
 guard = "crate::ignored_rule::at_open"
 
+[mediation."crates/norn-cell/src/store.rs::HostStore::read_companion_envelope -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/fork_isolation_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_isolation_core::main_world_only"
+
+[mediation."crates/norn-cell/src/store.rs::HostStore::write_companion_envelope -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/fork_isolation_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_isolation_core::main_world_only"
+
+[mediation."crates/norn-cell/src/fork.rs::adopt_fork -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/fork_isolation_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_isolation_core::fork_world_only"
+
 [features.service-independence]
 role = "Operator checking a local service layout before a rollout"
 when = "A bounded layout identifies each service and its local dependencies, with optional read access to running system units"
@@ -1463,6 +1485,22 @@ forbid = "Invoking hidden tools or exposing tenant data through discovery"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "external"]
 entries = ["POST /v1/mcp CellAuthz Commits", "GET /v1/openapi.json CellAuthz Reads"]
+
+[features.mobile-companion]
+role = "Authenticated actor registering a passkey, completing step-up, or managing a push subscription"
+when = "The companion store is configured and the caller is the owning actor, or an owner revoking another actor"
+success = "Register or revoke only the caller's companion credentials, mint a single-use challenge bound to that actor, and return sealed step-up receipt metadata after a verified assertion"
+forbid = "Cross-actor registration, verification or revocation, replay of a consumed challenge, unauthenticated or unconfigured access, or outbound push while the relay policy is disabled"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = [
+  "POST /v1/companion/passkeys CellAuthz Commits",
+  "DELETE /v1/companion/passkeys/{credentialId} CellAuthz Commits",
+  "POST /v1/companion/step-up/challenges CellAuthz Commits",
+  "POST /v1/companion/step-up/verify CellAuthz Commits",
+  "POST /v1/companion/push/subscriptions CellAuthz Commits",
+  "DELETE /v1/companion/push/subscriptions/{deviceId} CellAuthz Commits",
+]
 
 [features.analytics]
 role = "Authorized analytics reader or index maintainer"

@@ -175,6 +175,13 @@
     "proof:permitted_sum_is_the_full_count": "proof fn permitted_sum_is_the_full_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, groups: Seq<G>, kept: Seq<Counted>,\n    )\n        requires\n            groups.no_duplicates(), kept_for(records, permitted, groups, kept),\n            forall |id: K| records.contains_key(id) ==> groups.contains(#[trigger] records[id]),\n        ensures permitted_sum(kept) == visible(records, permitted).len(),",
     "with_group": "r => ensures\n    r matches Some(next) ==> next as int == total + (if group.permitted { group.records as int } else { 0int }),"
   },
+  "crates/norn-cell/src/fork_isolation_core.rs": {
+    "@specification": "56105adbc09da18333a34353ab33a235e0c052c8f1547353becaaa7c651f2d6d",
+    "fork_world_only": "result => ensures\n    result == fork_cleanup_permitted(is_fork),",
+    "main_world_only": "result => ensures\n    result == main_world_access_permitted(is_fork),",
+    "proof:fork_never_accesses_main_only_state": "proof fn fork_never_accesses_main_only_state(is_fork: bool)\n        requires is_fork,\n        ensures !main_world_access_permitted(is_fork),",
+    "proof:main_never_runs_fork_cleanup": "proof fn main_never_runs_fork_cleanup(is_fork: bool)\n        requires !is_fork,\n        ensures !fork_cleanup_permitted(is_fork),"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",

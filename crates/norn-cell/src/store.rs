@@ -81,9 +81,9 @@ use crate::read::{
     to_i64, to_u64, validate_active_definition_pointer,
 };
 use crate::system::{
-    DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_REGISTRY, DEFINITION_VERSION,
-    INBOX, LEGACY_STORE_FORMAT, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_VERSION, META,
-    STORE_FORMAT,
+    COMPANION_STATE, DEFINITION_ACTIVE, DEFINITION_ADMISSION_RECEIPT, DEFINITION_REGISTRY,
+    DEFINITION_VERSION, INBOX, LEGACY_STORE_FORMAT, MARKING_ADOPTION_META, MARKING_CURRENT,
+    MARKING_VERSION, META, STORE_FORMAT,
 };
 use crate::write::Writer;
 
@@ -1646,6 +1646,34 @@ impl<E: SqlEngine> HostStore<E> {
         })
     }
 
+    pub fn read_companion_envelope(&self) -> Result<Option<String>, CellError> {
+        if !crate::fork_isolation_core::main_world_only(self.fork.is_some()) {
+            return Err(CellError::WorldPerformForbidden);
+        }
+        if !has_table(&self.conn, COMPANION_STATE)? {
+            return Ok(None);
+        }
+        self.conn.query_optional(
+            &format!("SELECT \"envelope\" FROM \"{COMPANION_STATE}\" WHERE \"slot\" = ?1"),
+            params![1_i64],
+            |row| row.get::<String>(0),
+        )
+    }
+
+    pub fn write_companion_envelope(&self, envelope: &str) -> Result<(), CellError> {
+        if !crate::fork_isolation_core::main_world_only(self.fork.is_some()) {
+            return Err(CellError::WorldPerformForbidden);
+        }
+        self.refuse_perform_in_fork()?;
+        self.write_tx(|| {
+            self.conn.execute(
+                &format!(
+                    "INSERT INTO \"{COMPANION_STATE}\" (\"slot\", \"envelope\") VALUES (?1, ?2) ON CONFLICT(\"slot\") DO UPDATE SET \"envelope\" = excluded.\"envelope\""
+                ),
+                params![1_i64, envelope],
+            )
+        })
+    }
     #[must_use]
     pub const fn model(&self) -> &Model {
         &self.model

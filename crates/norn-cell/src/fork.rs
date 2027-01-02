@@ -374,7 +374,18 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
             head: main_horizon,
         });
     }
-    engine.transaction(|| write_pin(engine, pin))
+    if !crate::fork_isolation_core::fork_world_only(pin.world != MAIN_WORLD) {
+        return Err(CellError::ForkInvalidWorld);
+    }
+    engine.transaction(|| {
+        if crate::store::has_table(engine, crate::system::COMPANION_STATE)? {
+            engine.execute(
+                &format!("DELETE FROM \"{}\"", crate::system::COMPANION_STATE),
+                params![],
+            )?;
+        }
+        write_pin(engine, pin)
+    })
 }
 
 pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPin, CellError> {

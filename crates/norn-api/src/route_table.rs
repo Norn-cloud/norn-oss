@@ -380,6 +380,48 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
     },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/companion/passkeys",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "DELETE",
+        template: "/v1/companion/passkeys/{credentialId}",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/companion/step-up/challenges",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/companion/step-up/verify",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/companion/push/subscriptions",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "DELETE",
+        template: "/v1/companion/push/subscriptions/{deviceId}",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
 ];
 
 #[must_use]

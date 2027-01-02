@@ -83,6 +83,8 @@ mod carried_markings;
 mod carried_places;
 mod catalog_counts;
 #[cfg(not(target_arch = "wasm32"))]
+mod companion;
+#[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
 mod host_perimeter;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]

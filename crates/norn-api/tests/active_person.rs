@@ -251,6 +251,8 @@ fn routes() -> Vec<(&'static str, String)> {
                 ("{goalId}", "sample.goal"),
                 ("{actionId}", "sample.from_scan"),
                 ("{id}", "c1"),
+                ("{credentialId}", "cred-active"),
+                ("{deviceId}", "device-active"),
             ]
             .into_iter()
             .fold(route.template.to_owned(), |path, (name, value)| {

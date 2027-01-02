@@ -1,4 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::{SocketAddr, ToSocketAddrs};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 
@@ -68,4 +70,123 @@ pub fn internal_ipv6(ip: Ipv6Addr) -> bool {
     ip.is_multicast()
         || ip.is_unicast_link_local()
         || SPECIAL_IPV6.iter().any(|net| net.contains(&ip))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinRefusal {
+    PortForbidden,
+    ResolveFailed,
+    AddressBlocked,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PinnedHttpsResolver;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PinnedHttpsResolver {
+    pub fn resolve_public_https(host: &str, port: u16) -> Result<Vec<SocketAddr>, PinRefusal> {
+        if port != 443 {
+            return Err(PinRefusal::PortForbidden);
+        }
+        let host = strip_ip_brackets(host);
+        if host.is_empty() {
+            return Err(PinRefusal::ResolveFailed);
+        }
+        if let Ok(ip) = host.parse::<IpAddr>()
+            && internal_ip(ip)
+        {
+            return Err(PinRefusal::AddressBlocked);
+        }
+        let mut addrs = (host, port)
+            .to_socket_addrs()
+            .map_err(|_err| PinRefusal::ResolveFailed)?;
+        let mut pinned = Vec::new();
+        for addr in addrs.by_ref() {
+            if addr.port() != 443 || internal_ip(addr.ip()) {
+                return Err(PinRefusal::AddressBlocked);
+            }
+            pinned.push(addr);
+        }
+        if pinned.is_empty() {
+            return Err(PinRefusal::ResolveFailed);
+        }
+        Ok(pinned)
+    }
+}
+
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+impl ureq::unversioned::resolver::Resolver for PinnedHttpsResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        if uri.scheme_str() != Some("https") {
+            return Err(ureq::Error::HostNotFound);
+        }
+        let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
+        let port = uri.port_u16().unwrap_or(443);
+        let pinned =
+            Self::resolve_public_https(host, port).map_err(|_refusal| ureq::Error::HostNotFound)?;
+        pin_resolved(self, pinned)
+    }
+}
+
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+#[derive(Debug, Clone)]
+pub struct FixedPinnedResolver {
+    pinned: Vec<SocketAddr>,
+}
+
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+impl FixedPinnedResolver {
+    #[must_use]
+    pub fn new(pinned: Vec<SocketAddr>) -> Self {
+        Self { pinned }
+    }
+}
+
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+impl ureq::unversioned::resolver::Resolver for FixedPinnedResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        if uri.scheme_str() != Some("https") {
+            return Err(ureq::Error::HostNotFound);
+        }
+        pin_resolved(self, self.pinned.clone())
+    }
+}
+
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+fn pin_resolved<R: ureq::unversioned::resolver::Resolver>(
+    pin: &R,
+    pinned: Vec<SocketAddr>,
+) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+    for addr in &pinned {
+        if addr.port() != 443 || internal_ip(addr.ip()) {
+            return Err(ureq::Error::HostNotFound);
+        }
+    }
+    let mut resolved = pin.empty();
+    for addr in pinned.into_iter().take(16) {
+        resolved.push(addr);
+    }
+    if resolved.is_empty() {
+        Err(ureq::Error::HostNotFound)
+    } else {
+        Ok(resolved)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn strip_ip_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host)
 }

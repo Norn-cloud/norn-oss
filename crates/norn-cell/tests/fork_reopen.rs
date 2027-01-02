@@ -325,3 +325,74 @@ fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
 fn a_fork_answers_with_its_own_writes_and_reopens_from_its_file() {
     assert_hegel(8, |tc| forks_answer_and_reopen(&tc).expect("the law holds"));
 }
+
+fn companion_state_stays_out_of_forks(tc: &TestCase) -> Run<()> {
+    let mut live = cell(HostStore::open_in_memory(model()?)?)?;
+    write(
+        &mut live,
+        &mut Rows::new(),
+        draw(tc, VecOf((0..4_u8, 0..1000_u16), 1..3_usize)),
+    )?;
+    let envelope = r#"{"schema_version":"norn.companion.store/1","marker":"parent-state"}"#;
+    live.owner().write_companion_envelope(envelope)?;
+    assert_eq!(
+        live.owner().read_companion_envelope()?.as_deref(),
+        Some(envelope)
+    );
+
+    let head = live.owner().verified_head()?;
+    let mut forked = live.owner().fork("simulation", &head)?;
+    assert!(matches!(
+        forked.read_companion_envelope(),
+        Err(CellError::WorldPerformForbidden)
+    ));
+    assert!(matches!(
+        forked.write_companion_envelope(r#"{"forged":true}"#),
+        Err(CellError::WorldPerformForbidden)
+    ));
+
+    let dir = tempfile::tempdir()?;
+    let fork_path = dir.path().join("fork-companion.sqlite");
+    forked.backup_to_file(&fork_path)?;
+    let raw = rusqlite::Connection::open(&fork_path)?;
+    let count: i64 = raw.query_row(
+        "SELECT COUNT(*) FROM \"_norn_companion_state\"",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 0);
+    drop(raw);
+
+    let adopted_path = dir.path().join("adopted-companion.sqlite");
+    live.owner().backup_to_file(&adopted_path)?;
+    let pin = live.owner().fork_pin_for("adopted", &head)?;
+    let engine = NativeEngine::open(&adopted_path, StoreOptions::default())?;
+    adopt_fork(&engine, &pin)?;
+    drop(engine);
+    let raw_adopted = rusqlite::Connection::open(&adopted_path)?;
+    let adopted_count: i64 = raw_adopted.query_row(
+        "SELECT COUNT(*) FROM \"_norn_companion_state\"",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(adopted_count, 0);
+    drop(raw_adopted);
+
+    forked.discard_fork()?;
+    assert!(matches!(
+        forked.write_companion_envelope(r#"{"after_discard":true}"#),
+        Err(CellError::WorldPerformForbidden)
+    ));
+    assert_eq!(
+        live.owner().read_companion_envelope()?.as_deref(),
+        Some(envelope)
+    );
+    Ok(())
+}
+
+#[test]
+fn fork_isolates_and_scrubs_companion_state() {
+    assert_hegel(4, |tc| {
+        companion_state_stays_out_of_forks(&tc).expect("fork companion isolation holds");
+    });
+}

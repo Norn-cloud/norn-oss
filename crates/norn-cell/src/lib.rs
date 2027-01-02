@@ -36,6 +36,7 @@ mod companion_core;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
+mod fork_isolation_core;
 pub mod function_receipt;
 mod history;
 pub mod history_selection;

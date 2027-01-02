@@ -168,6 +168,8 @@ pub struct CellRuntime<E: SqlEngine> {
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
     opening: disclosure::Opening,
+    #[cfg(not(target_arch = "wasm32"))]
+    companion: std::sync::Mutex<crate::companion::store::CompanionStore>,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -466,7 +468,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         if let Some(seal) = seal {
             host = host.with_pack_seal(seal);
         }
-        Ok(Self {
+        let runtime = Self {
             host,
             clock,
             policy,
@@ -477,7 +479,14 @@ impl<E: SqlEngine> CellRuntime<E> {
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
             opening: disclosure::Opening::new(),
-        })
+            #[cfg(not(target_arch = "wasm32"))]
+            companion: std::sync::Mutex::new(
+                crate::companion::store::CompanionStore::unconfigured(),
+            ),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        runtime.reload_companion()?;
+        Ok(runtime)
     }
 
     pub(crate) fn startup_owner(&self) -> (LocalActor, ScopeQuery) {
@@ -1259,12 +1268,104 @@ impl<E: SqlEngine> CellRuntime<E> {
                 HttpResponse::method_not_allowed("POST")
             };
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.starts_with("/v1/companion/") {
+            return self.dispatch_companion(req, scope, params, actor);
+        }
         HttpResponse::refusal(&Refusal::new(
             StatusCode::NOT_FOUND,
             "route.not_found",
             "unknown route",
             format!("no route matches {method} {path}"),
         ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dispatch_companion(
+        &self,
+        req: &HttpRequest,
+        scope: &ScopeQuery,
+        params: &BTreeMap<String, String>,
+        actor: Option<&LocalActor>,
+    ) -> HttpResponse {
+        if let Err(refusal) = self
+            .host
+            .scope()
+            .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        {
+            return HttpResponse::refusal(&refusal);
+        }
+        let mut store = self
+            .companion
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.clear_dirty();
+        let before = store.clone();
+        let response = crate::companion::routes::dispatch(
+            &mut store,
+            req.method.as_str(),
+            req.path.as_str(),
+            crate::companion::routes::DispatchQuery {
+                actor_id: params.get("actorId").map(String::as_str),
+                step_up_token: params.get("stepUpToken").map(String::as_str),
+            },
+            actor,
+            &req.body,
+            self.clock_ms(),
+        );
+        if store.configured() && store.is_dirty() {
+            if let Err(refusal) = self.persist_companion(&store) {
+                *store = before;
+                return HttpResponse::refusal(&refusal);
+            }
+            store.clear_dirty();
+        }
+        response
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reload_companion(&self) -> Result<(), Refusal> {
+        let mut slot = self
+            .companion
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cell = self.host.cell()?;
+        let loaded = crate::companion::store::CompanionStore::load_from_store(cell.owner())
+            .map_err(companion_store_refusal)?;
+        *slot = loaded;
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn persist_companion(
+        &self,
+        store: &crate::companion::store::CompanionStore,
+    ) -> Result<(), Refusal> {
+        let cell = self.host.cell()?;
+        store
+            .save_to_store(cell.owner())
+            .map_err(companion_store_refusal)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn configure_companion(
+        &self,
+        policy: crate::companion::store::CompanionPolicy,
+    ) -> Result<(), Refusal> {
+        let mut store = self
+            .companion
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = store.clone();
+        store
+            .apply_policy(policy)
+            .map_err(companion_store_refusal)?;
+        if let Err(refusal) = self.persist_companion(&store) {
+            *store = before;
+            return Err(refusal);
+        }
+        store.clear_dirty();
+        Ok(())
     }
 
     fn dispatch_provision(
@@ -1742,6 +1843,42 @@ fn has_valid_percent_escapes(bytes: &[u8]) -> bool {
         }
     }
     true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn companion_store_refusal(refusal: crate::companion::store::StoreRefusal) -> Refusal {
+    match refusal {
+        crate::companion::store::StoreRefusal::Unconfigured => Refusal::new(
+            StatusCode::FORBIDDEN,
+            "companion.unconfigured",
+            "mobile companion store is not configured",
+            "pin companion relying-party origin on the cell before using companion routes",
+        ),
+        crate::companion::store::StoreRefusal::PolicyConflict => Refusal::new(
+            StatusCode::CONFLICT,
+            "companion.policy_conflict",
+            "companion policy conflicts with existing credentials or pending challenges",
+            "keep the relying party and origin aligned with stored credentials and challenges",
+        ),
+        crate::companion::store::StoreRefusal::Io => Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "companion.store_unavailable",
+            "companion store refused the write",
+            "the durable companion state could not be persisted",
+        ),
+        crate::companion::store::StoreRefusal::TooLarge => Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "companion.store_too_large",
+            "companion store exceeded its size limit",
+            "prune or revoke companion entries before persisting more state",
+        ),
+        crate::companion::store::StoreRefusal::Corrupt => Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "companion.store_corrupt",
+            "companion store state failed integrity validation",
+            "the durable companion state could not be verified",
+        ),
+    }
 }
 
 #[must_use]

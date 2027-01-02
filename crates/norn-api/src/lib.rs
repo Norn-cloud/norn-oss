@@ -6,6 +6,7 @@ pub mod cell_definitions;
 pub mod cell_restore;
 pub mod change_lock;
 pub mod clock;
+pub mod companion;
 pub mod contracts;
 pub mod declared_reads;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
