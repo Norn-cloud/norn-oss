@@ -471,7 +471,7 @@ impl CellActor {
         self.serve_http(ctx, main, req).await
     }
 
-    async fn asked_by(
+    pub(crate) async fn asked_by(
         &self,
         http_req: &HttpRequest,
         scope: &CellScope,

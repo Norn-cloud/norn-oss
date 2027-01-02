@@ -169,12 +169,11 @@ impl CellActor {
         let refused = |refusal: Refusal| Box::new(HttpResponse::refusal(&refusal));
         let gone = |_gone| Box::new(unavailable_response("cell worker unavailable"));
         let now = now_ms();
-        let seconds = Duration::from_millis(now).as_secs();
         let person = self
-            .resolver
-            .resolve_async(&request, &scope, seconds)
+            .asked_by(&request, &scope, now)
             .await
             .map_err(refused)?
+            .and_then(|who| who.actor().cloned())
             .ok_or_else(|| refused(norn_api::authz::read_denied()))?;
         let place = self
             .cell
