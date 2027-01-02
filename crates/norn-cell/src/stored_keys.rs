@@ -107,10 +107,12 @@ impl Unique {
     }
 
     fn is_shared<E: SqlEngine>(&self, engine: &E) -> Result<bool, CellError> {
-        let found = engine.query(&self.shared, params![])?;
-        Ok(found.first().is_some_and(|row| {
-            matches!(row.as_slice(), [SqlValue::Integer(count)] if crate::stored_keys_core::is_shared(*count))
-        }))
+        let found = engine.query(&self.shared, params![])?.pop();
+        let count = match found.as_deref() {
+            Some([SqlValue::Integer(count)]) => *count,
+            Some(_) | None => 0,
+        };
+        Ok(crate::stored_keys_core::is_shared(count))
     }
 
     fn told(&self) -> String {
