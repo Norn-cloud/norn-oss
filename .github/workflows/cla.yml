@@ -25,6 +25,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
+          COMMIT_COUNT: ${{ github.event.pull_request.commits }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           OPENER: ${{ github.event.pull_request.user.login }}
           BODY: ${{ github.event.pull_request.body }}
           ALLOWLIST: ${{ vars.NORN_CLA_ALLOWLIST || '[]' }}
@@ -34,14 +37,284 @@ jobs:
             echo "Each queued pull request passed this check on its own head."
             exit 0
           fi
+          owner=${REPOSITORY%%/*}
+          name=${REPOSITORY#*/}
+          if [ -z "$owner" ] || [ -z "$name" ] || [ "$owner/$name" != "$REPOSITORY" ] || [[ ! "$owner" =~ ^[A-Za-z0-9-]+$ ]] || [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]] || [ "$name" = "." ] || [ "$name" = ".." ]; then
+            echo "::error::invalid repository identifier" >&2
+            exit 1
+          fi
+          if [[ ! "$NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::invalid pull request number" >&2
+            exit 1
+          fi
           signatures=$(gh api "repos/$REPOSITORY/contents/signatures/cla-v1.json?ref=cla-signatures" --jq .content | base64 -d)
-          authors=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/commits" --jq '.[] | .author.login // "?"')
-          people=$(printf '%s\n%s\n' "$OPENER" "$authors" | sort -u)
+          query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+            repository(owner: $owner, name: $name) {
+              pullRequest(number: $number) {
+                commits(first: 100, after: $endCursor) {
+                  totalCount
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    commit {
+                      oid
+                      authors(first: 100) {
+                        totalCount
+                        authorPageInfo: pageInfo { hasNextPage }
+                        nodes { user { login } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }'
+          commit_pages=$(gh api graphql --paginate --slurp -f owner="$owner" -f name="$name" -F number="$NUMBER" -f query="$query")
+          status=0
+          people=$(printf '%s' "$commit_pages" | node -e '
+          const { env } = process
+          const fail = msg => {
+            console.error("::error::" + msg)
+            process.exit(1)
+          }
+          const opener = env.OPENER
+          if (typeof opener !== "string" || opener.length === 0 || opener.trim() !== opener || /[\r\n]/.test(opener) || opener === "?") {
+            fail("missing or invalid pull request opener login")
+          }
+          let expectedCommitCount = null
+          if (env.COMMIT_COUNT !== undefined && env.COMMIT_COUNT !== "") {
+            if (!/^\d+$/.test(env.COMMIT_COUNT)) fail("invalid COMMIT_COUNT value")
+            expectedCommitCount = Number(env.COMMIT_COUNT)
+            if (!Number.isSafeInteger(expectedCommitCount)) fail("invalid COMMIT_COUNT value")
+          }
+          let pages
+          try {
+            pages = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+          } catch {
+            fail("failed to parse pull request commit pages from GitHub GraphQL")
+          }
+          if (!Array.isArray(pages) || pages.length === 0) {
+            fail("empty or invalid pull request commit response from GitHub GraphQL")
+          }
+          let totalCount = null
+          const seenOids = new Set()
+          const logins = new Set([opener])
+          for (let index = 0; index < pages.length; index++) {
+            const page = pages[index]
+            if (!page || typeof page !== "object") fail("malformed GraphQL page at index " + index)
+            if (page.errors !== undefined && (!Array.isArray(page.errors) || page.errors.length > 0)) {
+              fail("GitHub GraphQL returned errors while listing pull request commits")
+            }
+            const commits = page.data?.repository?.pullRequest?.commits
+            if (!commits || typeof commits !== "object") fail("missing pullRequest.commits in GraphQL page " + index)
+            if (!Number.isSafeInteger(commits.totalCount) || commits.totalCount < 0) fail("invalid commits.totalCount in GraphQL page " + index)
+            if (totalCount === null) totalCount = commits.totalCount
+            else if (commits.totalCount !== totalCount) fail("pull request commit count changed during pagination")
+            if (!Array.isArray(commits.nodes)) fail("missing commits.nodes in GraphQL page " + index)
+            const pageInfo = commits.pageInfo
+            if (!pageInfo || typeof pageInfo !== "object" || typeof pageInfo.hasNextPage !== "boolean") {
+              fail("missing commits.pageInfo.hasNextPage in GraphQL page " + index)
+            }
+            const isLast = index === pages.length - 1
+            if (!isLast && (pageInfo.hasNextPage !== true || typeof pageInfo.endCursor !== "string" || pageInfo.endCursor.length === 0)) {
+              fail("unexpected non-final GraphQL page with invalid pagination cursor")
+            }
+            if (isLast && pageInfo.hasNextPage !== false) {
+              fail("pull request commit pagination was truncated (hasNextPage=true)")
+            }
+            for (const entry of commits.nodes) {
+              const commit = entry?.commit
+              if (!commit || typeof commit !== "object" || typeof commit.oid !== "string" || commit.oid.length === 0) {
+                fail("malformed commit node in GraphQL response")
+              }
+              if (seenOids.has(commit.oid)) fail("duplicate commit " + commit.oid + " in GraphQL pagination")
+              seenOids.add(commit.oid)
+              const authors = commit.authors
+              if (!authors || typeof authors !== "object" || !Array.isArray(authors.nodes)) {
+                fail("missing authors for commit " + commit.oid)
+              }
+              if (!Number.isSafeInteger(authors.totalCount) || authors.totalCount <= 0) {
+                fail("commit " + commit.oid + " has no authors in GraphQL response")
+              }
+              if (authors.nodes.length === 0 || authors.nodes.length !== authors.totalCount) {
+                fail("incomplete author list for commit " + commit.oid + " (" + authors.nodes.length + "/" + authors.totalCount + ")")
+              }
+              const authorPageInfo = authors.authorPageInfo
+              if (!authorPageInfo || typeof authorPageInfo !== "object" || authorPageInfo.hasNextPage !== false) {
+                fail("author pagination was truncated for commit " + commit.oid)
+              }
+              for (const author of authors.nodes) {
+                if (!author || typeof author !== "object" || !("user" in author)) fail("malformed author entry for commit " + commit.oid)
+                if (author.user === null) {
+                  logins.add("?")
+                } else if (typeof author.user === "object") {
+                  const login = author.user.login
+                  if (typeof login === "string" && login.length > 0 && login.trim() === login && !/[\r\n]/.test(login)) {
+                    logins.add(login)
+                  } else {
+                    logins.add("?")
+                  }
+                } else {
+                  fail("malformed author user object for commit " + commit.oid)
+                }
+              }
+            }
+          }
+          if (expectedCommitCount !== null && totalCount !== expectedCommitCount) {
+            fail("pull request commit count mismatch (fetched " + seenOids.size + ", GraphQL totalCount " + totalCount + ", event commits " + expectedCommitCount + ")")
+          }
+          if (seenOids.size !== totalCount) {
+            if (totalCount > 250 && seenOids.size === 250) {
+              process.stdout.write(String(totalCount))
+              process.exit(2)
+            }
+            fail("incomplete commit list from GitHub GraphQL (" + seenOids.size + "/" + totalCount + ")")
+          }
+          process.stdout.write(Array.from(logins).sort().join("\n") + "\n")
+          ') || status=$?
+          case "$status" in
+            0) ;;
+            2)
+              expected_total=$people
+              if [[ ! "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::missing or invalid BASE_SHA or HEAD_SHA for >250-commit pull request fallback" >&2
+                exit 1
+              fi
+              if [ -z "${GH_TOKEN:-}" ]; then
+                echo "::error::missing GH_TOKEN for >250-commit pull request fallback" >&2
+                exit 1
+              fi
+              tmp=$(mktemp -d)
+              trap 'rm -rf -- "${tmp:-}"' EXIT
+              basic_auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+              git -C "$tmp" init --quiet
+              git -C "$tmp" remote add origin "https://github.com/$REPOSITORY.git"
+              GIT_TERMINAL_PROMPT=0 \
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic_auth" \
+              git -C "$tmp" fetch --quiet --filter=blob:none --no-tags origin "$BASE_SHA"
+              GIT_TERMINAL_PROMPT=0 \
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic_auth" \
+              git -C "$tmp" fetch --quiet --filter=blob:none --no-tags origin "refs/pull/$NUMBER/head"
+              git -C "$tmp" rev-parse --verify "$BASE_SHA^{commit}" > /dev/null
+              fetched_head=$(git -C "$tmp" rev-parse --verify FETCH_HEAD)
+              if [ "$fetched_head" != "$HEAD_SHA" ]; then
+                echo "::error::pull request head drifted during >250-commit fetch (expected $HEAD_SHA, fetched $fetched_head)" >&2
+                exit 1
+              fi
+              oids=$(git -C "$tmp" rev-list "$BASE_SHA..$HEAD_SHA" --)
+              verified_oids=$(printf '%s\n' "$oids" | EXPECTED_TOTAL="$expected_total" node -e '
+              const expected = Number(process.env.EXPECTED_TOTAL)
+              const lines = require("node:fs").readFileSync(0, "utf8").split("\n").filter(Boolean)
+              const seen = new Set()
+              for (const oid of lines) {
+                if (!/^[0-9a-f]{40}$/.test(oid)) {
+                  console.error("::error::invalid commit OID from git rev-list")
+                  process.exit(1)
+                }
+                if (seen.has(oid)) {
+                  console.error("::error::duplicate commit OID from git rev-list: " + oid)
+                  process.exit(1)
+                }
+                seen.add(oid)
+              }
+              if (seen.size !== expected) {
+                console.error("::error::git rev-list commit count mismatch (enumerated " + seen.size + ", expected " + expected + ")")
+                process.exit(1)
+              }
+              process.stdout.write(Array.from(seen).join("\n") + "\n")
+              ')
+              oid_list=()
+              while IFS= read -r oid; do
+                [ -n "$oid" ] && oid_list+=("$oid")
+              done <<< "$verified_oids"
+              batch_size=50
+              offset=0
+              total_oids=${#oid_list[@]}
+              batches_file="$tmp/batches.txt"
+              : > "$batches_file"
+              while [ "$offset" -lt "$total_oids" ]; do
+                batch=("${oid_list[@]:offset:batch_size}")
+                fields=""
+                batch_oids=""
+                for i in "${!batch[@]}"; do
+                  oid=${batch[$i]}
+                  fields+=" c$i: object(oid: \"$oid\") { ... on Commit { oid authors(first: 100) { totalCount authorPageInfo: pageInfo { hasNextPage } nodes { user { login } } } } }"
+                  batch_oids+="$oid"$'\n'
+                done
+                batch_query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) {$fields } }"
+                batch_response=$(gh api graphql -f owner="$owner" -f name="$name" -f query="$batch_query")
+                printf '%s' "$batch_response" | BATCH_OIDS="$batch_oids" node -e '
+                const { env } = process
+                const fail = msg => {
+                  console.error("::error::" + msg)
+                  process.exit(1)
+                }
+                let response
+                try {
+                  response = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+                } catch {
+                  fail("failed to parse batched commit authors from GitHub GraphQL")
+                }
+                if (!response || typeof response !== "object") fail("malformed batched GraphQL response")
+                if (response.errors !== undefined && (!Array.isArray(response.errors) || response.errors.length > 0)) {
+                  fail("GitHub GraphQL returned errors while resolving commit authors")
+                }
+                const repo = response.data?.repository
+                if (!repo || typeof repo !== "object") fail("missing repository in batched GraphQL response")
+                const expectedOids = env.BATCH_OIDS.split("\n").filter(Boolean)
+                const logins = new Set()
+                for (let index = 0; index < expectedOids.length; index++) {
+                  const expectedOid = expectedOids[index]
+                  const commit = repo["c" + index]
+                  if (!commit || typeof commit !== "object" || commit.oid !== expectedOid) {
+                    fail("missing or mismatched commit " + expectedOid + " in batched GraphQL response")
+                  }
+                  const authors = commit.authors
+                  if (!authors || typeof authors !== "object" || !Array.isArray(authors.nodes)) {
+                    fail("missing authors for commit " + expectedOid)
+                  }
+                  if (!Number.isSafeInteger(authors.totalCount) || authors.totalCount <= 0) {
+                    fail("commit " + expectedOid + " has no authors in GraphQL response")
+                  }
+                  if (authors.nodes.length === 0 || authors.nodes.length !== authors.totalCount) {
+                    fail("incomplete author list for commit " + expectedOid + " (" + authors.nodes.length + "/" + authors.totalCount + ")")
+                  }
+                  const authorPageInfo = authors.authorPageInfo
+                  if (!authorPageInfo || typeof authorPageInfo !== "object" || authorPageInfo.hasNextPage !== false) {
+                    fail("author pagination was truncated for commit " + expectedOid)
+                  }
+                  for (const author of authors.nodes) {
+                    if (!author || typeof author !== "object" || !("user" in author)) fail("malformed author entry for commit " + expectedOid)
+                    if (author.user === null) {
+                      logins.add("?")
+                    } else if (typeof author.user === "object") {
+                      const login = author.user.login
+                      if (typeof login === "string" && login.length > 0 && login.trim() === login && !/[\r\n]/.test(login)) {
+                        logins.add(login)
+                      } else {
+                        logins.add("?")
+                      }
+                    } else {
+                      fail("malformed author user object for commit " + expectedOid)
+                    }
+                  }
+                }
+                process.stdout.write(Array.from(logins).join("\n") + "\n")
+                ' >> "$batches_file"
+                offset=$((offset + batch_size))
+              done
+              people=$(printf '%s\n' "$OPENER" | cat - "$batches_file" | sort -u)
+              ;;
+            *) exit "$status" ;;
+          esac
           collaborators=""
           # GitHub is the authority for repository collaborator permissions.
           # If the lookup fails, require the same signatures as for an outside contributor.
           while IFS= read -r login; do
-            [ "$login" != "?" ] || continue
+            [[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$ ]] || continue
             if permission=$(gh api "repos/$REPOSITORY/collaborators/$login/permission" --jq .permission); then
               case "$permission" in
                 admin|maintain|write) collaborators+="$login"$'\n' ;;
@@ -51,7 +324,7 @@ jobs:
           printf '%s\n' "$people" | COLLABORATORS="$collaborators" SIGNATURES="$signatures" node -e '
           const { env } = process
           const input = require("node:fs").readFileSync(0, "utf8")
-          const accepts = body => body.split(/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).some(line =>
+          const accepts = body => (body ?? "").split(/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).some(line =>
             line.trim().replace(/^[> ]+/, "").trim() === "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms.")
           const signed = new Set(JSON.parse(env.SIGNATURES).signedContributors.map(entry => entry.name))
           for (const login of JSON.parse(env.ALLOWLIST)) signed.add(login)
@@ -59,7 +332,7 @@ jobs:
           if (accepts(env.BODY)) signed.add(env.OPENER)
           for (const login of new Set(input.split("\n").map(line => line.trim()).filter(Boolean).sort())) {
             if (login === "?") {
-              console.error("::error::a commit has no GitHub account as its author; amend it to use your account email")
+              console.error("::error::a commit has no GitHub account as its author or co-author; amend it to use your account email")
             } else if (!signed.has(login)) {
               console.error("::error::" + login + " has not signed the Norn CLA v1; " + (login === env.OPENER
                 ? "add the signing line from CONTRIBUTING.md to the pull request description"
