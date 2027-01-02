@@ -189,7 +189,7 @@ pub(super) fn check_runtime_effects<X>(
     (catalog, policy): (&TypeCatalog<'_>, &V2Policy),
     labels: &LabelCatalog,
     l_out: &LabelSet,
-    (has_series, types, owned_rows): (bool, &BTreeMap<&str, &ObjectTypeName>, &[Bound]),
+    (has_series, types): (bool, &BTreeMap<&str, &ObjectTypeName>),
 ) -> Result<(), Refused<X>> {
     let deny = |msg: &str| Err(typed("ifc.v2.flow", RefusalCategory::Permission, msg));
     if has_series {
@@ -200,7 +200,7 @@ pub(super) fn check_runtime_effects<X>(
             "confidentialOutcome cannot emit commands, timers, receipts, linkWrites, or templates",
         );
     }
-    if has_owned_rows_decl(raw) || !owned_rows.is_empty() {
+    if has_owned_rows_decl(raw) {
         return deny("confidentialOutcome cannot mutate ownedRows");
     }
     let compared = |binding: &str| {

@@ -178,7 +178,7 @@ impl Owned {
         unguarded(view.policy, catalog, &decl.child_type)?;
         let live = self.linked(
             (decl, parent),
-            (view, gate, clearance),
+            (catalog, view, gate, clearance),
             &declared.ordering_key,
             (&mut *snapshot, &mut *deferred),
         )?;
@@ -236,7 +236,13 @@ impl Owned {
         let Some(id) = &decl.parent_link else {
             return Ok(());
         };
-        link_cleared(view.host, child, &parent.key.object_type, clearance)?;
+        link_cleared(
+            view.host,
+            child,
+            &parent.key.object_type,
+            &LabelSet::default(),
+            clearance,
+        )?;
         let key = LinkKey::new(child.key.clone(), id, parent.key.clone());
         let targets = view
             .host
@@ -279,11 +285,21 @@ impl Owned {
     fn linked<H: CellHost + ?Sized>(
         &mut self,
         (decl, parent): (&Decl, &Bound),
-        (view, gate, clearance): (&View<'_, H>, &Gate<'_>, Clearance<'_>),
+        (catalog, view, gate, clearance): (
+            &TypeCatalog<'_>,
+            &View<'_, H>,
+            &Gate<'_>,
+            Clearance<'_>,
+        ),
         order: &PropertyId,
         (snapshot, deferred): (&mut Snapshot, &mut Deferred<H::Error>),
     ) -> Result<Vec<(Bound, LinkReadTarget)>, Refused<H::Error>> {
-        link_cleared(view.host, parent, &decl.child_type, clearance)?;
+        let extra = if parent.mode == BindingMode::Produce {
+            LabelSet::default()
+        } else {
+            change::relink_label((catalog, clearance.0, clearance.1), &parent.key.object_type)?
+        };
+        link_cleared(view.host, parent, &decl.child_type, &extra, clearance)?;
         let current = view
             .host
             .read_link_targets(&parent.key, &decl.collection, MAX_ROWS, MAX_KEY_BYTES)

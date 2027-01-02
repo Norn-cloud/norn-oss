@@ -740,6 +740,17 @@ where
             (row.key.clone(), row.state.version),
         );
     }
+    if let Some(l_out) = outcome_label {
+        confidential::check_runtime_effects(
+            (decl, raw),
+            clauses,
+            (catalog, policy),
+            labels,
+            l_out,
+            (has_series, &view.types),
+        )?;
+        confidential::check_alias_write_conflicts(decl, &written)?;
+    }
     let (mut owned, deferred) = owned::Owned::load(
         raw,
         (catalog, call),
@@ -747,16 +758,22 @@ where
         (&bound, inputs),
         &mut snapshot,
     )?;
-    let may_relink: Vec<&Bound> = bound
-        .iter()
-        .filter(|row| row.state.exists())
-        .filter(|row| {
-            BTreeSet::contains(&link_sources, row.name.as_str()) || owned.owns_rows(&row.name)
-        })
-        .collect();
+    let mut may_relink = Vec::new();
     let mut deciding = Vec::new();
-    for row in &may_relink {
-        deciding.extend(change::read_by_links(&*host, catalog, row)?);
+    let mut relink_reads = Vec::new();
+    for row in bound.iter().filter(|row| {
+        BTreeSet::contains(&link_sources, row.name.as_str()) || owned.owns_rows(&row.name)
+    }) {
+        if row.state.exists() {
+            deciding.extend(change::read_by_links(catalog, row)?);
+            may_relink.push(row);
+        }
+        if row.mode != BindingMode::Produce {
+            relink_reads.extend(change::relink_implicit(
+                (catalog, policy, labels),
+                &row.key.object_type,
+            )?);
+        }
     }
     produced.snapshot(catalog, deciding.iter(), &mut snapshot)?;
     compared.extend(deciding);
@@ -773,20 +790,9 @@ where
     {
         return Err(denied(String::new()));
     }
-    if let Some(l_out) = outcome_label {
-        confidential::check_runtime_effects(
-            (decl, raw),
-            clauses,
-            (catalog, policy),
-            labels,
-            l_out,
-            (has_series, &view.types, &owned.rows),
-        )?;
-        confidential::check_alias_write_conflicts(decl, &written)?;
-    }
     change::same_versions(bound.iter().chain(owned.others()), &snapshot)?;
     let contradicted = contradicted.or(deferred);
-    let mut states = Vec::new();
+    let mut states = relink_reads;
     for row in &bound {
         let is_written =
             |state: &str| action_writes.contains_key(&(row.name.clone(), state.to_owned()));
@@ -1043,6 +1049,7 @@ where
                 || link_writes.iter().any(|link| link.key.source == row.key)
             {
                 change::check_relinked(catalog, row)?;
+                change::check_relinked_type(&*host, catalog, row)?;
             }
         }
         policy.check_fields(catalog, &pending, |key, id, value| {

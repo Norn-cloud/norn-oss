@@ -873,13 +873,27 @@ fn endpoint_label<H: CellHost + ?Sized>(
     host: &H,
     source: &Bound,
     target: &ObjectTypeName,
-    (policy, labels): (&V2Policy, &LabelCatalog),
+    extra: &LabelSet,
+    (policy, labels, clearance): Clearance<'_>,
 ) -> Result<LabelSet, Refused<H::Error>> {
     let refused = |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal)));
+    let check = |label: &LabelSet| {
+        if labels.flows_to(label, clearance) {
+            Ok(())
+        } else {
+            Err(refused(LabelRefusal::Uncleared {
+                stage: ClearanceStage::CommitPc,
+                label: label.clone(),
+                bound: clearance.clone(),
+            }))
+        }
+    };
     let mut label = labels.join(
         &policy.object_label(labels, &source.key.object_type),
         &policy.object_label(labels, target),
     );
+    label = labels.join(&label, extra);
+    check(&label)?;
     if source.state.exists() {
         let path = liveness_path(&source.name);
         let rows = BTreeMap::from([(path.clone(), (source.key.clone(), source.state.version))]);
@@ -893,6 +907,7 @@ fn endpoint_label<H: CellHost + ?Sized>(
         let occurrence =
             instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(refused)?;
         label = labels.join(&label, &occurrence);
+        check(&label)?;
     }
     Ok(label)
 }
@@ -904,14 +919,13 @@ fn resolve_linked_target<H: CellHost + ?Sized>(
     log: &LinkLog,
     (policy, labels, clearance): Clearance<'_>,
 ) -> Result<Option<String>, Refused<H::Error>> {
-    let label = endpoint_label(host, source, target, (policy, labels))?;
-    if !labels.flows_to(&label, clearance) {
-        return Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
-            stage: ClearanceStage::CommitPc,
-            label,
-            bound: clearance.clone(),
-        }))));
-    }
+    let label = endpoint_label(
+        host,
+        source,
+        target,
+        &LabelSet::default(),
+        (policy, labels, clearance),
+    )?;
     let Some(holder) = link_holder(host, policy, &source.key, link)? else {
         return Ok(None);
     };
@@ -940,17 +954,10 @@ pub(super) fn link_cleared<H: CellHost + ?Sized>(
     host: &H,
     source: &Bound,
     target: &ObjectTypeName,
-    (policy, labels, clearance): Clearance<'_>,
+    extra: &LabelSet,
+    clearance: Clearance<'_>,
 ) -> Result<(), Refused<H::Error>> {
-    let label = endpoint_label(host, source, target, (policy, labels))?;
-    if labels.flows_to(&label, clearance) {
-        return Ok(());
-    }
-    Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
-        stage: ClearanceStage::CommitPc,
-        label,
-        bound: clearance.clone(),
-    }))))
+    endpoint_label(host, source, target, extra, clearance).map(|_| ())
 }
 
 #[derive(PartialEq, Eq)]

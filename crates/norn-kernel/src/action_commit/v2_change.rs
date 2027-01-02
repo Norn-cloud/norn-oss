@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::{ComputedInputs, EffectiveObjectType};
 use norn_ir::v2::core::ReadPath;
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::{Lifecycle, ObjectTypeName, PropertyId, lifecycle_codes};
 
 use crate::cell_host::{CellHost, CommitError, FactKey, FactVersion, JsonObject};
@@ -12,7 +16,7 @@ use crate::refusal::{CREATE_ONLY_FIELD, IMMUTABLE_OBJECT, RefusalCategory};
 use super::super::types::ActionRefusal;
 use super::bind::state;
 use super::owned::MAX_KEY_BYTES;
-use super::rules::Snapshot;
+use super::rules::{Snapshot, V2Policy};
 use super::{Bound, Refused, typed, unwired};
 
 pub(super) const STORE_REFUSED: &str = "commit.refused";
@@ -130,43 +134,165 @@ pub(super) fn check_named<X>(
         })
 }
 
-pub(super) fn read_by_links<H: CellHost + ?Sized>(
-    host: &H,
+fn states_more<X>(
     catalog: &TypeCatalog<'_>,
-    row: &Bound,
-) -> Result<Vec<ReadPath>, Refused<H::Error>> {
-    let rules = rules_of(catalog, &row.key.object_type)?;
-    let states_more = |kept: &ObjectTypeName| -> Result<bool, Refused<H::Error>> {
-        let kept = rules_of(catalog, kept)?;
-        Ok(kept.append_only() != rules.append_only() || !kept.freezing().eq(rules.freezing()))
-    };
-    let mut narrower = false;
-    for held in catalog
-        .types_within(&row.key.object_type)
-        .unwrap_or_default()
-    {
-        narrower |= states_more(&held.name)?;
-    }
-    if narrower {
-        let kept = host
-            .load_projected(&row.key, &[], MAX_KEY_BYTES)
-            .map_err(super::super::host_failure)?
-            .and_then(|kept| kept.concrete_type);
-        if kept.as_ref().map_or(Ok(true), states_more)? {
-            return Err(unwired(&format!(
-                "{} is bound by a type that doesn't state all its change rules",
-                row.name
-            )));
+    rules: &ChangeRules,
+    kept: &ObjectTypeName,
+) -> Result<bool, Refused<X>> {
+    let kept = rules_of(catalog, kept)?;
+    Ok(kept.append_only() != rules.append_only() || !kept.freezing().eq(rules.freezing()))
+}
+
+fn narrower_types<'c, X>(
+    catalog: &'c TypeCatalog<'_>,
+    rules: &ChangeRules,
+    object_type: &ObjectTypeName,
+) -> Result<Vec<&'c ObjectTypeName>, Refused<X>> {
+    let mut narrower = Vec::new();
+    for held in catalog.types_within(object_type).unwrap_or_default() {
+        if states_more(catalog, rules, &held.name)? {
+            narrower.push(&held.name);
         }
     }
-    Ok(rules
+    Ok(narrower)
+}
+
+fn identity_fields(object: &EffectiveObjectType) -> BTreeSet<&str> {
+    let mut needed = BTreeSet::new();
+    for key in &object.keys {
+        for component in &key.components {
+            needed.insert(component.as_str());
+        }
+        if let Some(series) = &key.naming_series {
+            for field in &series.scope_fields {
+                needed.insert(field.as_str());
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for property in &object.properties {
+            if !needed.contains(property.id.as_str()) {
+                continue;
+            }
+            if let Some(ComputedInputs::Named(inputs)) = property.computed_inputs() {
+                for input in inputs {
+                    changed |= needed.insert(input.as_str());
+                }
+            }
+        }
+    }
+    needed
+}
+
+fn identity_label(
+    (catalog, policy, labels): (&TypeCatalog<'_>, &V2Policy, &LabelCatalog),
+    object_type: &ObjectTypeName,
+) -> LabelSet {
+    let mut label = LabelSet::default();
+    let Some(object) = catalog.effective_type(object_type) else {
+        return label;
+    };
+    for field in identity_fields(object) {
+        label = labels.join(&label, &policy.label(labels, object_type, field));
+    }
+    label
+}
+
+fn narrower_label<X>(
+    (catalog, policy, labels): (&TypeCatalog<'_>, &V2Policy, &LabelCatalog),
+    object_type: &ObjectTypeName,
+    narrower: &[&ObjectTypeName],
+) -> Result<LabelSet, Refused<X>> {
+    if narrower.is_empty() {
+        return Ok(LabelSet::default());
+    }
+    let mut label = identity_label((catalog, policy, labels), object_type);
+    for held in narrower {
+        label = labels.join(&label, &policy.object_label(labels, held));
+        label = labels.join(&label, &identity_label((catalog, policy, labels), held));
+        for lifecycle in rules_of(catalog, held)?.freezing() {
+            let field = policy.label(labels, held, lifecycle.property.as_str());
+            label = labels.join(&label, &field);
+        }
+    }
+    Ok(label)
+}
+
+pub(super) fn relink_label<X>(
+    (catalog, policy, labels): (&TypeCatalog<'_>, &V2Policy, &LabelCatalog),
+    object_type: &ObjectTypeName,
+) -> Result<LabelSet, Refused<X>> {
+    let rules = rules_of(catalog, object_type)?;
+    let narrower = narrower_types(catalog, rules, object_type)?;
+    narrower_label((catalog, policy, labels), object_type, &narrower)
+}
+
+pub(super) fn relink_implicit<X>(
+    (catalog, policy, labels): (&TypeCatalog<'_>, &V2Policy, &LabelCatalog),
+    object_type: &ObjectTypeName,
+) -> Result<Option<ImplicitRead>, Refused<X>> {
+    let label = relink_label((catalog, policy, labels), object_type)?;
+    if label == LabelSet::default() {
+        return Ok(None);
+    }
+    Ok(Some(ImplicitRead {
+        guard: ValueId::from_raw(0),
+        label: LabelExpr::Static { label },
+    }))
+}
+
+pub(super) fn read_by_links<X>(
+    catalog: &TypeCatalog<'_>,
+    row: &Bound,
+) -> Result<Vec<ReadPath>, Refused<X>> {
+    let rules = rules_of(catalog, &row.key.object_type)?;
+    let mut paths: Vec<ReadPath> = rules
         .freezing()
         .map(|lifecycle| ReadPath {
             alias: row.name.clone(),
             hops: Vec::new(),
             property: lifecycle.property.clone(),
         })
-        .collect())
+        .collect();
+    if !narrower_types(catalog, rules, &row.key.object_type)?.is_empty()
+        && let Some(object) = catalog.effective_type(&row.key.object_type)
+    {
+        for field in identity_fields(object) {
+            paths.push(ReadPath {
+                alias: row.name.clone(),
+                hops: Vec::new(),
+                property: PropertyId(field.to_owned()),
+            });
+        }
+    }
+    Ok(paths)
+}
+
+pub(super) fn check_relinked_type<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    row: &Bound,
+) -> Result<(), Refused<H::Error>> {
+    let rules = rules_of(catalog, &row.key.object_type)?;
+    if narrower_types(catalog, rules, &row.key.object_type)?.is_empty() {
+        return Ok(());
+    }
+    let kept = host
+        .load_projected(&row.key, &[], MAX_KEY_BYTES)
+        .map_err(super::super::host_failure)?
+        .and_then(|kept| kept.concrete_type);
+    if kept
+        .as_ref()
+        .map_or(Ok(true), |kept| states_more(catalog, rules, kept))?
+    {
+        return Err(unwired(&format!(
+            "{} is bound by a type that doesn't state all its change rules",
+            row.name
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn check_relinked<X>(catalog: &TypeCatalog<'_>, row: &Bound) -> Result<(), Refused<X>> {

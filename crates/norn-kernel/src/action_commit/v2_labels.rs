@@ -428,6 +428,17 @@ pub fn clear_with_declassify<S: SnapshotMarkings + ?Sized>(
     )
 }
 
+fn static_label(expr: &LabelExpr, catalog: &LabelCatalog) -> LabelSet {
+    match expr {
+        LabelExpr::Static { label } => catalog.normalize(label),
+        LabelExpr::RowMarkings { .. } | LabelExpr::LinkMarkings { .. } => LabelSet::default(),
+        LabelExpr::Join { parts } => parts.iter().fold(LabelSet::default(), |acc, part| {
+            catalog.join(&acc, &static_label(part, catalog))
+        }),
+        LabelExpr::Endorsed { label } => LabelCatalog::endorse(&static_label(label, catalog)),
+    }
+}
+
 pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
     summary: &IfcSummary,
     snapshot: &S,
@@ -448,6 +459,26 @@ pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
         Some(_) => catalog.writing_label(label),
         None => label.clone(),
     };
+    let mut static_commit = static_label(&summary.commit_pc, catalog);
+    for read in &summary.implicit_reads {
+        static_commit = catalog.join(&static_commit, &static_label(&read.label, catalog));
+    }
+    bounded(
+        catalog,
+        ClearanceStage::CommitPc,
+        compared(&static_commit),
+        &commit_bound,
+    )?;
+    let static_write_set = catalog.join(
+        &static_label(&summary.write_set_pc, catalog),
+        &static_commit,
+    );
+    bounded(
+        catalog,
+        ClearanceStage::WriteSetPc,
+        compared(&static_write_set),
+        &commit_bound,
+    )?;
     let mut commit_pc = instantiate(&summary.commit_pc, snapshot, catalog)?;
     for read in &summary.implicit_reads {
         commit_pc = catalog.join(&commit_pc, &instantiate(&read.label, snapshot, catalog)?);
