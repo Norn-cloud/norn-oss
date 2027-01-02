@@ -2392,6 +2392,7 @@ impl<E: SqlEngine> HostStore<E> {
                 let linked = writer.apply_links(matches!(origin, CommitOrigin::Host { .. }))?;
                 let mut touches =
                     crate::type_heads::of_commit(effective_batch, &written, &linked);
+                let moved: Vec<String> = touches.keys().cloned().collect();
                 if let Some(install) = installation.as_ref() {
                     crate::type_heads::redefine(&mut touches, &self.model, install.candidate_model);
                 }
@@ -2537,7 +2538,7 @@ impl<E: SqlEngine> HostStore<E> {
                     crate::open_checkpoint::persist(&self.conn, key, checked)?;
                 }
                 if self.fork.is_some() {
-                    crate::fork_reads::keep_edges(&self.conn, &touches)?;
+                    crate::fork_reads::keep_edges(&self.conn, &moved)?;
                 }
                 Ok(receipt)
             })?;

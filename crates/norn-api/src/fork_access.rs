@@ -74,6 +74,8 @@ pub struct ForkQuestion {
 pub enum MainSight {
     #[doc = "`Nothing`"]
     Nothing,
+    #[doc = "`Empty`"]
+    Empty,
     #[doc = "`Listed`"]
     Listed {
         #[doc = "`ids: BTreeSet<String>`"]
@@ -163,6 +165,7 @@ enum Standing {
     Unknown,
     Redefined,
     RowByRow,
+    Empty,
     Whole(MainSight),
 }
 
@@ -214,6 +217,10 @@ impl<E: SqlEngine> Main<'_, E> {
             .collect();
         let (mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new());
         let (mut behind, mut redefined) = (false, false);
+        let mut saved = false;
+        for kind in &kinds {
+            saved |= reader.ever_saved(kind)?;
+        }
         let mut clear =
             self.reads_all(&kinds) && reader.quarantined_object_types(object_type)?.is_empty();
         for kind in &kinds {
@@ -241,7 +248,9 @@ impl<E: SqlEngine> Main<'_, E> {
                 marked,
             }));
         }
-        Ok(if redefined {
+        Ok(if !saved {
+            Standing::Empty
+        } else if redefined {
             Standing::Redefined
         } else {
             Standing::RowByRow
@@ -269,7 +278,10 @@ impl<E: SqlEngine> Main<'_, E> {
                 .collect())
         })?;
         for kind in kinds {
-            if !matches!(self.standing_now(&kind, start)?, Standing::Whole(_)) {
+            if !matches!(
+                self.standing_now(&kind, start)?,
+                Standing::Whole(_) | Standing::Empty
+            ) {
                 return Ok(false);
             }
         }
@@ -456,8 +468,9 @@ pub fn answer<E: SqlEngine>(
                 }
                 Standing::Redefined => MainSight::Nothing,
                 Standing::Whole(whole) => whole,
+                Standing::Empty if !question.one_by_one => MainSight::Empty,
                 Standing::RowByRow if !question.one_by_one => MainSight::Nothing,
-                Standing::RowByRow => {
+                Standing::RowByRow | Standing::Empty => {
                     let listed = main.listed(object_type, named.as_ref(), &mut start)?;
                     let none = matches!(&listed, MainSight::Listed { ids, .. } if ids.is_empty());
                     if none && !main.opens(object_type) {

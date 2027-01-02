@@ -350,6 +350,10 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     fn fork_plan(&self, request: &HttpRequest, nonce: &str) -> Result<Plan, Refusal> {
         let (mut operation, asks) = asks(request)?;
+        still_open(
+            self.host().cell()?.owner(),
+            operation != ForkOperation::Read,
+        )?;
         if let ForkOperation::Act {
             action_id,
             target,
@@ -366,7 +370,6 @@ impl<E: SqlEngine> CellRuntime<E> {
             let cell = self.host().cell()?;
             let reader = cell.owner().read();
             let pin = cell.owner().fork_pin().ok_or_else(not_permitted)?;
-            still_open(cell.owner(), operation != ForkOperation::Read)?;
             let model = reader.model();
             let types: BTreeSet<String> = model
                 .object_types()

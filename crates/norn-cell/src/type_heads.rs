@@ -223,6 +223,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .transpose()
     }
 
+    #[doc = "`pub fn ever_saved(&self, object_type: &str) -> Result<bool, CellError>`\n\n# Errors\n\n`Result<bool, CellError>`"]
+    pub fn ever_saved(&self, object_type: &str) -> Result<bool, CellError> {
+        self.check_live()?;
+        Ok(self
+            .conn
+            .query_optional(
+                crate::saved_versions::ANY_OF_KIND,
+                params![object_type],
+                |row| row.get::<i64>(0),
+            )?
+            .is_some())
+    }
+
     #[doc = "`pub fn holds_receipt(&self, base: &LedgerHead) -> Result<bool, CellError>`\n\n# Errors\n\n`Result<bool, CellError>`"]
     pub fn holds_receipt(&self, base: &LedgerHead) -> Result<bool, CellError> {
         Ok(self

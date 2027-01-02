@@ -130,7 +130,7 @@ fn certified(
 
 const fn grade(sight: &MainSight) -> Sight {
     match sight {
-        MainSight::Nothing => Sight::Nothing,
+        MainSight::Nothing | MainSight::Empty => Sight::Nothing,
         MainSight::Listed { .. } => Sight::Listed,
         MainSight::Whole { .. } => Sight::Whole,
     }
@@ -183,7 +183,7 @@ fn uses(
         let cleared = match (sight, &plan.reading.tested) {
             (MainSight::Listed { cleared, .. }, Some(tested)) => tested.is_subset(cleared),
             (MainSight::Listed { .. }, None) => false,
-            (MainSight::Nothing | MainSight::Whole { .. }, _) => true,
+            (MainSight::Nothing | MainSight::Empty | MainSight::Whole { .. }, _) => true,
         };
         match fork_access_core::usable(Source {
             sight: grade(sight),
@@ -208,7 +208,19 @@ pub(crate) fn judge(
     if answer.question != digest || !answer.permitted {
         return Err(not_permitted());
     }
-    let asked = &plan.reading.asked;
+    let defines = plan.question.operation == ForkOperation::Define;
+    let unused = |name: &str| {
+        defines
+            && answer.sources.get(name) == Some(&MainSight::Empty)
+            && !plan.lineage.changed.contains(name)
+    };
+    let asked: BTreeSet<String> = plan
+        .reading
+        .asked
+        .iter()
+        .filter(|name| !unused(name))
+        .cloned()
+        .collect();
     let usable: BTreeSet<String> = asked
         .iter()
         .filter(|name| {
@@ -271,7 +283,7 @@ fn keeps(object_type: &str, property: &str, marked: bool) -> bool {
     VIEW.with_borrow(|view| {
         view.as_ref()
             .is_none_or(|view| match view.sights.get(object_type) {
-                None | Some(MainSight::Nothing) => false,
+                None | Some(MainSight::Nothing | MainSight::Empty) => false,
                 Some(MainSight::Listed { cleared, .. }) => cleared.contains(property),
                 Some(MainSight::Whole { marked: known, .. }) => marked || !known.contains(property),
             })
@@ -299,7 +311,7 @@ pub(crate) fn conceal(
 impl MainView {
     fn sees(&self, object_type: &str, id: &str) -> bool {
         match self.sights.get(object_type) {
-            None | Some(MainSight::Nothing) => false,
+            None | Some(MainSight::Nothing | MainSight::Empty) => false,
             Some(MainSight::Listed { ids, .. }) => ids.contains(id),
             Some(MainSight::Whole { removed, .. }) => !removed.contains(id),
         }

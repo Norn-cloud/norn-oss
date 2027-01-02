@@ -278,19 +278,47 @@ fn promoted(lands: bool) -> Result<(), Failure> {
         [("note", "o2".into()), ("status", "open".into())],
     );
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let mut installed: Vec<Value> = serde_json::from_str(FIXTURE)?;
+    let named = |name: &str| -> Result<Value, Failure> {
+        let entity = installed[0].to_string();
+        let entity = entity.replace("bench.Order", &format!("bench.{name}"));
+        Ok(serde_json::from_str(&entity.replace(
+            r#""name":"Order""#,
+            &format!(r#""name":"{name}""#),
+        ))?)
+    };
+    let (hidden, draft) = (named("Hidden")?, named("Draft")?);
+    installed.push(hidden);
     filled(
         &stored,
-        &serde_json::from_str::<Vec<Value>>(FIXTURE)?,
+        &installed,
         &writes(demo_scope().key(), time, vec![order]),
     )?;
     forked(&stored, &copied)?;
     let (main, fork) = (opened(&stored, &[])?, opened(&copied, &[])?);
     let wider: Vec<Value> =
         serde_json::from_str(&FIXTURE.replace(r#"["clerk"]"#, r#"["clerk","visitor"]"#))?;
-    let desk: Vec<Value> = wider
+    let mut desk: Vec<Value> = wider
         .into_iter()
         .filter(|document| document["artifactId"] == "bench.desk.policy")
         .collect();
+    let mut rules = desk[0]["payload"]["rules"].clone();
+    for name in ["Hidden", "Draft"] {
+        let mut rule = rules[2].clone();
+        rule["resourceType"] = json!(format!("bench.{name}"));
+        rule["ruleId"] = json!(format!("read_{name}"));
+        rules.as_array_mut().ok_or("no rules")?.push(rule);
+    }
+    desk[0]["payload"]["rules"] = rules;
+    desk.push(draft);
+    let list = |name: &str| {
+        asked(
+            "GET",
+            &format!("/v1/objects/bench.{name}"),
+            "",
+            &Value::Null,
+        )
+    };
     let (plan, apply, propose) = (
         "/v1/cell/definitions:plan",
         "/v1/cell/definitions:apply",
@@ -322,8 +350,11 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     let (status, tried) = in_fork("admin+clerk", &asked("POST", apply, "", &body));
     assert_eq!(status, 200, "{tried}");
     assert_eq!(in_fork("visitor", &order).0, 403);
-    let (status, told) = in_fork("admin+clerk", &order);
-    assert_eq!(status, 200, "{told}");
+    for (name, expected) in [("Order", 200), ("Draft", 200), ("Hidden", 403)] {
+        let (status, told) = in_fork("member+clerk", &list(name));
+        assert_eq!(status, expected, "{name}: {told}");
+        assert_eq!(in_fork("visitor", &list(name)).0, 403, "{name}");
+    }
 
     let person = |roles: &str| {
         LocalActor::new(

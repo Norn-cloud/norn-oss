@@ -7,7 +7,6 @@ use crate::engine::SqlValueRef;
 use crate::engine::{SqlEngine, SqlValue};
 use crate::error::CellError;
 use crate::read::HostReader;
-use crate::type_heads::Touches;
 
 const EDGES: &str = "fork:edges";
 
@@ -176,14 +175,14 @@ fn covered(watch: &Watch) -> Result<(), CellError> {
     }
 }
 
-pub(crate) fn keep_edges<E: SqlEngine>(engine: &E, touches: &Touches) -> Result<(), CellError> {
+pub(crate) fn keep_edges<E: SqlEngine>(engine: &E, moved: &[String]) -> Result<(), CellError> {
     let sources = WATCH.with_borrow(|watch| {
         watch.as_ref().map_or_else(
             || Ok(BTreeSet::from([EVERY_SOURCE.to_owned()])),
             |watch| covered(watch).map(|()| watch.read.clone()),
         )
     })?;
-    let edges = touches.keys().flat_map(|target| {
+    let edges = moved.iter().flat_map(|target| {
         sources
             .iter()
             .map(move |source| (target.clone(), source.clone()))
