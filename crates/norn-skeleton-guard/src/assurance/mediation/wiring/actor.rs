@@ -24,7 +24,7 @@ fn ends_with(block: &syn::Block, template: &str) -> bool {
 
 fn binds_projection_batch(file: &syn::File) -> bool {
     [
-        "pub const MAX_PROJECTION_KEYS: usize = 8_192;",
+        "pub const MAX_PROJECTION_KEYS: usize = 16_384;",
         "pub const MAX_PROJECTION_BODY_BYTES: usize = 1_048_576;",
         "const MAX_PROJECTION_ANSWER_BYTES: usize = 8_388_608;",
     ]
@@ -1129,8 +1129,8 @@ mod tests {
             binds_projection_batch,
             &[
                 (
-                    "MAX_PROJECTION_KEYS: usize = 8_192",
-                    "MAX_PROJECTION_KEYS: usize = 8_193",
+                    "MAX_PROJECTION_KEYS: usize = 16_384",
+                    "MAX_PROJECTION_KEYS: usize = 16_385",
                 ),
                 ("a.verified && a.is_valid()", "a.is_valid()"),
                 ("if request.query", "if other.query"),
