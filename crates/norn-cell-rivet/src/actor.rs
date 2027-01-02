@@ -725,12 +725,12 @@ fn dispatch_on_slot(
         }
     };
     let actor = asked_by.and_then(SignedIn::actor);
-    if let Err(refusal) = runtime.note_definer(actor.map(Arc::as_ref)) {
-        return (HttpResponse::refusal(&refusal), None);
-    }
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| match asked_by {
-        Some(who) => who.ask(|actor| answer(runtime, &ready, actor, frozen)),
+        Some(who) => who.ask(|actor| match runtime.note_definer(actor) {
+            Ok(()) => answer(runtime, &ready, actor, frozen),
+            Err(refusal) => HttpResponse::refusal(&refusal),
+        }),
         None => answer(runtime, &ready, None, frozen),
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {

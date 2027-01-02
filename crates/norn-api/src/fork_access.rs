@@ -213,12 +213,7 @@ impl<E: SqlEngine> Main<'_, E> {
         if !model.has_type(object_type) {
             return Ok(Standing::Unknown);
         }
-        let kinds: BTreeSet<String> = model
-            .object_types()
-            .map(|kind| kind.name.as_str())
-            .filter(|kind| model.is_a(kind, object_type))
-            .map(str::to_owned)
-            .collect();
+        let kinds = reader.kinds_of(object_type);
         let (mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new());
         let (mut behind, mut redefined) = (false, false);
         let mut saved = false;

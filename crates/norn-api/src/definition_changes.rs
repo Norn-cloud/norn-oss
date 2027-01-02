@@ -307,10 +307,11 @@ pub(crate) fn person(actor: &LocalActor) -> String {
     if !actor.verified || actor.is_legacy_static_key() {
         return norn_cell::promotion::unproven(&actor.user_id);
     }
-    actor
-        .responsible
-        .clone()
-        .unwrap_or_else(|| actor.user_id.clone())
+    match &actor.responsible {
+        Some(responsible) => responsible.clone(),
+        None if actor.actor_kind == ActorKind::User => actor.user_id.clone(),
+        None => norn_cell::promotion::unproven(&actor.user_id),
+    }
 }
 
 fn human(actor: &LocalActor) -> bool {

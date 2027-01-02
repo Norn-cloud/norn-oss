@@ -192,6 +192,18 @@ pub(crate) fn record<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
+    #[must_use]
+    #[doc = "`pub fn kinds_of(&self, object_type: &str) -> BTreeSet<String>`"]
+    pub fn kinds_of(&self, object_type: &str) -> BTreeSet<String> {
+        let model = self.model();
+        model
+            .object_types()
+            .map(|kind| kind.name.as_str())
+            .filter(|kind| *kind == object_type || model.is_a(kind, object_type))
+            .map(str::to_owned)
+            .collect()
+    }
+
     #[doc = "`pub fn type_head(&self, object_type: &str, since: u64) -> Result<Option<TypeHead>, CellError>`\n\n# Errors\n\n`Result<Option<TypeHead>, CellError>`"]
     pub fn type_head(&self, object_type: &str, since: u64) -> Result<Option<TypeHead>, CellError> {
         self.check_live()?;

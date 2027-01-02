@@ -351,7 +351,12 @@ fn read_since<E: SqlEngine>(
     review: &Review,
 ) -> Result<bool, CellError> {
     let since = review.main_head.commits;
-    for object_type in &review.reads {
+    let kinds: BTreeSet<String> = review
+        .reads
+        .iter()
+        .flat_map(|object_type| reader.kinds_of(object_type))
+        .collect();
+    for object_type in &kinds {
         let Some(head) = reader.type_head(object_type, since)? else {
             return Ok(true);
         };

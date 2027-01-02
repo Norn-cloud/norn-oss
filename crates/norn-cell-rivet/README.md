@@ -275,7 +275,8 @@ main's current rules and the fork's own rules allow, and nothing when main does
 not answer. Live updates are not available in a fork.
 
 To change definitions in a fork you need the right to change them in main, and
-full read access to every record type main has saved records of. A type that
+full read access to every record type main has saved records of. A refusal can
+therefore show that a type you cannot read has had records. A type that
 exists only in the fork can be read by people with that same full access.
 
 ### Promote a fork's definitions
@@ -301,7 +302,11 @@ That change always needs a second person's approval, so propose it once the cell
 has seen that person.
 
 If one of only two such people leaves, let another person who may change
-definitions sign in once, then propose the change again. That person can approve it.
+definitions send one signed-in request, then propose the change under a new
+`operation`. That person can approve it.
+
+A change proposed with a service key that names no responsible person has no known
+author, so nobody can approve it.
 
 If main's definitions, the records the change depends on, the people it would
 shut out or the approval rule have changed since the review, `apply` writes nothing and answers
