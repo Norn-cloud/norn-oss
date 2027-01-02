@@ -1,0 +1,125 @@
+name: Exact native previews
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: exact-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: xcode-27
+            target: aarch64-apple-ios-sim
+            platform: ios
+          - runner: ubuntu-24.04
+            target: aarch64-linux-android
+            platform: android
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      EXACT_REV: bd0cca81a0fb9957181546a38ab355d8576f523d
+      TARGET: ${{ matrix.target }}
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      HERMES_LEAN_SYS_OFFLINE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.5"
+          no-cache: true
+      - name: Fetch public toolchain and prepare shared sample
+        run: |
+          git init -q exact
+          git -C exact fetch --depth=1 --no-tags https://github.com/expo/exact.git "$EXACT_REV"
+          git -C exact checkout --detach FETCH_HEAD
+          test "$(git -C exact rev-parse HEAD)" = "$EXACT_REV"
+          mkdir sample artifacts
+          echo "$EXACT_REV" > artifacts/revision
+          cat >sample/app.json <<'JSON'
+          {"app":{"id":"org.example.materials","name":"Materials"}}
+          JSON
+          cat >sample/app.contract <<'CONTRACT'
+          component App:
+            state active = false
+            action toggle:
+              active = !active
+            view:
+              column background-color=(active ? "#394A7A" : "#79AEE6") justify-content="center" align-items="center" gap=24 padding=24 width="100%" height="100%":
+                text "Materials" font-size=28 font-weight=600
+                box backgroundMaterial="glass" border-radius=32 padding=20 press=toggle role="button":
+                  text "Change background" font-size=18
+          CONTRACT
+          cd exact
+          df -h .
+          bun install --frozen-lockfile
+          rustup target add "$TARGET"
+          cargo fetch --locked
+      - name: Pack iOS simulator host
+        if: runner.os == 'macOS'
+        working-directory: exact
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          echo "Simulator SDK $sdk"
+          python3 -c 'import sys; sys.exit(0 if tuple(map(int, sys.argv[1].split(".")[:2])) >= (27, 1) else "Exact requires iOS simulator SDK 27.1 or later")' "$sdk"
+          xcrun simctl list runtimes
+          time cargo build --locked --profile host-dev -p exact-apple-tool -p exact-cli --bin exact-apple-tool --bin exact
+          time target/host-dev/exact-apple-tool pack-dev-sim "$RUNNER_TEMP/host" --commit "$EXACT_REV"
+          tar -C "$RUNNER_TEMP/host" -czf ../artifacts/ios-sim-host.tar.gz .
+      - name: Stamp and launch native sample on iOS
+        if: runner.os == 'macOS'
+        working-directory: sample
+        run: |
+          export EXACT_ROOT="$GITHUB_WORKSPACE/exact"
+          time "$EXACT_ROOT/target/host-dev/exact" build ios --sdk simulator --host-pack "$RUNNER_TEMP/host" --out "$RUNNER_TEMP/product"
+          app=$(find "$RUNNER_TEMP/product" -name '*.app' -type d -print -quit)
+          test -d "$app"
+          ditto -c -k --keepParent "$app" ../artifacts/simulator-app.zip
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          phones = [
+              (tuple(map(int, runtime.split(".iOS-")[1].split("-"))), device["udid"])
+              for runtime, devices in json.load(sys.stdin)["devices"].items()
+              if ".iOS-" in runtime
+              for device in devices if re.fullmatch(r"iPhone [0-9]+", device["name"])
+          ]
+          print(max(phone for phone in phones if phone[0] >= (27,))[1])
+          ')
+          time xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          time xcrun simctl launch "$device" org.example.materials
+          sleep 3
+          xcrun simctl io "$device" screenshot ../artifacts/materials.png
+          xcrun simctl terminate "$device" org.example.materials
+      - name: Export Android host and verify ARM64 APK
+        if: runner.os == 'Linux'
+        working-directory: exact
+        run: |
+          kotlinc -version
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar" || sdkmanager 'platforms;android-36'
+          export EXACT_ANDROID_EXPORT="$RUNNER_TEMP/host"
+          time sh android/hybrid/build.sh ../sample --core --profile host-dev --abis arm64-v8a --out "$GITHUB_WORKSPACE/artifacts/materials.apk"
+          test "$(cat "$EXACT_ANDROID_EXPORT/commit")" = "$EXACT_REV"
+          tar -C "$EXACT_ANDROID_EXPORT" -czf ../artifacts/android-host.tar.gz .
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify ../artifacts/materials.apk
+          unzip -Z1 ../artifacts/materials.apk | grep -Fx lib/arm64-v8a/libexact_android.so
+      - name: Checksum finished outputs
+        if: always() && hashFiles('artifacts/revision') != ''
+        run: |
+          cd artifacts
+          shasum -a 256 ./* > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: exact-${{ matrix.platform }}-${{ env.EXACT_REV }}
+          path: artifacts/
+          retention-days: 7
+          if-no-files-found: error
