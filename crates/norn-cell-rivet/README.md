@@ -47,6 +47,13 @@ A stale, withheld or mismatched row contributes no hits. A record with a masked
 or withheld field is still found by its open text. If the index holds that
 field, only a substring search finds the record.
 
+Set `fix_typos` to `true` in a query to forgive misspelled words. A word that
+is in no record the caller can read whole is then read as the nearest word that
+is. Words of four to seven letters may differ by one edit, longer ones by two. Swapping
+two neighbours counts as one edit. The first letter has to be right. Words with
+digits are never changed. The answer lists each change in `corrections`, as
+`word` and `read_as`. Without `fix_typos`, words are taken as written.
+
 The search index follows its workspace. Each `POST /v2/search/query` first
 fetches what was saved since the last one. If that isn't done within two
 seconds, the query gets a 503 with `search.catching_up`. Send it again: the
