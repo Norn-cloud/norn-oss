@@ -23,7 +23,8 @@ export const receive = Norn.action(inventory, { id:"receive", produces:{bin:Bin}
 export const floor = Norn.access(inventory, { id:"floor", roles:["clerk"] })
 `
 const firstPage = (data) => {
-  const { type, id, status } = JSON.parse(typeof data === "string" ? data : inflateRawSync(data).toString())
+  const { type, id, status, message } = JSON.parse(typeof data === "string" ? data : inflateRawSync(data).toString())
+  assert.notEqual(type, "refused", "the page was refused: " + message)
   if (type !== "snapshot" || id !== "p") return false
   assert.equal(status, 200, "the page was refused")
   return true
