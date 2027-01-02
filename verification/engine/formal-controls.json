@@ -3051,6 +3051,14 @@
       "after": "if needed <= self.limit"
     },
     {
+      "name": "correct-a-typo-to-a-hidden-word",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "prefers_spelling",
+      "before": "if readable == 0 {",
+      "after": "if readable == u64::MAX {"
+    },
+    {
       "name": "stop-search-on-tied-bound",
       "law": "feature-completeness",
       "module": "crates/norn-cell/src/search/visibility_core.rs",
@@ -5194,7 +5202,7 @@
         "crates/norn-cell/src/search/visibility_core.rs",
         "verification/engine/search_noninterference.rs"
       ],
-      "scope": "for one caller, search over any two corpora that agree on the current disclosed projection returns the same hits, order, scores and total, equals exhaustive ranking of that projection under early termination, and never returns a document whose query terms are all withheld",
+      "scope": "for one caller, search over any two corpora that agree on the current disclosed projection returns the same hits, order, scores and total, equals exhaustive ranking of that projection under early termination, never returns a document whose query terms are all withheld, and corrects a typo to the same word whatever words hidden documents hold",
       "queries": {
         "noninterference": {
           "mode": "proof",
@@ -5233,6 +5241,16 @@
           "mode": "proof",
           "faults": {}
         },
+        "hidden_words_never_change_a_correction": {
+          "mode": "proof",
+          "faults": {
+            "search-model-correct-to-a-hidden-word": {
+              "target": "spelled",
+              "before": "count(term)",
+              "after": "count(term) + 1"
+            }
+          }
+        },
         "withheld_match_is_absent": {
           "mode": "proof",
           "faults": {}
@@ -5253,7 +5271,8 @@
       "assumptions": [
         "every block bound is at least the score of each matching document it covers",
         "one place in the index holds one document and the key sequence covers every indexed key",
-        "scores are exact integers and depend only on the disclosed corpus and the row"
+        "scores are exact integers and depend only on the disclosed corpus and the row",
+        "the word list of an index holds every word of every document the caller may read"
       ],
       "open_steps": [
         "prove bound dominance for floating-point term scores and block summaries",

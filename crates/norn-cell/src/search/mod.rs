@@ -23,6 +23,7 @@ mod stored_text;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 pub mod types;
+mod typos;
 #[allow(
     unreachable_pub,
     reason = "Verus needs public types for the open specification; the module stays crate-private"
@@ -52,6 +53,6 @@ pub use segment_reader::{OpenSegment, Ready, SegmentHost};
 #[cfg(feature = "native")]
 pub use store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest, SearchIoStats};
 pub use types::{
-    AnalyzerPin, DocKey, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit,
-    SearchMode, SearchQuery, SearchResponse, VectorMetric, VisibilitySet,
+    AnalyzerPin, Correction, DocKey, EmbeddingPin, FilterPredicate, SearchDocument, SearchError,
+    SearchHit, SearchMode, SearchQuery, SearchResponse, VectorMetric, VisibilitySet,
 };
