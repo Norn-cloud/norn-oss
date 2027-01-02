@@ -1242,6 +1242,23 @@ impl<'a> CheckIndex<'a> {
 
     fn check_reversals(&self, out: &mut Vec<Diagnostic>) {
         for (artifact, spec) in &self.all_revs {
+            let lineage = ancestry(&spec.event, &self.objects);
+            let above = lineage.iter().skip(1).find(|above| {
+                let mut stated = self.all_revs.iter();
+                stated.any(|(_, other)| other.event == above.name)
+            });
+            if let Some(above) = above {
+                out.push(diag(
+                    artifact,
+                    format!("{SLOT}/reversal"),
+                    codes::CORE_ADMIT,
+                    format!(
+                        "{} already has the reversal of {} and cannot state another",
+                        spec.event.as_str(),
+                        above.name.as_str()
+                    ),
+                ));
+            }
             self.check_one_reversal(artifact, spec, out);
         }
     }

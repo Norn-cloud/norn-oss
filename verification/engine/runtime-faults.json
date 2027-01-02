@@ -327,6 +327,25 @@
           ],
           "tests": "standing_laws::",
           "source": "crates/norn-checker/tests/standing_laws.rs"
+        },
+        "closed_records": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "commit::closed_record_tests::",
+          "source": "crates/norn-kernel/src/commit/closed_record_tests.rs"
+        },
+        "reversal_states": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "reversal_states::",
+          "source": "crates/norn-checker/tests/reversal_states.rs"
         }
       },
       "faults": {
@@ -2444,6 +2463,102 @@
               "path": "crates/norn-kernel/src/action_commit/v2_far_laws.rs",
               "before": "in self.far_starts(turn, changes, read)? {",
               "after": "in self.far_starts(turn, changes, read)?.into_iter().take(0) {"
+            }
+          ]
+        },
+        "closed-record-cannot-be-reversed": {
+          "suite": "closed_records",
+          "test": "a_closed_record_changes_only_by_being_reversed",
+          "failure": "NeverChanges Fresh Change { flips_mark: true, makes_reversal: true, edits_amount: false, edits_line: false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/immutable.rs",
+              "before": "                || catalog.is_reversal_mark(object_type, property)\n",
+              "after": ""
+            }
+          ]
+        },
+        "reversed-record-keeps-open-lines": {
+          "suite": "closed_records",
+          "test": "a_closed_record_changes_only_by_being_reversed",
+          "failure": "Open Fresh Change { flips_mark: true, makes_reversal: true, edits_amount: false, edits_line: true",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
+              "before": "\n                || changed_owners.contains_key(&event_canon);",
+              "after": ";"
+            }
+          ]
+        },
+        "closed-record-keeps-open-lines": {
+          "suite": "closed_records",
+          "test": "a_closed_record_changes_only_by_being_reversed",
+          "failure": "NeverChanges Fresh Change { flips_mark: false, makes_reversal: false, edits_amount: false, edits_line: true",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/immutable.rs",
+              "before": "    let mut relinked = owners_of_changed_rows(commit, model, view)?;\n",
+              "after": "    let mut relinked = owners_of_changed_rows(commit, model, view)?;\n    relinked.clear();\n"
+            }
+          ]
+        },
+        "line-without-a-readable-owner-is-saved": {
+          "suite": "closed_records",
+          "test": "a_closed_record_changes_only_by_being_reversed",
+          "failure": "Open Fresh Change { flips_mark: false, makes_reversal: false, edits_amount: false, edits_line: true",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/row_owners.rs",
+              "before": "                .ok_or_else(|| CommitError::EffectiveValues {\n                    key: write.key.clone(),\n                    reason: \"the record this row belongs to cannot be read\".to_owned(),\n                })?;",
+              "after": "                .unwrap_or_default();"
+            }
+          ]
+        },
+        "reversible-type-may-reopen": {
+          "suite": "reversal_states",
+          "test": "a_type_that_can_be_reversed_is_closed_from_the_start",
+          "failure": "holder: TheEvent, start: Posted, posted_is_closed: true, reopens: true",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/reversal_states.rs",
+              "before": ".all(|step| closed(&step.to) || !step.from.iter().any(closed))",
+              "after": ".all(|step| !step.to.is_empty())"
+            }
+          ]
+        },
+        "reversible-type-may-start-open": {
+          "suite": "reversal_states",
+          "test": "a_type_that_can_be_reversed_is_closed_from_the_start",
+          "failure": "holder: TheEvent, start: Either, posted_is_closed: true, reopens: false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/reversal_states.rs",
+              "before": "lifecycle.initial.iter().all(closed)",
+              "after": "lifecycle.initial.iter().any(closed)"
+            }
+          ]
+        },
+        "chain-parent-may-be-closed": {
+          "suite": "reversal_states",
+          "test": "a_type_that_can_be_reversed_is_closed_from_the_start",
+          "failure": "holder: TheChainParent, start: Nothing, posted_is_closed: false, reopens: false, never_changes: true",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/reversal_states.rs",
+              "before": "if is_chain_parent && closed {",
+              "after": "if is_chain_parent && closed && name.as_str().is_empty() {"
+            }
+          ]
+        },
+        "subtype-states-a-second-reversal": {
+          "suite": "reversal_states",
+          "test": "a_subtype_keeps_the_reversal_it_inherits",
+          "failure": "left: false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/agg_rev.rs",
+              "before": "stated.any(|(_, other)| other.event == above.name)",
+              "after": "stated.any(|(_, other)| other.event == above.name && other.event == spec.event)"
             }
           ]
         }

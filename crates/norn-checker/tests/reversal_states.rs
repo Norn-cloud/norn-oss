@@ -188,3 +188,42 @@ fn a_type_that_can_be_reversed_is_closed_from_the_start() -> Result<(), Box<dyn 
         Ok(())
     })
 }
+
+#[test]
+fn a_subtype_keeps_the_reversal_it_inherits() -> Result<(), Box<dyn Error>> {
+    check_oracle([false, true], |states_its_own| {
+        let case = Case {
+            holder: Holder::TheEvent,
+            start: Start::Nothing,
+            posted_is_closed: false,
+            reopens: false,
+            never_changes: true,
+            has_second: false,
+        };
+        let special = json!({"entityVersion": "2.0", "objectType": {"name": "books.SpecialEntry",
+            "extends": "books.Entry",
+            "links": [{"id": "takes_back", "target": "books.SpecialEntry",
+                "cardinality": {"from": "one", "to": "one"}}]},
+            "extensions": {EXTENSION_KEY: {"reversal": {"event": "books.SpecialEntry",
+                "link": "takes_back", "reversedProperty": "reversed",
+                "isReversalProperty": "is_reversal"}}}});
+        let mut held = documents(case)?;
+        if states_its_own {
+            held.pop();
+            held.push(document("books.SpecialEntry", &special)?);
+        }
+        let registry = BTreeSet::new();
+        let context = EntityArtifactSetContext {
+            registry: &registry,
+            base: &[],
+            tenant: None,
+        };
+        let found = check_artifact_set(&held, &context);
+        let refused = found.iter().any(|held| {
+            held.message
+                .contains("already has the reversal of books.Entry")
+        });
+        assert_eq!(refused, states_its_own, "{found:?}");
+        Ok(())
+    })
+}
