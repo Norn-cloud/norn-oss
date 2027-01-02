@@ -7,7 +7,7 @@ mod visibility_core;
 
 use revision_core::{LiveDocRef, live, newer, winner};
 use visibility_core::{
-    Access, DocumentBinding, better_spelling, permitted_binding, scan_settled,
+    Access, DocumentBinding, better_spelling, nearer_meaning, permitted_binding, scan_settled,
 };
 use vstd::prelude::*;
 
@@ -1181,6 +1181,149 @@ verus! {
             let i = choose |i: int| 0 <= i < left_words.len() && left_words[i] == best;
             assert(left_words[i] == best && fits(edits, limit, a, left_words[i]));
         }
+    }
+
+    pub(crate) type Closeness = spec_fn(nat, View) -> Option<int>;
+
+    spec fn whole_view(world: World, caller: Caller, key: nat) -> Option<View> {
+        if (caller.fields)(key).is_none() { seen(world, caller, key) } else { None }
+    }
+
+    spec fn ready(world: World, caller: Caller, made: spec_fn(nat) -> bool) -> bool {
+        forall |key: nat| #[trigger] whole_view(world, caller, key).is_some() ==> made(key)
+    }
+
+    spec fn offered(
+        world: World, caller: Caller, close: Closeness, floor: int, found: Seq<nat>, key: nat,
+    ) -> Option<int> {
+        match whole_view(world, caller, key) {
+            Some(view) => match close(key, view) {
+                Some(score) => if nearer_meaning(score, floor, None, true) && !found.contains(key) {
+                    Some(score)
+                } else {
+                    None
+                },
+                None => None,
+            },
+            None => None,
+        }
+    }
+
+    spec fn goes_ahead(
+        world: World, caller: Caller, close: Closeness, floor: int, found: Seq<nat>, a: nat, b: nat,
+    ) -> bool {
+        match (
+            offered(world, caller, close, floor, found, a),
+            offered(world, caller, close, floor, found, b),
+        ) {
+            (Some(one), Some(other)) => nearer_meaning(one, floor, Some(other), a < b),
+            _ => false,
+        }
+    }
+
+    spec fn is_related(
+        world: World, caller: Caller, close: Closeness, floor: int, most: nat, found: Seq<nat>, key: nat,
+    ) -> bool {
+        offered(world, caller, close, floor, found, key).is_some()
+            && !exists |ahead: Seq<nat>| #[trigger] ahead.no_duplicates() && ahead.len() == most
+                && forall |i: int| 0 <= i < ahead.len()
+                    ==> goes_ahead(world, caller, close, floor, found, #[trigger] ahead[i], key)
+    }
+
+    spec fn related(
+        world: World, caller: Caller, close: Closeness, made: spec_fn(nat) -> bool,
+        floor: int, most: nat, found: Seq<nat>,
+    ) -> Option<spec_fn(nat) -> Option<(int, u64)>> {
+        if ready(world, caller, made) {
+            Some(|key: nat| if is_related(world, caller, close, floor, most, found, key) {
+                Some((
+                    offered(world, caller, close, floor, found, key).unwrap(),
+                    whole_view(world, caller, key).unwrap().version,
+                ))
+            } else {
+                None
+            })
+        } else {
+            None
+        }
+    }
+
+    #[verifier::verify]
+    proof fn hidden_records_never_change_related_ones(
+        left: World, right: World, caller: Caller, close: Closeness,
+        left_made: spec_fn(nat) -> bool, right_made: spec_fn(nat) -> bool,
+        floor: int, most: nat, found: Seq<nat>,
+    )
+        requires
+            agree(left, right, caller),
+            ready(left, caller, left_made),
+            ready(right, caller, right_made),
+        ensures
+            related(left, caller, close, left_made, floor, most, found)
+                == related(right, caller, close, right_made, floor, most, found),
+    {
+        assert forall |key: nat| #[trigger] whole_view(left, caller, key)
+            == whole_view(right, caller, key) by {
+            assert(seen(left, caller, key) == seen(right, caller, key));
+        }
+        assert forall |key: nat| #[trigger] offered(left, caller, close, floor, found, key)
+            == offered(right, caller, close, floor, found, key) by {
+            assert(whole_view(left, caller, key) == whole_view(right, caller, key));
+        }
+        assert forall |a: nat, b: nat| #[trigger] goes_ahead(left, caller, close, floor, found, a, b)
+            == goes_ahead(right, caller, close, floor, found, a, b) by {
+            assert(offered(left, caller, close, floor, found, a)
+                == offered(right, caller, close, floor, found, a));
+            assert(offered(left, caller, close, floor, found, b)
+                == offered(right, caller, close, floor, found, b));
+        }
+        proof fn one_way(
+            a: World, b: World, caller: Caller, close: Closeness,
+            floor: int, most: nat, found: Seq<nat>, key: nat,
+        )
+            requires
+                offered(a, caller, close, floor, found, key)
+                    == offered(b, caller, close, floor, found, key),
+                forall |x: nat, y: nat| #[trigger] goes_ahead(a, caller, close, floor, found, x, y)
+                    == goes_ahead(b, caller, close, floor, found, x, y),
+                forall |x: nat, y: nat| #[trigger] goes_ahead(b, caller, close, floor, found, x, y)
+                    == goes_ahead(a, caller, close, floor, found, x, y),
+                is_related(a, caller, close, floor, most, found, key),
+            ensures is_related(b, caller, close, floor, most, found, key),
+        {
+            if exists |ahead: Seq<nat>| #[trigger] ahead.no_duplicates() && ahead.len() == most
+                && forall |i: int| 0 <= i < ahead.len()
+                    ==> goes_ahead(b, caller, close, floor, found, #[trigger] ahead[i], key)
+            {
+                let ahead = choose |ahead: Seq<nat>| #[trigger] ahead.no_duplicates() && ahead.len() == most
+                    && forall |i: int| 0 <= i < ahead.len()
+                        ==> goes_ahead(b, caller, close, floor, found, #[trigger] ahead[i], key);
+                assert forall |i: int| 0 <= i < ahead.len() implies
+                    goes_ahead(a, caller, close, floor, found, #[trigger] ahead[i], key) by {
+                    assert(goes_ahead(b, caller, close, floor, found, ahead[i], key));
+                }
+                assert(ahead.no_duplicates());
+            }
+        }
+        let one = related(left, caller, close, left_made, floor, most, found).unwrap();
+        let other = related(right, caller, close, right_made, floor, most, found).unwrap();
+        assert forall |key: nat| #[trigger] one(key) == other(key) by {
+            assert(whole_view(left, caller, key) == whole_view(right, caller, key));
+            assert(offered(left, caller, close, floor, found, key)
+                == offered(right, caller, close, floor, found, key));
+            assert forall |x: nat, y: nat| #[trigger] goes_ahead(right, caller, close, floor, found, x, y)
+                == goes_ahead(left, caller, close, floor, found, x, y) by {
+                assert(goes_ahead(left, caller, close, floor, found, x, y)
+                    == goes_ahead(right, caller, close, floor, found, x, y));
+            }
+            if is_related(left, caller, close, floor, most, found, key) {
+                one_way(left, right, caller, close, floor, most, found, key);
+            }
+            if is_related(right, caller, close, floor, most, found, key) {
+                one_way(right, left, caller, close, floor, most, found, key);
+            }
+        }
+        assert(one =~= other);
     }
 
     #[verifier::verify]

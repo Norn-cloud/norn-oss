@@ -9,6 +9,7 @@ const AUTHORITY: &str = "crates/norn-api/src/runtime/disclosure.rs";
 const CACHE: &str = "crates/norn-cell-rivet/src/disclosure_cache.rs";
 const ACCESS: &str = "crates/norn-cell-rivet/src/access.rs";
 const ACTOR: &str = "crates/norn-cell-rivet/src/search_actor.rs";
+const MEANING: &str = "crates/norn-cell-rivet/src/meaning.rs";
 const FOLLOW: &str = "crates/norn-cell-rivet/src/search_follow.rs";
 const FIELDS: &str = "crates/norn-cell/src/search/types.rs";
 
@@ -822,17 +823,7 @@ fn is_query_vector_rejection(stmt: &syn::Stmt) -> bool {
     let syn::Stmt::Expr(syn::Expr::If(branch), None) = stmt else {
         return false;
     };
-    let syn::Expr::Binary(condition) = branch.cond.as_ref() else {
-        return false;
-    };
-    if !matches!(condition.op, syn::BinOp::And(_)) {
-        return false;
-    }
-    let matches_query_mode = matches!(condition.left.as_ref(), syn::Expr::Macro(macro_call)
-        if macro_call.mac.path.is_ident("matches")
-            && macro_call.mac.tokens.to_string().replace(' ', "")
-                == "query.mode,SearchMode::Vector|SearchMode::HybridRrf");
-    let vector_present = matches!(condition.right.as_ref(), syn::Expr::MethodCall(check)
+    let vector_present = matches!(branch.cond.as_ref(), syn::Expr::MethodCall(check)
         if check.method == "is_some" && check.args.is_empty()
             && matches!(check.receiver.as_ref(), syn::Expr::Field(field)
                 if matches!(field.base.as_ref(), syn::Expr::Path(path) if path.path.is_ident("query"))
@@ -849,7 +840,7 @@ fn is_query_vector_rejection(stmt: &syn::Stmt) -> bool {
                             if path.path.segments.iter().map(|segment| &segment.ident)
                                 .eq(["SearchError", "PinMismatch"])))))
         && branch.else_branch.is_none();
-    matches_query_mode && vector_present && refusal
+    vector_present && refusal
 }
 
 struct ManifestLoads {
@@ -888,9 +879,10 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
     pub async fn governed_query(
         &self,
         query: &SearchQuery,
+        meant: Option<&[i16]>,
         headers: &http::HeaderMap,
         pass: SearchPass,
-    ) -> Result<SearchResponse, SearchError> {}
+    ) -> Result<GovernedAnswer, SearchError> {}
 }",
         )
         .is_some_and(|block| {
@@ -914,14 +906,25 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
             Some(held) => held,
             None => self.disclose(&snapshot, headers, stamp).await?,
         };
-        let (response, skipped) = if query.mode == SearchMode::Trigram {
+        let (words, skipped) = if query.mode == SearchMode::Trigram {
             let visibility = readership.disclosures.visible(query);
             snapshot.find_substring(self, &visibility, query).await?
         } else {
             snapshot.answer(self, &readership.records, query).await?
         };
         self.record_wand_skips(skipped);
-        Ok(response)
+        let related = match meant {
+            Some(meant) => {
+                self.related(&snapshot, &readership, query, meant, &words.hits)
+                    .await?
+            }
+            None => None,
+        };
+        Ok(GovernedAnswer {
+            words,
+            related,
+            meaning: None,
+        })
     }"#,
                 )
         })
@@ -943,10 +946,16 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         let docs = snapshot.stored_fields(self, locations).await?;
         let disclosures = Disclosures::gather(readable, &docs);
         let records = snapshot.readable(disclosures.whole());
-        let weight = disclosures.weight().saturating_add(records.size());
+        let live = snapshot.live_records();
+        let texts = self.meanings.texts(&live, &docs, &disclosures.whole());
+        let weight = texts.iter().fold(
+            disclosures.weight().saturating_add(records.size()),
+            |sum, text| sum.saturating_add(text.size()),
+        );
         let readership = Arc::new(Readership {
             disclosures,
             records,
+            texts,
         });
         self.disclosures
             .insert(Stamp { authority, ..asked }, weight, &readership);
@@ -974,6 +983,107 @@ fn binds_followed_changes(file: &syn::File) -> bool {
         )
 }
 
+fn binds_related(file: &syn::File) -> bool {
+    imports_only(file, "related", &[&["norn_cell", "search"]])
+        && same_method(
+            file,
+            "impl Meanings {
+    pub(crate) fn texts(
+        &self,
+        live: &BTreeMap<(String, String), LiveDocRef>,
+        docs: &BTreeMap<(usize, u32), StoredDocFields>,
+        whole: &VisibilitySet,
+    ) -> Vec<ReadText> {
+        let Some(endpoint) = &self.endpoint else {
+            return Vec::new();
+        };
+        live.iter()
+            .filter(|(name, _)| whole.permits_key(name))
+            .filter_map(|(name, live)| {
+                let place = (live.segment_idx, live.doc_id);
+                let text = text_of(docs.get(&place)?)?;
+                Some(ReadText {
+                    place,
+                    object_type: name.0.clone(),
+                    object_id: name.1.clone(),
+                    version: live.version,
+                    key: key_of(endpoint.pin(), name, &text),
+                })
+            })
+            .collect()
+    }
+}",
+        )
+        && same_method(
+            file,
+            "impl SearchActorService {
+    pub(crate) async fn related(
+        &self,
+        snapshot: &SearchSnapshot<'_>,
+        readership: &Readership,
+        query: &SearchQuery,
+        meant: &[i16],
+        found: &[SearchHit],
+    ) -> Result<Option<Vec<SearchHit>>, SearchError> {
+        let Some(endpoint) = &self.meanings.endpoint else {
+            return Ok(None);
+        };
+        let Ok(table) = self.meaning_table(endpoint).await else {
+            return Ok(None);
+        };
+        let matching = if query.filters.is_empty() {
+            None
+        } else {
+            let whole = readership.disclosures.whole();
+            Some(snapshot.matching_records(self, &whole, query).await?)
+        };
+        let readable = readership
+            .texts
+            .iter()
+            .filter(|text| matching.as_ref().is_none_or(|it| it.contains(&text.place)))
+            .map(|text| ReadableText {
+                object_type: &text.object_type,
+                object_id: &text.object_id,
+                version: text.version,
+                meaning: match table.vectors.get(&text.key) {
+                    None => HeldMeaning::Missing,
+                    Some(None) => HeldMeaning::Refused,
+                    Some(Some(vector)) => HeldMeaning::Vector(vector),
+                },
+            });
+        Ok(related(
+            meant,
+            endpoint.floor(),
+            MOST_RELATED,
+            readable,
+            found,
+        ))
+    }
+}",
+        )
+        && exact(
+            file,
+            "text_of",
+            r#"{
+    let values: Vec<&str> = fields.text_fields.values().map(String::as_str).collect();
+    let text: String = values.join("\n").trim().chars().take(MOST_TEXT).collect();
+    (!text.is_empty()).then_some(text)
+}"#,
+        )
+        && exact(
+            file,
+            "key_of",
+            "{
+    let mut hash = Sha256::new();
+    for part in [pin, object_type, object_id, text] {
+        hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.finalize().into()
+}",
+        )
+}
+
 fn binds_pass_after_following(file: &syn::File) -> bool {
     owned_body(
         file,
@@ -989,7 +1099,11 @@ fn binds_pass_after_following(file: &syn::File) -> bool {
         ends_with(
             block,
             r#"{
-        if let Err(behind) = self.turns.caught_up(&self.service).await {
+        let (followed, meant) = tokio::join!(
+            self.turns.caught_up(&self.service),
+            self.service.asked_meaning(&req)
+        );
+        if let Err(behind) = followed {
             let (code, message) = match behind {
                 Behind::StillCatchingUp => ("search.catching_up", CATCHING_UP),
                 Behind::Failed => (
@@ -1003,8 +1117,9 @@ fn binds_pass_after_following(file: &syn::File) -> bool {
             Ok(pass) => pass,
             Err(refused) => return Ok((*refused).into()),
         };
-        let answer = self.service.handle_http(req, pass).await;
+        let answer = self.service.handle_http(req, meant, pass).await;
         self.turns.merge_later(&self.service);
+        self.turns.fill_later(&self.service);
         Ok(answer.into())
     }"#,
         )
@@ -1052,6 +1167,13 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "read the caller's authority after the index has caught up, and answer under that authority",
         );
     }
+    if !binds_related(&parse(root, MEANING)?) {
+        fail(
+            findings,
+            "actor related records",
+            "offer as related only records the caller reads whole, each by the vector of its own text",
+        );
+    }
     if !binds_disclosed_record(&parse(root, ACCESS)?) {
         fail(
             findings,
@@ -1083,7 +1205,7 @@ mod tests {
         binds_admission, binds_admission_answer, binds_authority_digest, binds_disclosed_locations,
         binds_disclosed_record, binds_fields, binds_followed_changes, binds_kept_disclosures,
         binds_kept_size, binds_pass_after_following, binds_projection_batch,
-        binds_projection_request, binds_reuse,
+        binds_projection_request, binds_related, binds_reuse,
     };
 
     fn rejects(source: &str, check: fn(&syn::File) -> bool, changes: &[(&str, &str)]) {
@@ -1302,8 +1424,8 @@ mod tests {
             binds_pass_after_following,
             &[
                 (
-                    "self.turns.caught_up(&self.service).await",
-                    "Ok::<(), Behind>(())",
+                    "self.turns.caught_up(&self.service)",
+                    "std::future::ready(Ok::<(), Behind>(()))",
                 ),
                 (
                     "crate::access::search_pass(&self.service.scope, req.headers()).await",
@@ -1313,6 +1435,32 @@ mod tests {
                     "Err(refused) => return Ok((*refused).into()),\n        };\n        let answer",
                     "Err(_) => pass,\n        };\n        let answer",
                 ),
+            ],
+        );
+    }
+
+    #[test]
+    fn related_records_are_read_whole_and_found_by_their_own_text() {
+        rejects(
+            include_str!("../../../../../../crates/norn-cell-rivet/src/meaning.rs"),
+            binds_related,
+            &[
+                ("whole.permits_key(name)", "true"),
+                ("docs.get(&place)?", "docs.values().next()?"),
+                (
+                    "key: key_of(endpoint.pin(), name, &text)",
+                    "key: key_of(endpoint.pin(), other, &text)",
+                ),
+                (
+                    "[pin, object_type, object_id, text]",
+                    "[pin, object_type, text]",
+                ),
+                (
+                    "None => HeldMeaning::Missing",
+                    "None => HeldMeaning::Refused",
+                ),
+                ("it.contains(&text.place)", "true"),
+                ("endpoint.floor()", "0"),
             ],
         );
     }
@@ -1466,18 +1614,15 @@ mod tests {
             binds_disclosed_locations,
             &[
                 (
-                    "        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)",
-                    "        let ignored = self.load_manifest().await?; if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)",
+                    "        if query.vector.is_some() {",
+                    "        let ignored = self.load_manifest().await?; if query.vector.is_some() {",
                 ),
+                ("if query.vector.is_some()", "if query.text.is_some()"),
+                ("query, meant, &words.hits", "query, meant, &[]"),
                 (
-                    "SearchMode::Vector | SearchMode::HybridRrf",
-                    "SearchMode::Vector",
+                    "&live, &docs, &disclosures.whole()",
+                    "&live, &docs, &everyone",
                 ),
-                (
-                    "SearchMode::Vector | SearchMode::HybridRrf",
-                    "SearchMode::HybridRrf",
-                ),
-                ("&& query.vector.is_some()", "&& true"),
                 (
                     "crate::access::search_disclosures(",
                     "cache::search_disclosures(",
@@ -1513,8 +1658,8 @@ mod tests {
                     "SearchSnapshot::open(self, other)",
                 ),
                 (
-                    "pass: SearchPass,\n    ) -> Result<SearchResponse",
-                    "other: SearchPass,\n    ) -> Result<SearchResponse",
+                    "pass: SearchPass,\n    ) -> Result<GovernedAnswer",
+                    "other: SearchPass,\n    ) -> Result<GovernedAnswer",
                 ),
                 ("impl SearchActorService {", "struct Other; impl Other {"),
                 (".saturating_add(records.size())", ""),

@@ -70,8 +70,9 @@ export async function routeIntent(binding:IntentBinding, draft:Draft, actions:re
       analysis.status === "stale" ? "Report is stale" : "Report unavailable"
     return {matches:[],analysis,prompt}
   }
-  const matches = draft.conflict ? [] : await rankedDirectory(rows,draft.query,
+  const found = draft.conflict ? {matches:[]} : await rankedDirectory(rows,draft.query,
     binding.searchEnabled ? binding.request : undefined,signal)
+  const {matches} = found
   signal.throwIfAborted()
   const ambiguous = draft.conflict || (!draft.action && draft.text.trim() && !draft.text.trim().startsWith("@"))
   if (binding.classifierEnabled && actions.length && (attachment || ambiguous)) {
@@ -86,11 +87,11 @@ export async function routeIntent(binding:IntentBinding, draft:Draft, actions:re
     if (suggestion) {
       const extraction:Awaited<ReturnType<typeof clairic>> | undefined = result.extraction
       const summary = extraction?.evidence.fields.map(field => field.label+" "+field.value) ?? []
-      return {matches,suggestion:suggestion.id,extraction,
-        prompt:["Suggested action",suggestion.phrases[0],...summary].join(" · ")}
+      return {matches,corrected:found.corrected,suggestion:suggestion.id,extraction,
+        prompt:[...found.prompt ? [found.prompt] : [],"Suggested action",suggestion.phrases[0],...summary].join(" · ")}
     }
   }
-  return {matches}
+  return {...found}
 }
 
 type Scalar = "text" | "number" | "date" | "time" | "datetime" | "duration"

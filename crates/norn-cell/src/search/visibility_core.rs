@@ -350,6 +350,15 @@ verus! {
         }
     }
 
+    pub open spec fn nearer_meaning(
+        found: int, floor: int, best: Option<int>, earlier: bool,
+    ) -> bool {
+        found >= floor && match best {
+            Some(best) => found > best || (found == best && earlier),
+            None => true,
+        }
+    }
+
     pub open spec fn permitted_binding(
         access: Access,
         predicate_visible: bool,
@@ -619,6 +628,28 @@ pub(crate) const fn prefers_spelling(
             edits < fewest
                 || (edits == fewest && (readable > most || (readable == most && earlier)))
         }
+        None => true,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == nearer_meaning(found as int, floor as int, match best {
+        Some(best) => Some(best as int),
+        None => None,
+    }, earlier),
+    found < floor ==> !result,
+))]
+pub(crate) const fn closer_meaning(
+    found: i64,
+    floor: i64,
+    best: Option<i64>,
+    earlier: bool,
+) -> bool {
+    if found < floor {
+        return false;
+    }
+    match best {
+        Some(best) => found > best || (found == best && earlier),
         None => true,
     }
 }

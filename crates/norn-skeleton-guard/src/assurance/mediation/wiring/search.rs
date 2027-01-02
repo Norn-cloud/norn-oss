@@ -1943,7 +1943,18 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
         && !slice_mutates_corpus(stmts, bind_idx.saturating_add(1), last_idx, &returned)
 }
 
-const ENGINE_METHODS: [&str; 12] = [
+const ENGINE_METHODS: [&str; 13] = [
+    "impl<'a> SearchSnapshot<'a> {
+    pub async fn matching_records<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<BTreeSet<Place>, SearchError> {
+        let corpus = self.matching_corpus(host, visibility, query).await?;
+        Ok(corpus.by_location.keys().copied().collect())
+    }
+}",
     "impl<'a> SearchSnapshot<'a> {
     pub fn readable<V: Deref<Target = VisibilitySet>>(&self, visibility: V) -> ReadableRecords<V> {
         let whole_records = SearchQuery {
@@ -2184,8 +2195,10 @@ const ENGINE_METHODS: [&str; 12] = [
         let readable = self.readable_counts(host, allowed, &words).await?;
         let mut kept: BTreeMap<String, u32> = BTreeMap::new();
         let mut corrections = Vec::new();
+        let mut left = MOST_WORDS_LOOKED_UP;
         for ((word, times), readable) in asked.into_iter().zip(readable) {
-            let read_as = if readable == 0 {
+            let read_as = if readable == 0 && left > 0 {
+                left = left.saturating_sub(1);
                 self.nearest_word(host, allowed, &word).await?
             } else {
                 None

@@ -1,6 +1,5 @@
 import { LIVE_CHANGES_PROTOCOL } from "@norn/sdk/live"
 import { followStudio, type LiveScope, type VisibleRead } from "../exact/studio-live-stream.ts"
-import { embeddingPin } from "../exact/lookup.ts"
 import type { LiveGrant } from "./live-gateway.ts"
 
 export function studioEvents(grant: LiveGrant, scope: LiveScope, reads: VisibleRead[], signal: AbortSignal) {
@@ -76,39 +75,45 @@ export function studioEvents(grant: LiveGrant, scope: LiveScope, reads: VisibleR
   return new Response(body, {headers:{"content-type":"text/event-stream","cache-control":"no-store","x-accel-buffering":"no"}})
 }
 
-export type EmbedQuery = (text:string, pin:typeof embeddingPin) => Promise<readonly number[]>
-
 export async function searchDirectory(bytes: Uint8Array, send: (body: string) => Promise<Response>,
-  allowed: (path: string) => boolean, current: () => Promise<boolean>, embed?:EmbedQuery) {
+  allowed: (path: string) => boolean, current: () => Promise<boolean>) {
   const request = await new Response(new TextDecoder().decode(bytes)).json().catch(() => null)
   const text = request?.text
   if (typeof text !== "string" || !text.trim() || text.length > 200) return new Response(null, {status:400})
-  const pin = request.embedding
-  if (pin?.model_id !== embeddingPin.model_id || pin.dims !== embeddingPin.dims || pin.metric !== embeddingPin.metric)
-    return new Response(null,{status:400})
-  if (embed && !await current()) return new Response(null,{status:409})
-  const vector = await embed?.(text,embeddingPin).catch(() => undefined)
-  if (vector && (!Array.isArray(vector) || vector.length !== embeddingPin.dims ||
-      !Array.from(vector).every(n => typeof n === "number" && Number.isFinite(Math.fround(n))) ||
-      !vector.some(n => Math.fround(n) !== 0))) return new Response(null,{status:503})
-  if (embed && !await current()) return new Response(null,{status:409})
-  const response = await send(JSON.stringify({embedding:embeddingPin,query:{
-    mode:"hybrid_rrf", text, vector, substring:text.length >= 3 ? text : null, filters:[], top_k:24, include_snippets:false,
+  const response = await send(JSON.stringify({by_meaning:true,query:{
+    mode:"hybrid_rrf", text, substring:text.length >= 3 ? text : null, filters:[], top_k:24, include_snippets:false, fix_typos:true,
   }})).catch(() => null)
   if (!response?.ok) return new Response(null, {status:response?.status ?? 503})
   const result = await response.json().catch(() => null)
   if (!Array.isArray(result?.hits) || result.hits.length > 24 ||
-      Object.keys(result).some(key => key !== "hits" && key !== "total_hits")) return new Response(null, {status:503})
-  const hits = result.hits.flatMap((hit: Record<string,unknown>) => {
+      Object.keys(result).some(key => !["hits","total_hits","corrections","related","meaning"].includes(key))) return new Response(null, {status:503})
+  const fixes = result.corrections ?? []
+  if (!Array.isArray(fixes) || fixes.length > 32 || fixes.some(fix => !record(fix) || Object.keys(fix).length !== 2 ||
+      typeof fix.word !== "string" || typeof fix.read_as !== "string" || !fix.read_as)) return new Response(null, {status:503})
+  const close = result.related ?? []
+  if (!Array.isArray(close) || close.length > 5) return new Response(null, {status:503})
+  const disclosed = (hit: Record<string,unknown>) => {
     const {object_type:type, object_id:id, version} = hit ?? {}
     if (Object.keys(hit ?? {}).some(key => !["object_type","object_id","version","score","snippet"].includes(key)) ||
       typeof type !== "string" || !/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type) ||
       typeof id !== "string" || !id || !Number.isSafeInteger(version) || Number(version) < 1 ||
       !allowed("/v1/objects/" + type)) return []
     return [{type, id, version}]
-  })
+  }
+  const hits = result.hits.flatMap(disclosed)
+  const related = close.flatMap(disclosed)
+  const inScope = await Promise.all(fixes.map(async fix => {
+    if (/^ال.{3}/u.test(fix.read_as)) return false
+    const reply = await send(JSON.stringify({query:{
+      mode:"bm25_wand", text:fix.read_as, filters:[], top_k:24, include_snippets:false,
+    }})).catch(() => null)
+    const found = reply?.ok ? await reply.json().catch(() => null) : null
+    return Array.isArray(found?.hits) && found.hits.some((hit:unknown) =>
+      record(hit) && typeof hit.object_type === "string" && allowed("/v1/objects/" + hit.object_type))
+  }))
+  const admitted = fixes.length > 0 && inScope.every(Boolean)
   if (!await current()) return new Response(null, {status:409})
-  return Response.json({hits}, {headers:{"cache-control":"no-store"}})
+  return Response.json({hits, ...(related.length ? {related} : {}), ...(admitted ? {corrections:fixes} : {})}, {headers:{"cache-control":"no-store"}})
 }
 
 function record(input:unknown): input is Record<string,unknown> {

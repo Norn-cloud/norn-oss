@@ -26,6 +26,7 @@ use super::typos::Speller;
 use super::visibility_core::prefers_spelling;
 
 const LARGEST_KEY_BATCH: usize = 1 << 20;
+const MOST_WORDS_LOOKED_UP: usize = 32;
 const MOST_KEYS_AT_ONCE: usize = 256;
 
 type Key = (String, String);
@@ -349,6 +350,16 @@ impl<'a> SearchSnapshot<'a> {
         Ok((response, found.skipped))
     }
 
+    pub async fn matching_records<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<BTreeSet<Place>, SearchError> {
+        let corpus = self.matching_corpus(host, visibility, query).await?;
+        Ok(corpus.by_location.keys().copied().collect())
+    }
+
     async fn matching_corpus<H: SegmentHost>(
         &self,
         host: &H,
@@ -504,8 +515,10 @@ impl<'a> SearchSnapshot<'a> {
         let readable = self.readable_counts(host, allowed, &words).await?;
         let mut kept: BTreeMap<String, u32> = BTreeMap::new();
         let mut corrections = Vec::new();
+        let mut left = MOST_WORDS_LOOKED_UP;
         for ((word, times), readable) in asked.into_iter().zip(readable) {
-            let read_as = if readable == 0 {
+            let read_as = if readable == 0 && left > 0 {
+                left = left.saturating_sub(1);
                 self.nearest_word(host, allowed, &word).await?
             } else {
                 None
