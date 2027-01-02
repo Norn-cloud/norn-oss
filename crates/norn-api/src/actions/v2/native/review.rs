@@ -7,7 +7,6 @@ use norn_cell::{
     ActionSight, CellError, MAIN_WORLD, RefusedAcceptance, SealBinding, SealPurpose, ShownSeal,
     engine::SqlEngine,
 };
-use norn_ir::ActionRoot;
 use norn_ir::provenance::FactRef;
 use norn_kernel::action_commit::v2_exec::review::{
     Accepted as AcceptedContent, Finding, Proposal, Stopped, accept_stored, evidence_state,
@@ -16,7 +15,7 @@ use norn_kernel::action_commit::v2_exec::review::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::actions::{MAX_ACTION_BODY_BYTES, confidential};
+use crate::actions::{MAX_ACTION_BODY_BYTES, confidential, timers::V2ActionDecl};
 use crate::authz::{
     AccessRequest, KernelAuthorizer, Operation, ReadCapability, RefusalDetailRequest,
 };
@@ -110,7 +109,7 @@ fn sight<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,
     reader: &str,
-    action: &ActionRoot,
+    declared: Option<&V2ActionDecl>,
     (evidence, opened): (&FactRef, BTreeMap<String, bool>),
     (proposal, versions): (&Proposal, &[u64]),
 ) -> ActionSight {
@@ -124,7 +123,7 @@ fn sight<E: SqlEngine>(
         .map(str::to_owned)
         .zip(versions.iter().copied())
         .collect();
-    let records = super::subjects(cell, action, &ids)
+    let records = super::subjects(cell, declared, &ids)
         .and_then(|mut subjects| {
             subjects.push(crate::seen::Subject {
                 binding: EVIDENCE.to_owned(),
@@ -485,7 +484,7 @@ fn review<E: SqlEngine>(
             host,
             &cell,
             &reader,
-            action,
+            artifact.declaration()?,
             (
                 &request.evidence,
                 protected

@@ -79,12 +79,12 @@ struct V2ActionExt {
 }
 
 #[derive(Deserialize)]
-struct V2ActionDecl {
-    contract: ActionContractV2,
+pub(super) struct V2ActionDecl {
+    pub(super) contract: ActionContractV2,
     #[serde(default)]
     slice: Vec<SliceDeclaration>,
     #[serde(default)]
-    writes: Vec<V2Write>,
+    pub(super) writes: Vec<V2Write>,
     #[serde(default)]
     timezone: Option<String>,
     #[serde(default)]
@@ -92,9 +92,9 @@ struct V2ActionDecl {
 }
 
 #[derive(Deserialize)]
-struct V2Write {
-    binding: String,
-    property: PropertyId,
+pub(super) struct V2Write {
+    pub(super) binding: String,
+    pub(super) property: PropertyId,
 }
 
 pub(crate) struct RetainedActions {
@@ -111,6 +111,7 @@ pub(super) struct RetainedAction {
     pub(super) version: String,
     artifact: Box<RawValue>,
     root: OnceLock<Box<ActionRoot>>,
+    declaration: OnceLock<Option<Box<V2ActionDecl>>>,
 }
 
 impl RetainedAction {
@@ -124,6 +125,7 @@ impl RetainedAction {
             version: envelope.version,
             artifact,
             root: OnceLock::new(),
+            declaration: OnceLock::new(),
         };
         Ok((action_id, retained))
     }
@@ -138,6 +140,14 @@ impl RetainedAction {
             .ok_or_else(|| Refusal::host("the installed action is missing"))?;
         let root = Box::new(action_root(&envelope)?);
         Ok(self.root.get_or_init(|| root))
+    }
+
+    pub(super) fn declaration(&self) -> Result<Option<&V2ActionDecl>, Refusal> {
+        let root = self.root()?;
+        let kept = self
+            .declaration
+            .get_or_init(|| v2_declaration(root).map(Box::new));
+        Ok(kept.as_deref())
     }
 }
 
@@ -201,14 +211,11 @@ pub(super) struct Existing {
     pub(super) written: Vec<String>,
 }
 
-pub(super) fn existing_bindings(action: &ActionRoot) -> Vec<Existing> {
-    let Some(decl) = v2_declaration(action) else {
-        return Vec::new();
-    };
+pub(super) fn existing_bindings(decl: &V2ActionDecl) -> Vec<Existing> {
     let (slice, writes) = (&decl.slice, &decl.writes);
     decl.contract
         .bindings
-        .into_iter()
+        .iter()
         .filter(|binding| binding.mode != BindingMode::Produce)
         .map(|binding| Existing {
             link: slice.iter().find_map(|entry| match &entry.key {
@@ -229,8 +236,8 @@ pub(super) fn existing_bindings(action: &ActionRoot) -> Vec<Existing> {
                 .filter(|write| write.binding == binding.name)
                 .map(|write| write.property.as_str().to_owned())
                 .collect(),
-            object_type: binding.object_type.0,
-            binding: binding.name,
+            object_type: binding.object_type.0.clone(),
+            binding: binding.name.clone(),
         })
         .collect()
 }

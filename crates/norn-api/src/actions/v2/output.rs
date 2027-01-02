@@ -4,34 +4,13 @@ use norn_cell::{MAIN_WORLD, Receipt, engine::SqlEngine};
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::{ActionCall, ActionCallRecord, action_commit::v2_exec::V2Policy};
-use serde::Deserialize;
 
 use crate::{
+    actions::timers::V2ActionDecl,
     host::{ActionCell, DevHost},
     object_routes::row_readable,
     policy::PolicyObjectAccess,
 };
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Extension {
-    action: Declaration,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Declaration {
-    contract: ActionContractV2,
-    #[serde(default)]
-    writes: Vec<Write>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Write {
-    binding: String,
-    property: String,
-}
 
 fn ids(record: &ActionCallRecord, contract: &ActionContractV2) -> Option<BTreeMap<String, String>> {
     let input = record.effective_input.as_ref().unwrap_or(&record.input);
@@ -75,13 +54,13 @@ fn unmarked(property: &str, historical: &Markings, current: &Markings) -> bool {
         .all(|snapshot| snapshot.get(property).is_some_and(Vec::is_empty))
 }
 
-fn write_properties(declaration: &Declaration) -> BTreeMap<String, BTreeSet<String>> {
+fn write_properties(declaration: &V2ActionDecl) -> BTreeMap<String, BTreeSet<String>> {
     let mut properties = BTreeMap::<String, BTreeSet<String>>::new();
     for write in &declaration.writes {
         properties
             .entry(write.binding.clone())
             .or_default()
-            .insert(write.property.clone());
+            .insert(write.property.as_str().to_owned());
     }
     properties
 }
@@ -89,21 +68,15 @@ fn write_properties(declaration: &Declaration) -> BTreeMap<String, BTreeSet<Stri
 pub(super) fn project<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,
-    call: &ActionCall<'_>,
+    (call, declared): (&ActionCall<'_>, Option<&V2ActionDecl>),
     record: &ActionCallRecord,
     receipt: &Receipt,
     policy: &V2Policy,
 ) -> RuntimeValue {
-    let Some(extension) = call
-        .action
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION))
-        .and_then(|value| value.decode::<Extension>().ok())
-    else {
+    let Some(declared) = declared else {
         return RuntimeValue::Object(BTreeMap::new());
     };
-    let Some(ids) = ids(record, &extension.action.contract) else {
+    let Some(ids) = ids(record, &declared.contract) else {
         return RuntimeValue::Object(BTreeMap::new());
     };
     let access = PolicyObjectAccess;
@@ -112,7 +85,7 @@ pub(super) fn project<E: SqlEngine>(
     }
     let reader = cell.owner().read();
     let mut bindings = BTreeMap::new();
-    for binding in &extension.action.contract.bindings {
+    for binding in &declared.contract.bindings {
         bindings.insert(binding.name.as_str(), binding);
     }
     let mut receipt_rows = BTreeMap::new();
@@ -128,7 +101,7 @@ pub(super) fn project<E: SqlEngine>(
     }
     let mut output = RuntimeObject::new();
 
-    for (binding_name, properties) in write_properties(&extension.action) {
+    for (binding_name, properties) in write_properties(declared) {
         let Some(binding) = bindings.get(binding_name.as_str()) else {
             continue;
         };
