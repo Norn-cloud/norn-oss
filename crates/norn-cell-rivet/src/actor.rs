@@ -542,7 +542,7 @@ impl CellActor {
             return into_rivet_response(refused).into();
         }
         let frozen = match self
-            .holds_fork_still(ctx, main, &scope, &http_req, actor.map(Arc::as_ref))
+            .holds_fork_still(ctx, main, &scope, &http_req, asked_by.as_ref())
             .await
         {
             Ok(frozen) => frozen,

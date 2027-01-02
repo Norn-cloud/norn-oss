@@ -4,7 +4,7 @@ use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::promotion::{
     CHANGE_CLOSED, Change, Decision, Findings, Installer, NEEDS_APPROVAL, NEEDS_FRESH_REVIEW,
-    NOT_INDEPENDENT, Rule, Subject, Terms, UNKNOWN_CHANGE,
+    NOT_INDEPENDENT, Review, Rule, Subject, Terms, UNKNOWN_CHANGE,
 };
 use norn_cell::store::DefinitionSnapshot;
 use norn_cell::{CellError, HostReader, LedgerHead};
@@ -403,7 +403,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             .filter(|actor| actor.is_valid())
             .ok_or_else(read_denied)?;
         self.may_change_definitions(scope, Some(actor))?;
-        if self.host().cell()?.owner().fork_pin().is_some() {
+        let admitted = with_actor(Some(actor), || self.host().cell())?;
+        if admitted.owner().fork_pin().is_some() {
             return Err(Refusal::from_cell_error(&CellError::WorldPerformForbidden));
         }
         Ok(actor)
@@ -658,29 +659,46 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: &LocalActor,
         change: &Change,
     ) -> Result<DefinitionsChangeState, Refusal> {
-        let plan = match (&change.review, &change.submission) {
-            (Some(review), None) => Some(review.plan.clone()),
-            (Some(_), Some(body)) if change.decision == Decision::Pending => {
-                let turn = self
-                    .changes
-                    .within(crate::runtime::PLAN_WAIT)
-                    .ok_or_else(busy)?;
-                let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-                let (plan, _set, _impact) = with_actor(Some(actor), || {
-                    review_definitions(
-                        self.host(),
-                        scope,
-                        Some(&actor.user_id),
-                        body,
-                        self.clock_ms(),
-                        &turn,
-                    )
-                })?;
-                Some(serde_json::to_value(&plan).map_err(Refusal::host)?)
-            }
-            (Some(_), Some(_)) | (None, _) => None,
+        let (Some(review), Decision::Pending) = (&change.review, change.decision) else {
+            return Ok(state_of(change, None));
         };
-        Ok(state_of(change, plan))
+        let Some(body) = &change.submission else {
+            return Ok(state_of(change, Some(review.plan.clone())));
+        };
+        let plan = self.still_as_reviewed(scope, actor, (body, review))?;
+        let stale = plan.is_none();
+        let mut state = state_of(change, plan);
+        if stale {
+            state.terms = None;
+        }
+        Ok(state)
+    }
+
+    fn still_as_reviewed(
+        &self,
+        scope: &ScopeQuery,
+        actor: &LocalActor,
+        (body, review): (&str, &Review),
+    ) -> Result<Option<Value>, Refusal> {
+        let turn = self
+            .changes
+            .within(crate::runtime::PLAN_WAIT)
+            .ok_or_else(busy)?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (plan, _set, impact) = with_actor(Some(actor), || {
+            review_definitions(
+                self.host(),
+                scope,
+                Some(&actor.user_id),
+                body,
+                self.clock_ms(),
+                &turn,
+            )
+        })?;
+        if plan.receipt_sha256 != review.candidate || impact != review.impact {
+            return Ok(None);
+        }
+        serde_json::to_value(&plan).map(Some).map_err(Refusal::host)
     }
 
     #[doc = "`pub fn approve_change(&self, scope: &ScopeQuery, actor: Option<&LocalActor>, body: &str) -> Result<DefinitionsChangeState, Refusal>`\n\n# Errors\n\n`Result<DefinitionsChangeState, Refusal>`"]
@@ -694,6 +712,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         let asked: DefinitionsApproval = read(body)?;
         if !human(actor) {
             return Err(told(&CellError::ComputeRefused(NOT_INDEPENDENT)));
+        }
+        let held = self.change_named(&asked.operation)?;
+        if held.decision == Decision::Pending
+            && let (Some(body), Some(review)) = (&held.submission, &held.review)
+            && self
+                .still_as_reviewed(scope, actor, (body, review))?
+                .is_none()
+        {
+            return Err(told(&CellError::ComputeRefused(NEEDS_FRESH_REVIEW)));
         }
         let change = self
             .host()

@@ -6,7 +6,8 @@ use norn_api::definition_changes::{
 };
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
-use norn_api::{HttpRequest, HttpResponse, LocalActor};
+use norn_api::signed_in::SignedIn;
+use norn_api::{HttpRequest, HttpResponse};
 use rivetkit::client::GetOptions;
 use rivetkit::client::handle::ActorHandle;
 use rivetkit::{Ctx, Request, Response};
@@ -163,19 +164,22 @@ impl CellActor {
         main: &MainExecution,
         scope: &CellScope,
         request: &HttpRequest,
-        actor: Option<&LocalActor>,
+        asked_by: Option<&SignedIn>,
     ) -> Result<Option<(String, FrozenFork)>, Box<HttpResponse>> {
         if !proposes(request) {
             return Ok(None);
         }
+        let Some(who) = asked_by else {
+            return Err(Box::new(refused(&norn_api::authz::read_denied())));
+        };
         let gone = |_gone| Box::new(unavailable_response("cell worker unavailable"));
         let refusing = |refusal: Refusal| Box::new(refused(&refusal));
-        let (home, sent, person) = (scope.clone(), request.clone(), actor.cloned());
+        let (home, sent, asking) = (scope.clone(), request.clone(), who.clone());
         let world = self
             .cell
             .call(move |slot| {
                 let runtime = runtime_on_slot(slot, home, now_ms())?;
-                runtime.world_to_promote(&sent, person.as_ref())
+                asking.ask(|actor| runtime.world_to_promote(&sent, actor))
             })
             .await
             .map_err(gone)?
@@ -199,12 +203,12 @@ impl CellActor {
                 "name a fork that is ready",
             )));
         };
-        let (home, sent, person) = (scope.clone(), request.clone(), actor.cloned());
+        let (home, sent, asking) = (scope.clone(), request.clone(), who.clone());
         let change = self
             .cell
             .call(move |slot| {
                 let runtime = runtime_on_slot(slot, home, now_ms())?;
-                runtime.keep_proposal(&sent, person.as_ref())
+                asking.ask(|actor| runtime.keep_proposal(&sent, actor))
             })
             .await
             .map_err(gone)?

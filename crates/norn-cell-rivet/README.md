@@ -289,7 +289,7 @@ Promotion copies definitions to main. Records stay in the fork.
 | `POST /v1/cell/definitions:approve` with `{"operation", "terms"}` | Approves exactly those terms. |
 | `POST /v1/cell/definitions:apply` with `{"operation"}` | Installs the approved change. Asking again returns the same answer. |
 | `POST /v1/cell/definitions:abort` with `{"operation"}` | Withdraws the proposal. The fork can be changed again. |
-| `POST /v1/cell/definitions:change` with `{"operation"}` | Shows the proposal. |
+| `POST /v1/cell/definitions:change` with `{"operation"}` | Shows the proposal. It has no `terms` when it needs a new review. |
 
 `propose` also takes `artifacts` in place of `world`, for a change without a fork.
 
@@ -302,8 +302,8 @@ That change always needs a second person's approval, so propose it once the cell
 has seen that person.
 
 If one of only two such people leaves, let another person who may change
-definitions send one signed-in request, then propose the change under a new
-`operation`. That person can approve it.
+definitions send one signed-in request. Then abort the open proposal, if there is
+one, and propose the change under a new `operation`. That person can approve it.
 
 A change proposed with a service key that names no responsible person has no known
 author, so nobody can approve it.

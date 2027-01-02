@@ -130,7 +130,7 @@ fn certified(
 
 const fn grade(sight: &MainSight) -> Sight {
     match sight {
-        MainSight::Nothing | MainSight::Empty => Sight::Nothing,
+        MainSight::Unknown | MainSight::Nothing | MainSight::Empty => Sight::Nothing,
         MainSight::Listed { .. } => Sight::Listed,
         MainSight::Whole { .. } => Sight::Whole,
     }
@@ -138,7 +138,7 @@ const fn grade(sight: &MainSight) -> Sight {
 
 fn told(answer: &ForkAnswer, name: &str) -> MainSight {
     match answer.sources.get(name) {
-        None | Some(MainSight::Nothing)
+        None | Some(MainSight::Unknown)
             if answer.every_type && !crate::fork_access::is_own_record(name) =>
         {
             MainSight::Whole {
@@ -184,7 +184,13 @@ fn uses(
         let cleared = match (sight, &plan.reading.tested) {
             (MainSight::Listed { cleared, .. }, Some(tested)) => tested.is_subset(cleared),
             (MainSight::Listed { .. }, None) => false,
-            (MainSight::Nothing | MainSight::Empty | MainSight::Whole { .. }, _) => true,
+            (
+                MainSight::Unknown
+                | MainSight::Nothing
+                | MainSight::Empty
+                | MainSight::Whole { .. },
+                _,
+            ) => true,
         };
         match fork_access_core::usable(Source {
             sight: grade(sight),
@@ -287,7 +293,7 @@ fn keeps(object_type: &str, property: &str, marked: bool) -> bool {
     VIEW.with_borrow(|view| {
         view.as_ref()
             .is_none_or(|view| match view.sights.get(object_type) {
-                None | Some(MainSight::Nothing | MainSight::Empty) => false,
+                None | Some(MainSight::Unknown | MainSight::Nothing | MainSight::Empty) => false,
                 Some(MainSight::Listed { cleared, .. }) => cleared.contains(property),
                 Some(MainSight::Whole { marked: known, .. }) => marked || !known.contains(property),
             })
@@ -315,7 +321,7 @@ pub(crate) fn conceal(
 impl MainView {
     fn sees(&self, object_type: &str, id: &str) -> bool {
         match self.sights.get(object_type) {
-            None | Some(MainSight::Nothing | MainSight::Empty) => false,
+            None | Some(MainSight::Unknown | MainSight::Nothing | MainSight::Empty) => false,
             Some(MainSight::Listed { ids, .. }) => ids.contains(id),
             Some(MainSight::Whole { removed, .. }) => !removed.contains(id),
         }

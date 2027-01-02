@@ -72,6 +72,8 @@ pub struct ForkQuestion {
 #[serde(rename_all = "camelCase", deny_unknown_fields, tag = "sight")]
 #[doc = "`pub enum MainSight`"]
 pub enum MainSight {
+    #[doc = "`Unknown`"]
+    Unknown,
     #[doc = "`Nothing`"]
     Nothing,
     #[doc = "`Empty`"]
@@ -467,7 +469,7 @@ pub fn answer<E: SqlEngine>(
             let sight = match main.standing_now(object_type, &mut start)? {
                 Standing::Unknown => {
                     asks_every_type = true;
-                    MainSight::Nothing
+                    MainSight::Unknown
                 }
                 Standing::Redefined => MainSight::Nothing,
                 Standing::Whole(whole) => whole,
