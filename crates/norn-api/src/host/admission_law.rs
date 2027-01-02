@@ -226,6 +226,10 @@ fn signed_in(answer: Result<(), Refusal>) -> Outcome<bool> {
     }
 }
 
+const fn stands(ended: u64, issued: u64) -> bool {
+    ended == 0 || issued > ended
+}
+
 fn answers_after_an_end(folder: &Path, steps: &[(u8, usize, u64)]) -> Outcome<()> {
     let store = HostStore::open(&folder.join("cell.db"), model()?, StoreOptions::default())?;
     let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone())
@@ -261,14 +265,14 @@ fn answers_after_an_end(folder: &Path, steps: &[(u8, usize, u64)]) -> Outcome<()
                 let before = *began.get(who).ok_or("nobody")?;
                 for issued in [before, now, now.saturating_add(1)] {
                     let told = asks(reads, who, issued)?;
-                    if (issued <= before && told) || (issued > now && !told) {
+                    if (told && !stands(before, issued)) || (!told && stands(now, issued)) {
                         return Err(format!("an open read: {issued}, {before} to {now}").into());
                     }
                 }
             }
             _ => {
                 for issued in [now, now.saturating_add(1)] {
-                    if asks(&host.reads(), who, issued)? != (issued > now) {
+                    if asks(&host.reads(), who, issued)? != stands(now, issued) {
                         return Err(format!("a new read: {issued}, ended through {now}").into());
                     }
                 }
