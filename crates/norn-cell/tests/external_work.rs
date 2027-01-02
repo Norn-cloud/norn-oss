@@ -70,7 +70,7 @@ struct Round {
     work: Work,
     claim: Option<Claimed>,
     fenced: bool,
-    report: Option<(ReportedOutcome, u64, u64)>,
+    report: Option<Told>,
     evidence: Option<ReportedOutcome>,
     after_reissue: bool,
     known: Option<bool>,
@@ -100,6 +100,14 @@ impl Round {
     }
 }
 
+type Told = (ReportedOutcome, u64, u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct View {
+    rounds: Vec<(Option<String>, Option<Told>, Option<ReportedOutcome>, bool)>,
+    fenced: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Job {
     id: String,
@@ -108,16 +116,19 @@ struct Job {
     place: Place,
     past: Vec<Round>,
     round: Round,
-    changes: u64,
-    seen: Option<(u64, String)>,
+    seen: Option<(View, String)>,
 }
 
 impl Job {
-    fn fence(&mut self) {
-        if !self.round.fenced {
-            self.changes = self.changes.saturating_add(1);
+    fn view(&self) -> View {
+        let rounds = self.rounds().map(|round| {
+            let token = round.claim.as_ref().map(|claim| claim.token.clone());
+            (token, round.report, round.evidence, round.known.is_some())
+        });
+        View {
+            rounds: rounds.collect(),
+            fenced: self.round.fenced,
         }
-        self.round.fenced = true;
     }
 
     fn generation(&self) -> u64 {
@@ -275,7 +286,7 @@ fn said(mark: u64) -> Outcome<RuntimeValue> {
 fn settled(result: Result<SettleAnswer, CellError>) -> Result<bool, Box<dyn std::error::Error>> {
     match result {
         Ok(SettleAnswer::Settled { .. }) => Ok(true),
-        Ok(SettleAnswer::Unknown | SettleAnswer::Changed)
+        Ok(SettleAnswer::Unknown)
         | Err(CellError::OutboxLedgerRefused { .. } | CellError::ComputeRefused(_)) => Ok(false),
         Err(error) => Err(error.into()),
     }
@@ -304,6 +315,15 @@ impl Desk {
         self.jobs
             .iter_mut()
             .find(|job| !job.earlier && job.connector == connector && job.place == Place::Open)
+    }
+
+    fn listed<'a>(&'a self, connector: &'a str, earlier: bool) -> impl Iterator<Item = &'a Job> {
+        let placed = move |place: Place| {
+            self.jobs.iter().filter(move |job| {
+                (job.connector, job.earlier, job.place) == (connector, earlier, place)
+            })
+        };
+        placed(Place::Open).chain(placed(Place::Compensating))
     }
 
     fn expire(&mut self, connector: &str) {
@@ -355,7 +375,6 @@ impl Desk {
             place: Place::Open,
             past: Vec::new(),
             round: Round::new(),
-            changes: 0,
             seen: None,
         });
         Ok(())
@@ -420,7 +439,6 @@ impl Desk {
                 };
                 assert_eq!(claim.name, RuntimeValue::from(job.id.as_str()));
                 assert_eq!(claim.expires_at, now.saturating_add(lease));
-                job.changes = job.changes.saturating_add(1);
                 job.round.work = Work::Running;
                 job.round.claim = Some(Claimed {
                     token: claim.token,
@@ -501,7 +519,6 @@ impl Desk {
                 }
             );
             known.report = Some((outcome, mark, now));
-            held.changes = held.changes.saturating_add(1);
             match outcome {
                 ReportedOutcome::Succeeded | ReportedOutcome::Failed => held.place = Place::Gone,
                 ReportedOutcome::TimedOut | ReportedOutcome::Unknown => known.work = Work::Ended,
@@ -515,7 +532,6 @@ impl Desk {
             if news {
                 known.evidence = Some(outcome);
                 known.after_reissue = !current;
-                held.changes = held.changes.saturating_add(1);
                 self.expire(connector);
             }
             let expected = if differs {
@@ -543,10 +559,7 @@ impl Desk {
         let mut entries = reader.external_entries(connector, self.now, 100)?;
         entries.extend(reader.earlier_external_entries(connector)?);
         let place = self
-            .jobs
-            .iter()
-            .filter(|other| other.connector == connector && other.place != Place::Gone)
-            .filter(|other| other.earlier == job.earlier)
+            .listed(connector, job.earlier)
             .position(|other| other.id == job.id);
         let before = entries
             .iter()
@@ -566,13 +579,13 @@ impl Desk {
             None,
         );
         assert!(withdrawn.is_err(), "{} left by another way", job.id);
-        let now_seen = (job.changes, listed.clone());
-        let (changes, revision) = job
+        let now_seen = (job.view(), listed.clone());
+        let (view, revision) = job
             .seen
             .clone()
             .filter(|_| as_seen_before)
             .unwrap_or_else(|| now_seen.clone());
-        assert!(changes == job.changes || revision != listed, "{}", job.id);
+        assert!(view == job.view() || revision != listed, "{}", job.id);
         let taken = settled(self.store.settle_external(
             SCOPE,
             self.now,
@@ -595,11 +608,10 @@ impl Desk {
             return Ok(());
         }
         self.expire(connector);
-        let expected = self.jobs.get_mut(index).is_some_and(|job| {
-            let fits = job.settle(generation, actor, decision);
-            job.changes = job.changes.saturating_add(u64::from(fits));
-            fits
-        });
+        let expected = self
+            .jobs
+            .get_mut(index)
+            .is_some_and(|job| job.settle(generation, actor, decision));
         assert_eq!(taken, expected, "{decision:?} by {actor} at {generation}");
         Ok(())
     }
@@ -609,7 +621,7 @@ impl Desk {
         let mut expected = 0_u64;
         for job in &mut self.jobs {
             if job.place == Place::Open && !job.earlier {
-                job.fence();
+                job.round.fenced = true;
                 expected = expected.saturating_add(1);
             }
         }
@@ -696,8 +708,10 @@ impl Desk {
                 .filter(|claim| known.iter().all(|other| other.token != claim.token)),
         );
         for job in &mut self.jobs {
+            let seen = before.iter().find(|other| other.id == job.id);
+            job.seen = seen.and_then(|other| other.seen.clone());
             if job.place == Place::Open {
-                job.fence();
+                job.round.fenced = true;
             }
         }
         Ok(())
@@ -706,13 +720,8 @@ impl Desk {
     fn check(&self) -> Outcome<()> {
         let reader = self.store.read();
         for connector in CONNECTORS {
-            let listed = |earlier: bool| {
-                self.jobs
-                    .iter()
-                    .filter(|job| job.connector == connector && job.place != Place::Gone)
-                    .filter(move |job| job.earlier == earlier)
-            };
-            let expected = listed(false)
+            let expected = self
+                .listed(connector, false)
                 .map(|job| {
                     let kept = job.round.report.map(|(outcome, _, at)| (outcome, at));
                     let evidence = job.round.evidence;
@@ -736,7 +745,7 @@ impl Desk {
             assert_eq!(entries, expected, "{connector}");
             assert_eq!(
                 reader.earlier_external_entries(connector)?.len(),
-                listed(true).count()
+                self.listed(connector, true).count()
             );
         }
         Ok(())

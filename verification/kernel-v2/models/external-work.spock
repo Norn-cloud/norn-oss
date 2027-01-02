@@ -1,5 +1,5 @@
 type Fault = | Sound | LateReport | UnaskedRetry | SkippedRound | RepeatedSuccess | FencedClaim | SecondClaim | ForgottenAttempt | KeptAuthorization | UncheckedResult | EarlyCompensation |
-    SameClaim | ForeignToken | CrashCloses | KeptConfirmation | OldDecision | LateReissue | LateResult | UnaskedCompensation
+    SameClaim | ForeignToken | CrashCloses | KeptConfirmation | OldDecision | LateReissue | LateResult | UnaskedCompensation | SettledReissue
 const FAULT: Fault;
 type Generation = 0..3;
 type Stage = | Empty | Waiting | Claimed | Unknown | Resolved | Consumed | Withdrawn
@@ -115,7 +115,7 @@ impl State {
     }
     action authorize(self, g: Generation, next: 1..4, old: Bool) -> State {
         let r = entry(self.data, g);
-        let fits = self.on(g) && ended(r) && (next == g + 1 || (FAULT == SkippedRound && next > g));
+        let fits = self.on(g) && (ended(r) || (FAULT == SettledReissue && r.result != 0)) && (next == g + 1 || (FAULT == SkippedRound && next > g));
         self.decide(g, old, fits, Ledger { ..self.data, authorized: next })
     }
     action demand(self, g: Generation, old: Bool) -> State {
@@ -261,3 +261,4 @@ model kept_confirmation { ..external_work; const FAULT = KeptConfirmation; expec
 model late_reissue { ..external_work; const FAULT = LateReissue; expect = step_property(State::compensating); }
 model late_result { ..external_work; const FAULT = LateResult; expect = step_property(State::evidence); }
 model unasked_compensation { ..external_work; const FAULT = UnaskedCompensation; expect = step_property(State::ending); }
+model settled_reissue { ..external_work; const FAULT = SettledReissue; expect = step_property(State::deciding); }

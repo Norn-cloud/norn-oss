@@ -97,6 +97,11 @@ fn refused(error: CellError) -> Refusal {
                 "the report is too large",
                 "a report holds at most 64 KiB; send a reference to larger results",
             ),
+            "external.work_changed" => conflict(
+                code,
+                "the work has changed since it was listed",
+                "list the work again, look at its reports and evidence, and decide with the new revision",
+            ),
             "external.settlement_note" => {
                 Refusal::invalid("say why in a note of at most 512 bytes")
             }
@@ -248,11 +253,6 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
             .map_err(refused)?;
         match answer {
             SettleAnswer::Settled { at } => Ok(Settled { settled_at: at }),
-            SettleAnswer::Changed => Err(conflict(
-                "external.work_changed",
-                "the work has changed since it was listed",
-                "list the work again, look at its reports and evidence, and decide with the new revision",
-            )),
             SettleAnswer::Unknown => Err(Refusal::new(
                 StatusCode::NOT_FOUND,
                 "external.unknown_work",

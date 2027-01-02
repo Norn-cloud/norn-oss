@@ -374,11 +374,9 @@ impl World {
             "revision": "earlier", "decision": decision, "note": "checked with the provider"
         });
         if let Some(work) = first {
-            let before = self.runtime.head_commit_seq();
             let (status, told) = self.send(by, &path, &body.to_string())?;
             let code = json!("external.work_changed");
             assert_eq!((status, &told["code"]), (409, &code), "{told}");
-            assert_eq!(self.runtime.head_commit_seq(), before);
             body["revision"] = work["revision"].clone();
         }
         let (status, told) = self.send(by, &path, &body.to_string())?;

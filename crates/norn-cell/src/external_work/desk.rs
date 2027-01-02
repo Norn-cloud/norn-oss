@@ -9,6 +9,7 @@ use super::{
     ExternalChange, KeptReport, MAX_LEASE_MILLIS, ReportedOutcome, Settlement, WORK, WorkRow,
     is_external, operation_text, record::bounded_report,
 };
+use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::host::SqliteCell;
@@ -19,6 +20,7 @@ use crate::system::OUTBOX;
 const TOKEN_DOMAIN: &[u8] = b"norn.external.claim/1";
 const TOKEN_DIGEST_DOMAIN: &[u8] = b"norn.external.token/1";
 const REQUEST_DOMAIN: &[u8] = b"norn.external.request/1";
+const REVISION_DOMAIN: &[u8] = b"norn.external.revision/1";
 
 macro_rules! desk_types {
     ($( pub struct $name:ident { $( pub $field:ident : $type:ty ),* $(,)? } )*) => {$(
@@ -99,7 +101,6 @@ pub enum ReportAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettleAnswer {
     Settled { at: u64 },
-    Changed,
     Unknown,
 }
 
@@ -223,6 +224,32 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
+    fn external_revision(&self, command_id: &str) -> Result<String, CellError> {
+        let ledger = self.outbox_ledger(command_id)?;
+        let fenced = ledger
+            .as_ref()
+            .and_then(|ledger| ledger.active().fenced_commit_seq());
+        let mut seen = vec![canonical_json(&fenced)?];
+        for row in self.external_rows(
+            "\"command_id\"=?1 ORDER BY \"generation\"",
+            params![command_id],
+        )? {
+            let known = ledger
+                .as_ref()
+                .and_then(|ledger| ledger.generation(row.generation))
+                .is_some_and(|round| round.outcome().is_some());
+            seen.push(canonical_json(&(
+                row.generation,
+                row.token,
+                row.report,
+                row.evidence,
+                known,
+            ))?);
+        }
+        let seen = seen.iter().map(String::as_str).collect::<Vec<_>>();
+        digest(REVISION_DOMAIN, &seen)
+    }
+
     pub fn external_entries(
         &self,
         connector: &str,
@@ -231,7 +258,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<Vec<ExternalEntry>, CellError> {
         let limit = to_i64(limit, "external work limit")?;
         let ids = self.conn.query(
-            &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 ORDER BY o.\"position\" LIMIT ?2"),
+            &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 ORDER BY w.\"left_commit\" IS NOT NULL, o.\"position\" LIMIT ?2"),
             params![connector, limit],
         )?;
         let mut entries = Vec::with_capacity(ids.len());
@@ -556,23 +583,31 @@ impl<E: SqlEngine> HostStore<E> {
         else {
             return Ok(SettleAnswer::Unknown);
         };
-        if self.read().external_revision(&command_id)? != settling.revision {
-            return Ok(SettleAnswer::Changed);
-        }
         self.close_expired(scope, now, settling.connector)?;
         let fenced_at = self.restore_fence(&command_id)?.generation();
-        self.commit_external(
-            scope,
-            now,
-            vec![ExternalChange::Settle {
-                command_id,
+        self.apply_system_guarded(
+            &At {
+                world: MAIN_WORLD,
+                scope,
+                logical_time: now,
+            },
+            SystemWrite::External(vec![ExternalChange::Settle {
+                command_id: command_id.clone(),
                 generation: settling.generation,
                 revision: settling.revision.to_owned(),
                 actor: settling.actor.to_owned(),
                 decision: settling.decision.clone(),
                 note: settling.note.to_owned(),
                 fenced_at,
-            }],
+            }]),
+            |reader| {
+                if reader.external_revision(&command_id)? == settling.revision {
+                    Ok(())
+                } else {
+                    Err(CellError::ComputeRefused("external.work_changed"))
+                }
+            },
+            &mut |_| Ok(()),
         )?;
         Ok(SettleAnswer::Settled { at: now })
     }

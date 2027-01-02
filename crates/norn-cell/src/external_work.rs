@@ -24,7 +24,7 @@ pub(crate) const DDL: [&str; 5] = [
   "command_id" TEXT NOT NULL, "generation" INTEGER NOT NULL, "operation" TEXT NOT NULL,
   "connector" TEXT NOT NULL, "target" TEXT, "position" INTEGER NOT NULL,
   "service" TEXT, "request" TEXT, "token" TEXT, "expires_at" INTEGER,
-  "responsible" TEXT, "nonce" TEXT, "closed" INTEGER NOT NULL DEFAULT 0, "report" TEXT, "evidence" TEXT, "evidence_commit" INTEGER, "changed_commit" INTEGER NOT NULL, "left_commit" INTEGER,
+  "responsible" TEXT, "nonce" TEXT, "closed" INTEGER NOT NULL DEFAULT 0, "report" TEXT, "evidence" TEXT, "evidence_commit" INTEGER, "left_commit" INTEGER,
   PRIMARY KEY ("command_id", "generation")
 )"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_external_work/lane" ON "_norn_external_work" ("connector", "position") WHERE "left_commit" IS NULL"#,
@@ -232,22 +232,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             "\"command_id\"=?1 AND \"generation\"<?2 ORDER BY \"generation\"",
             params![row.command_id, to_i64(row.generation, "generation")?],
         )
-    }
-
-    fn external_revision(&self, command_id: &str) -> Result<String, CellError> {
-        let changed = self.conn.query_row(
-            &format!("SELECT MAX(\"changed_commit\") FROM \"{WORK}\" WHERE \"command_id\"=?1"),
-            params![command_id],
-            |row| row.get::<Option<i64>>(0),
-        )?;
-        let fenced = self
-            .outbox_ledger(command_id)?
-            .and_then(|ledger| ledger.active().fenced_commit_seq());
-        Ok(format!(
-            "{}.{}",
-            changed.unwrap_or_default(),
-            fenced.unwrap_or_default()
-        ))
     }
 
     fn claimed_by(&self, command_id: &str, actor: &str) -> Result<bool, CellError> {

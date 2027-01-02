@@ -53,6 +53,7 @@ export function checkProtocols() {
     ["external-work", "late_reissue", "step_property", 0],
     ["external-work", "late_result", "step_property", 0],
     ["external-work", "unasked_compensation", "step_property", 0],
+    ["external-work", "settled_reissue", "step_property", 0],
     ["search-deletions", "deletion_paths", "ok", 3],
     ["search-deletions", "cleared_marker", "invariant", 0],
     ["search-deletions", "lowered_marker", "invariant", 0],

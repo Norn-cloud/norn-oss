@@ -585,8 +585,7 @@ impl CellActor {
             headers,
             body,
         };
-        let now = now_ms();
-        let asked_by = match self.asked_by(&http_req, &scope, now).await {
+        let asked_by = match self.asked_by(&http_req, &scope, now_ms()).await {
             Ok(asked_by) => asked_by,
             Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
         };

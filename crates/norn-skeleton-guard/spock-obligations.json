@@ -34,7 +34,7 @@
       "State::well_formed": "654f7907678d3c4931cf33df85529769d70f1ad40fd91ccd31b2aca3d58c24c6",
       "State::withdrawal": "ed09d52d54206f6068147a0bae5f54f46387b85fd3bc635e7e3ee402ae49f9bc"
     },
-    "specification_sha256": "4d82aac1538ce54f8f8b09561afa14eb2f3e06bb5e9ac268d8641b63e0d7cd6f"
+    "specification_sha256": "1193ea6637e9dcd02cdac932bb59511fb2b2f9ae9ef008ed1b5a452025e8b738"
   },
   "spock:prove:handoff": {
     "model": "handoff",

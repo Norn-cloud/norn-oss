@@ -64,50 +64,19 @@ impl<E: SqlEngine> Writer<'_, E> {
             params![self.commit_seq_sql()?, command.command_id],
         )?;
         self.conn.execute(
-            &format!("INSERT INTO \"{WORK}\" (\"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"position\",\"changed_commit\") VALUES (?1,?2,?3,?4,?5,?6,?7)"),
+            &format!("INSERT INTO \"{WORK}\" (\"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"position\") VALUES (?1,?2,?3,?4,?5,?6)"),
             params![
                 command.command_id,
                 to_i64(command.generation, "generation")?,
                 operation_text(self.conn, &command.command_id)?,
                 connector,
                 text("name").map(ToOwned::to_owned),
-                position,
-                self.commit_seq_sql()?
+                position
             ],
         )
     }
 
     pub(crate) fn apply_external(&self, change: &ExternalChange) -> Result<(), CellError> {
-        self.change_external(change)?;
-        match change {
-            ExternalChange::Claim {
-                command_id,
-                generation,
-                ..
-            }
-            | ExternalChange::Report {
-                command_id,
-                generation,
-                ..
-            }
-            | ExternalChange::KeepEvidence {
-                command_id,
-                generation,
-                ..
-            }
-            | ExternalChange::Settle {
-                command_id,
-                generation,
-                ..
-            } => self.conn.execute(
-                &format!("UPDATE \"{WORK}\" SET \"changed_commit\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3"),
-                params![self.commit_seq_sql()?, command_id, to_i64(*generation, "generation")?],
-            ),
-            ExternalChange::Expire { .. } | ExternalChange::FenceAll { .. } => Ok(()),
-        }
-    }
-
-    fn change_external(&self, change: &ExternalChange) -> Result<(), CellError> {
         match change {
             ExternalChange::Claim {
                 command_id,
