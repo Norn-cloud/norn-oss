@@ -103,13 +103,26 @@ impl<'ast> Visit<'ast> for Calls<'_> {
     }
 }
 
-fn has_call(block: &syn::Block, name: &str) -> bool {
+fn block_calls(block: &syn::Block, name: &str) -> usize {
     let mut calls = Calls {
         wanted: name,
         found: 0,
     };
     calls.visit_block(block);
-    calls.found > 0
+    calls.found
+}
+
+fn file_calls(file: &syn::File, name: &str) -> usize {
+    let mut calls = Calls {
+        wanted: name,
+        found: 0,
+    };
+    calls.visit_file(file);
+    calls.found
+}
+
+fn has_call(block: &syn::Block, name: &str) -> bool {
+    block_calls(block, name) > 0
 }
 
 fn is_ident(expr: &syn::Expr, expected: &str) -> bool {

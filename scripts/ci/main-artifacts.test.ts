@@ -65,7 +65,9 @@ const ALLOWED_EXTERNAL_TEST_INCLUDES: readonly string[] = [
   "crates/norn-skeleton-guard/src/assurance/domains/tests.rs -> verification/engine/contracts.toml",
   "crates/norn-skeleton-guard/src/assurance/domains/tests.rs -> verification/engine/interfaces.toml",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-api/src/runtime.rs",
+  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-api/src/runtime/disclosure.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/access.rs",
+  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/disclosure_cache.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/search_actor.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell/src/search/types.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/canonical_key.rs -> crates/norn-cell/src/host/v2_commit.rs",
@@ -111,7 +113,7 @@ const ALLOWED_EXTERNAL_TEST_INCLUDES: readonly string[] = [
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs -> crates/norn-cell/src/host.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs -> crates/norn-cell/src/read/objects.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs -> crates/norn-kernel/src/action_commit/v2_publication.rs",
-  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs -> crates/norn-cell-rivet/src/search_actor.rs",
+  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs -> crates/norn-cell/src/search/governed.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs -> crates/norn-cell/src/search/revision_core.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs -> crates/norn-cell/src/search/scoring.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs -> crates/norn-cell/src/search/store.rs",
@@ -2300,7 +2302,21 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const countStep = controlSteps.find(step => step.name === "Require every planted fault")
           assert.ok(countStep)
           assert.equal(countStep.if, undefined)
-          assert.equal(String(countStep.run).match(/jq -e/g)?.length, 5)
+          const comparison = String(countStep.run)
+          assert.deepEqual(
+            /^for section in (.+); do$/m.exec(comparison)?.[1]?.split(" ").sort(),
+            CONTROL_SUITE_NAMES.map(suite => CONTROL_SUITES[suite].section as string).sort(),
+          )
+          assert(comparison.startsWith("set -euo pipefail\n"))
+          assert.equal(
+            comparison.slice(comparison.indexOf("; do\n") + 5),
+            [
+              '  jq -e --arg section "$section" --slurpfile faults "$GITHUB_WORKSPACE/verification/engine/runtime-faults.json" \'',
+              "    (.[$section].rejected_mutants | keys) == ($faults[0].groups[$section] | [.faults, .probes, .examples | values | keys[]] | sort)",
+              '  \' "${section//_/-}-controls.json"',
+              "done\n",
+            ].join("\n"),
+          )
 
           const testNeeds = ci.jobs.test?.needs
           const needsList = Array.isArray(testNeeds) ? testNeeds : typeof testNeeds === "string" ? [testNeeds] : []
@@ -2334,7 +2350,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             "each way to write the cache must need a passing plan",
           )
           const required = jobs["ci"]
-          assert.equal(required?.name, "ci")
+          assert.equal(required?.name, "${{ github.event_name == 'workflow_dispatch' && 'ci (started by hand)' || github.event_name == 'pull_request' && github.base_ref != 'main' && 'ci (not against main)' || 'ci' }}", "a run that can compare with anything but main must not report the required check")
           assert.equal(required?.if, "${{ always() }}", "a skipped required check counts as passed")
           const gate = required?.steps?.[0]
           assert.equal(gate?.["if"], undefined)
@@ -2345,17 +2361,19 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             EVENT: "${{ github.event_name }}",
             REF_NAME: "${{ github.ref }}",
             DRAFT: "${{ github.event.pull_request.draft || false }}",
+            TARGET: "${{ github.base_ref }}",
             TEST_GROUPS: "${{ needs.plan.outputs.groups }}",
             PROMOTED_RUN_ID: "${{ needs.plan.outputs.promoted_run_id }}",
             STUDIO_CHANGED: "${{ needs.plan.outputs.studio }}",
             ...Object.fromEntries(results.map(name => [name, `\${{ needs.${name.toLowerCase()}.result }}`])),
           })
-          const verdict = (draft: boolean, result: string) =>
+          const verdict = (draft: boolean, result: string, target = "main") =>
             Bun.spawnSync(["/bin/bash", "-c", String(gate?.["run"])], {
               env: {
                 EVENT: "pull_request",
                 REF_NAME: "refs/pull/1/merge",
                 DRAFT: String(draft),
+                TARGET: target,
                 TEST_GROUPS: "[]",
                 PROMOTED_RUN_ID: "",
                 STUDIO_CHANGED: "false",
@@ -2363,6 +2381,8 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
               },
             }).exitCode
           assert.equal(verdict(false, "success"), 0)
+          assert.equal(verdict(false, "success", "another-branch"), 0)
+          assert.equal(verdict(false, "success", "Main"), 1)
           assert.equal(verdict(false, "skipped"), 1)
           assert.equal(verdict(true, "success"), 1)
           assert.equal(verdict(true, "skipped"), 1)

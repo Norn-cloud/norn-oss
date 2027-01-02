@@ -630,20 +630,20 @@ style.PerfRoofline("kpi_cold_cell_wake_hosted") {
 
 style.PerfRoofline("kpi_core_rule_eval") {
     title = "Pure Ring-0 Core rule evaluation throughput"
-    statement = "Compiled u16-slot bytecode and u64 bitsets push Core rule throughput toward the 50 ns L1 floor (20M+ eval/s)."
+    statement = "The simple rule benchmark measures a direct integer comparison with observed reads. The baseline predates the predicate_core extraction and is the median of 31 runs of 20,000 evaluations on the recorded CPU."
     kpi_group = "throughput"
     gate = "same_cpu_ratio"
     tolerance = 0.25
-    baseline_rev = "77bc009c78"
-    baseline_num = 7039710.0
+    baseline_rev = "a0735c4de7"
+    baseline_num = 53311582.0
     unit = "ops/s"
     target_value = "> 20M eval/s (<= 50 ns/rule)"
-    physical_floor = "50 ns/rule (20M eval/s L1-resident branchless slot dispatch)"
+    physical_floor = "The workload needs one field read, an integer comparison and an observed-read result."
     report_path = "core.simple_rule_evaluations_per_second"
     direction = "higher_is_better"
-    disposable_repr = "Tree-walking CoreProgram AST + String-keyed BTreeMap lookups + heap label sets"
-    proof_shield = "CompCert-style Verus simulation theorem eval_bytecode(lower(p)) == eval_ref(p)"
-    status = "target"
+    disposable_repr = "Generic VM dispatch and materialized read sets for direct comparisons"
+    proof_shield = "Verus simulation of direct integer predicates, with caller mutations and differential read checks"
+    status = "measured"
     scope = [ref.component("core"), ref.component("expr"), ref.component("authz")]
 }
 

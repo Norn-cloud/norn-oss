@@ -168,8 +168,8 @@
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
-      "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "8d9f3781f2ca2c58c8fe7ccbc59f6a472706d2b7831f9746850632c67477ab2b",
+      "crates/norn-kernel/src/action_commit/review.rs": "3c168bf917a4cbb7a6a8c96750e5bf2344dba541bf7d5f4881a661765e4f07a9",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "601998a1cf8d913fe2864618c28e0b0bd7f95d04e9854e80054309c543aa08a3",
       "crates/norn-api/src/actions/v2/native/review.rs": "c1de972511ba658d6f0faaf7ba342342c126fa25ddc810d434ffd4f982a03568",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
@@ -184,7 +184,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "8dc8ee148e95d774cf3ebaf80ba374cd853a519ad2d05ff4a6fa2e01d55e3a97",
+      "crates/norn-cell-rivet/src/actor.rs": "3ef1d99103afc531616a5c515f2116f1b6e487c1f9678a60796948830497b306",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -197,7 +197,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "ab7f537f230947949ff8210a5c9a446c9a0498444319e65c47aa66ba900c6290",
-      "formal/spock/validate_traces.mjs": "83620715b97db6934d3e75cdd4db7626889238c44f5ea0f60883558a5eb32511"
+      "formal/spock/validate_traces.mjs": "388ffcb86567b5905eee59ba0fa7c690fc1071778777969e3468ca4778044ee6"
     }
   },
   "timerRetryCorrespondence": {

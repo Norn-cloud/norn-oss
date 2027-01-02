@@ -151,10 +151,10 @@ pub(super) fn collect<H: CellHost + ?Sized>(
         today: view.today,
     };
     for (row, _, rule) in walk.written_laws(governed.iter().copied())? {
-        for path in rule.reads.into_keys() {
+        for path in rule.reads.keys() {
             let path = ReadPath {
                 alias: row.name.clone(),
-                ..path
+                ..path.clone()
             };
             match walk.snapshot(catalog, std::iter::once(&path), &mut laws) {
                 Ok(()) => {}

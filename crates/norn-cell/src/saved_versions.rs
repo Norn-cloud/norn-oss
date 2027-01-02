@@ -31,17 +31,35 @@ const ROOT: &str = "_norn_saved_root";
 const NAME: &str = "_norn_saved_name";
 const NAME_BYTES: usize = 16;
 
+macro_rules! hash_text {
+    ($row:literal) => {
+        concat!(
+            r#"CASE typeof("#,
+            $row,
+            r#"."hash") WHEN 'blob' THEN lower(hex("#,
+            $row,
+            r#"."hash")) END"#
+        )
+    };
+}
+
+pub(crate) const JOINED_HASH: &str = hash_text!("fv");
+
 pub(crate) const DDL: [&str; 7] = [
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_name" ("name" BLOB NOT NULL, "subject" INTEGER NOT NULL, PRIMARY KEY ("name", "subject")) WITHOUT ROWID"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_root" ("id" INTEGER NOT NULL PRIMARY KEY, "name" TEXT NOT NULL UNIQUE)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_kind" ("id" INTEGER NOT NULL PRIMARY KEY, "object_type" TEXT NOT NULL, "lineage" TEXT NOT NULL, "model" TEXT NOT NULL, "scope" TEXT NOT NULL, "fields" TEXT NOT NULL, UNIQUE ("object_type", "lineage", "model", "scope", "fields"))"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_saved_row" ("row" INTEGER NOT NULL PRIMARY KEY, "subject" INTEGER NOT NULL, "version" INTEGER NOT NULL, "kind" INTEGER NOT NULL, "root" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "place" INTEGER, "charge" INTEGER NOT NULL, "hash" TEXT NOT NULL, "rest" TEXT)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_saved_row" ("row" INTEGER NOT NULL PRIMARY KEY, "subject" INTEGER NOT NULL, "version" INTEGER NOT NULL, "kind" INTEGER NOT NULL, "root" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "place" INTEGER, "charge" INTEGER NOT NULL, "hash" BLOB NOT NULL, "rest" TEXT)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_saved_row/version" ON "_norn_saved_row" ("subject", "version")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_saved_row/commit" ON "_norn_saved_row" ("subject", "commit_seq")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_saved_row/root" ON "_norn_saved_row" ("root", "commit_seq", "subject")"#,
 ];
 
-const ROW: &str = r#"v."world", v."root_type", v."id", r."version", r."commit_seq", r."hash", r."place", r."rest", k."object_type", k."lineage", k."model", k."scope", k."fields""#;
+const ROW: &str = concat!(
+    r#"v."world", v."root_type", v."id", r."version", r."commit_seq", "#,
+    hash_text!("r"),
+    r#", r."place", r."rest", k."object_type", k."lineage", k."model", k."scope", k."fields""#
+);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Pending {
@@ -219,7 +237,9 @@ impl Row {
             key: row.get(2)?,
             version: to_u64(row.get(3)?, "fact version")?,
             commit_seq: row.get(4)?,
-            hash: row.get(5)?,
+            hash: row
+                .get::<Option<String>>(5)?
+                .ok_or_else(unproven_snapshot)?,
             place: row.get(6)?,
             rest,
             kind,
@@ -684,9 +704,9 @@ pub(crate) fn marking_state() -> String {
 }
 
 pub(crate) fn commitments() -> String {
-    let from = from_key();
+    let (from, hash) = (from_key(), hash_text!("r"));
     format!(
-        r#"SELECT v."world", k."object_type", v."id", r."version", r."hash" {from}
+        r#"SELECT v."world", k."object_type", v."id", r."version", {hash} {from}
         WHERE v."world" = ?1 AND v."root_type" = ?2 AND k."object_type" = ?3 AND v."id" = ?4
         AND r."version" = ?5 LIMIT 2"#
     )
@@ -790,8 +810,9 @@ pub(crate) fn older_records() -> String {
 }
 
 pub(crate) fn older_hashes() -> String {
+    let hash = hash_text!("f");
     format!(
-        r#"SELECT v.id, f.hash FROM json_each(?3) AS q
+        r#"SELECT v.id, {hash} FROM json_each(?3) AS q
         CROSS JOIN "{VERSIONS}" AS v ON v.world = ?1 AND v.root_type = ?2
             AND v.id = json_extract(q.value, '$[0]')
         CROSS JOIN "{TABLE}" AS f ON f.subject = v.subject
@@ -807,8 +828,9 @@ pub(crate) fn newest_row(engine: &impl SqlEngine) -> Result<i64, CellError> {
 }
 
 pub(crate) fn hashes_of_rows() -> String {
+    let hash = hash_text!("r");
     format!(
-        r#"SELECT r."row", r."hash" FROM json_each(?1) AS q CROSS JOIN "{TABLE}" AS r
+        r#"SELECT r."row", {hash} FROM json_each(?1) AS q CROSS JOIN "{TABLE}" AS r
         WHERE r."row" >= json_extract(q.value, '$[0]')
             AND r."row" < json_extract(q.value, '$[0]') + json_extract(q.value, '$[1]')
             AND r."commit_seq" = json_extract(q.value, '$[2]')"#

@@ -610,9 +610,28 @@ impl MarkedObjects {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct CompiledSource(Arc<str>);
+
+impl AsRef<str> for CompiledSource {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug)]
 pub struct Model {
     inner: Arc<ModelInner>,
+    observations: std::sync::OnceLock<Box<crate::observation_quality::ObservationCache>>,
+}
+
+impl Clone for Model {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            observations: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -638,7 +657,7 @@ struct ModelInner {
     pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
     journal_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
     saved_ddl: crate::compression::KnownText,
-    observations: crate::observation_quality::ObservationCache,
+    active_projection: std::sync::OnceLock<crate::definition_scope::ActiveProjection>,
     has_normalized_keys: bool,
 }
 
@@ -743,6 +762,7 @@ impl Model {
                 .any(|k| k.declared_by == obj.name && !k.normalize.is_empty())
         });
         Ok(Self {
+            observations: std::sync::OnceLock::new(),
             inner: Arc::new(ModelInner {
                 schema,
                 types,
@@ -765,7 +785,7 @@ impl Model {
                 pack_dict: std::sync::OnceLock::new(),
                 journal_dict: std::sync::OnceLock::new(),
                 saved_ddl: crate::compression::KnownText::default(),
-                observations: crate::observation_quality::ObservationCache::default(),
+                active_projection: std::sync::OnceLock::new(),
                 has_normalized_keys,
             }),
         })
@@ -807,7 +827,82 @@ impl Model {
 
     #[must_use]
     pub(crate) fn observation_cache(&self) -> &crate::observation_quality::ObservationCache {
-        &self.inner.observations
+        self.observations.get_or_init(Default::default)
+    }
+
+    #[must_use]
+    pub fn shares_compilation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    #[must_use]
+    pub fn same_definitions(&self, other: &Self) -> bool {
+        let (left, right) = (&self.inner, &other.inner);
+        self.shares_compilation(other)
+            || (left.definitions_hash == right.definitions_hash
+                && left.ddl_sql == right.ddl_sql
+                && left.stated_markings == right.stated_markings
+                && left.types == right.types
+                && left.property_types == right.property_types
+                && left.interfaces == right.interfaces
+                && left.binding_indexes == right.binding_indexes
+                && left.law_artifacts == right.law_artifacts
+                && left.setting_artifacts == right.setting_artifacts
+                && left.membership == right.membership)
+    }
+
+    #[must_use]
+    pub fn effective_marking_mode(&self) -> norn_ir::EffectiveMarkingMode {
+        if self.inner.stated_markings.as_saved {
+            norn_ir::EffectiveMarkingMode::AsSaved
+        } else {
+            norn_ir::EffectiveMarkingMode::Full
+        }
+    }
+
+    #[must_use]
+    pub fn has_external_handles(&mut self, source: &CompiledSource) -> bool {
+        let Some(inner) = Arc::get_mut(&mut self.inner) else {
+            return true;
+        };
+        if Arc::get_mut(&mut inner.definition_work).is_none() {
+            return true;
+        }
+        let cached = inner.active_projection.get();
+        let same = cached.is_some_and(|known| Arc::ptr_eq(&known.canonical, &source.0));
+        let local = if same { 2_usize } else { 1 };
+        Arc::strong_count(&source.0) > local
+            || cached.is_some_and(|known| Arc::strong_count(&known.canonical) > local)
+    }
+
+    pub(crate) fn reuse_compilation(&mut self, shared: &Self) {
+        if !self.shares_compilation(shared) && self.same_definitions(shared) {
+            self.inner = Arc::clone(&shared.inner);
+        }
+    }
+
+    pub(crate) fn for_store(mut self) -> Self {
+        self.observations = std::sync::OnceLock::new();
+        self
+    }
+
+    #[must_use]
+    pub fn share_source(&self, canonical: &str) -> CompiledSource {
+        CompiledSource(
+            self.active_projection()
+                .get()
+                .filter(|known| known.canonical.as_ref() == canonical)
+                .map_or_else(
+                    || Arc::from(canonical),
+                    |known| Arc::clone(&known.canonical),
+                ),
+        )
+    }
+
+    pub(crate) fn active_projection(
+        &self,
+    ) -> &std::sync::OnceLock<crate::definition_scope::ActiveProjection> {
+        &self.inner.active_projection
     }
 
     #[must_use]

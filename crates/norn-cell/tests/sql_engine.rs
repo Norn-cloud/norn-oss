@@ -11,7 +11,7 @@ use norn_cell::CellError;
 use norn_cell::engine::{
     CallbackEngine, CallbackStorageEmulator, EngineFault, EngineFaultKind, FaultEngine,
     FaultSwitch, MAX_PARAMETERS, MAX_SAFE_INTEGER, MAX_STATEMENT_BYTES, NativeEngine, SqlEngine,
-    SqlValue, controls_transaction,
+    SqlValue, SqlValueRef, controls_transaction,
 };
 use std::collections::BTreeSet;
 
@@ -206,6 +206,94 @@ fn the_write_counter_rises_with_every_change_and_with_nothing_else(tc: TestCase)
             assert_eq!(before, after);
             assert_eq!(counted, now, "{ending:?} {statements:?}");
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    Query,
+    QueryRef,
+    Execute,
+    ExecuteRef,
+    Batch,
+}
+
+fn refuses_while_told_to(tc: &TestCase, engine: &impl SqlEngine, hosted: bool) {
+    engine
+        .execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+        .expect("schema");
+    let kept = || {
+        let tables = engine.query("SELECT name FROM sqlite_schema ORDER BY name", &[]);
+        let counter = engine.read_cache_revision().expect("counter");
+        (contents(engine), tables.expect("tables"), counter)
+    };
+    let mut refusing = false;
+    for _ in 0..tc.draw(gs::integers().min_value(1).max_value(12_u8)) {
+        if tc.draw(gs::booleans()) {
+            refusing = !refusing;
+            engine.refuse_writes(refusing);
+        }
+        let ways = vec![
+            By::Query,
+            By::QueryRef,
+            By::Execute,
+            By::ExecuteRef,
+            By::Batch,
+        ];
+        let by = tc.draw(gs::sampled_from(ways));
+        let returns_nothing = matches!(by, By::Execute | By::ExecuteRef);
+        let writes = returns_nothing || tc.draw(gs::booleans());
+        let sql = tc.draw(gs::sampled_from(if returns_nothing {
+            vec!["INSERT INTO item SELECT coalesce(max(id), 0) + 1 FROM item"]
+        } else if writes {
+            WRITES.to_vec()
+        } else {
+            READS.to_vec()
+        }));
+        let id = tc.draw(gs::integers().min_value(0).max_value(3_i64));
+        let given = sql.contains("?1") && by != By::Batch;
+        let params = given.then_some(SqlValue::Integer(id));
+        let params: Vec<_> = params.into_iter().collect();
+        let refs: Vec<_> = given
+            .then_some(SqlValueRef::Integer(id))
+            .into_iter()
+            .collect();
+        let run = || match by {
+            By::Query => engine.query(sql, &params).map(drop),
+            By::QueryRef => engine.query_ref(sql, &refs).map(drop),
+            By::Execute => engine.execute(sql, &params),
+            By::ExecuteRef => engine.execute_ref(sql, &refs),
+            By::Batch => engine.execute_batch(sql),
+        };
+        let before = kept();
+        let ended = if tc.draw(gs::booleans()) {
+            engine.transaction(run)
+        } else {
+            run()
+        };
+        let refused = matches!(&ended, Err(CellError::Engine(why)) if why == "a read may not save");
+        assert!(refused || ended.is_ok(), "{by:?} {sql} {ended:?}");
+        if refusing {
+            let sure = hosted || !sql.contains(" EXISTS ");
+            let (after, always) = (kept(), by == By::Batch || writes && sure);
+            assert_eq!(before, after, "{by:?} {sql}");
+            assert!(refused || !always, "{by:?} {sql}");
+            assert!(!refused || writes || by == By::Batch, "{by:?} {sql}");
+            assert!(refused || !returns_nothing, "{by:?} {sql}");
+        } else {
+            assert!(!refused, "{by:?} {sql}");
+        }
+    }
+}
+
+#[hegel::test(cases(400))]
+fn nothing_is_written_while_the_engine_refuses_writes(tc: TestCase) {
+    let native = NativeEngine::open_in_memory().expect("open");
+    if tc.draw(gs::booleans()) {
+        let storage = CallbackStorageEmulator::new(native);
+        refuses_while_told_to(&tc, &CallbackEngine::new(storage), true);
+    } else {
+        refuses_while_told_to(&tc, &native, false);
     }
 }
 

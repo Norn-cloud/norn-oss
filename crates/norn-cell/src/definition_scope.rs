@@ -169,6 +169,64 @@ pub(crate) fn check_active_model(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct ActiveProjection {
+    pub(crate) canonical: std::sync::Arc<str>,
+    restricted_to: Option<ScopeRef>,
+}
+
+impl ActiveProjection {
+    fn accepts(&self, canonical: &str, scope: &ScopeRef) -> bool {
+        self.canonical.as_ref() == canonical
+            && self
+                .restricted_to
+                .as_ref()
+                .is_none_or(|bound| bound == scope)
+    }
+}
+
+pub(crate) fn open_active<E: SqlEngine>(
+    engine: &E,
+    model: &Model,
+    active: &InstalledDefinitionSet,
+) -> Result<Option<Model>, CellError> {
+    check_active_model(model, active)?;
+    let scope = effective_cell_scope(engine, None)?;
+    let cache = model.active_projection();
+    if cache
+        .get()
+        .is_some_and(|known| known.accepts(&active.canonical_set, &scope))
+    {
+        verify_install(engine, active)?;
+        return Ok(None);
+    }
+    let artifacts = scoped_artifacts(&active.canonical_set, "active", &scope)?;
+    bind_model(model, &artifacts)?;
+    verify_install(engine, active)?;
+    let updated = model.marked_as_installed(active)?;
+    if updated.is_none() {
+        cache.get_or_init(|| ActiveProjection {
+            canonical: active.canonical_set.as_str().into(),
+            restricted_to: artifacts
+                .iter()
+                .any(|a| a.scope != ScopeRef::default())
+                .then_some(scope),
+        });
+    }
+    Ok(updated)
+}
+
+fn verify_install<E: SqlEngine>(
+    engine: &E,
+    active: &InstalledDefinitionSet,
+) -> Result<(), CellError> {
+    HostStore::read_pack_seal(engine, active)?;
+    if let Some(receipt) = active.admission_receipt.as_deref() {
+        crate::store::verify_admission_receipt(receipt, &active.receipt_sha256)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_active<E: SqlEngine>(
     engine: &E,
     model: &Model,
@@ -183,7 +241,7 @@ pub(crate) fn verify_active<E: SqlEngine>(
             &effective_cell_scope(engine, None)?,
         )?,
     )?;
-    HostStore::read_pack_seal(engine, active).map(|_| ())
+    verify_install(engine, active)
 }
 
 fn valid_binding_digest(v: &str) -> bool {

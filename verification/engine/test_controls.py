@@ -383,6 +383,13 @@ class CargoTestCommandTests(unittest.TestCase):
                     os.environ["NORN_CONTROLS_WORK_DIR"] = old
 
 
+class RuntimeRegistrationTests(unittest.TestCase):
+    def test_registered_source_contains_each_runtime_test(self):
+        for name, (suite, test, _, _) in controls.ENGINE_RUNTIME.items():
+            source = ROOT / controls.SUITES[suite][2]
+            self.assertIn(f"fn {test}(", source.read_text(encoding="utf-8"), name)
+
+
 def read_manifest(path):
     def unique(pairs):
         if len(dict(pairs)) != len(pairs):

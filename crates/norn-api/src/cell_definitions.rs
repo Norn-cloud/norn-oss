@@ -1189,13 +1189,12 @@ impl CheckedChange {
         if plan.unchanged {
             return None;
         }
-        let (receipt, hash) = (input.receipt_sha256.as_str(), model.model_hash());
-        if let Some(pack) = global_pack_registry().get_by_hashes(receipt, hash, model.ddl_hash()) {
+        let sources = crate::pack_registry::PackSources::from(input);
+        if let Some(pack) = global_pack_registry().matching(sources, model) {
             return Some(pack);
         }
         let artifacts = kernel_set::retained_artifacts(&input.canonical_set).ok()?;
-        let set = (receipt, input.canonical_set.as_str());
-        let compiled = CompiledPack::compile(model.clone(), set, &artifacts);
+        let compiled = global_pack_registry().prepare(sources, model, &artifacts);
         Some(Arc::new(compiled))
     }
 }

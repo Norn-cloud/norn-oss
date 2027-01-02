@@ -22,6 +22,36 @@ struct CachedFields {
 #[derive(Default, Debug)]
 pub(crate) struct ObservationCache(Mutex<Option<CachedFields>>);
 
+#[test]
+fn observation_entries_belong_to_one_handle() {
+    norn_testkit::finite::check_property([1_u64, 2], |version| {
+        let local = crate::Model::from_definitions(&[], &[]).expect("model");
+        let populate = |model: &crate::Model| {
+            *model.observation_cache().0.lock().expect("lock") = Some(CachedFields {
+                identity: (version, "local".to_owned()),
+                subjects: Arc::from(["subject".to_owned()]),
+            });
+        };
+        populate(&local);
+        let resident = local.clone();
+        let peer = resident.clone();
+        assert!(local.shares_compilation(&peer));
+        assert!(
+            peer.observation_cache().0.lock().expect("lock").is_none(),
+            "shared local observations"
+        );
+        populate(&peer);
+        assert!(
+            resident
+                .observation_cache()
+                .0
+                .lock()
+                .expect("lock")
+                .is_none()
+        );
+    });
+}
+
 pub(crate) fn fields(artifacts: &[norn_ir::ArtifactEnvelope]) -> Result<EvidenceFields, CellError> {
     evidence_fields(artifacts).map_err(CellError::DefinitionReceiptInvalid)
 }

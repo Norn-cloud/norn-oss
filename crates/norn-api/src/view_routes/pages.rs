@@ -196,12 +196,12 @@ impl Labels {
             integrity: norn_ir::v2::label::IntegrityLevel::Trusted,
         };
         let marked = |ids: Option<&[norn_ir::MarkingId]>| -> LabelSet {
-            ids.and_then(|ids| catalog.label(ids.iter()).ok())
+            ids.and_then(|ids| catalog.reading_label(ids.iter()).ok())
                 .unwrap_or_else(|| unrevealable.clone())
         };
         let down_close = |base: &LabelSet| {
             markings.iter().fold(base.clone(), |acc, marking| {
-                if let Ok(single) = catalog.label(std::iter::once(&marking.id))
+                if let Ok(single) = catalog.reading_label(std::iter::once(&marking.id))
                     && catalog.flows_to(&single, base)
                 {
                     label_join(&acc, &single)
@@ -210,7 +210,11 @@ impl Labels {
                 }
             })
         };
-        let allowed = down_close(&catalog.label(clearance.iter().copied()).unwrap_or_default());
+        let allowed = down_close(
+            &catalog
+                .reading_label(clearance.iter().copied())
+                .unwrap_or_default(),
+        );
         let reading = if opened {
             allowed.clone()
         } else {
@@ -221,7 +225,7 @@ impl Labels {
             if let Some((marking, _purpose)) =
                 norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule)
                 && let Ok(base) =
-                    catalog.label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
+                    catalog.reading_label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
             {
                 declassify.insert(rule.clone(), down_close(&base));
             }
@@ -276,7 +280,7 @@ impl Labels {
             let label = property
                 .markings
                 .as_ref()
-                .and_then(|ids| self.catalog.label(ids.iter()).ok())
+                .and_then(|ids| self.catalog.reading_label(ids.iter()).ok())
                 .unwrap_or_else(|| self.unrevealable.clone());
             self.type_label = self.catalog.join(&self.type_label, &label);
             self.markings
@@ -306,7 +310,7 @@ impl Labels {
         let parsed: Vec<norn_ir::MarkingId> =
             ids.into_iter().cloned().map(norn_ir::MarkingId).collect();
         self.catalog
-            .label(&parsed)
+            .reading_label(&parsed)
             .unwrap_or_else(|_unknown| self.unrevealable.clone())
     }
 

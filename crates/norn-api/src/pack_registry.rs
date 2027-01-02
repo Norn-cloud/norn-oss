@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
-use norn_cell::{InstalledDefinitionSet, Model};
+use norn_cell::{InstalledDefinitionInput, InstalledDefinitionSet, Model};
 use norn_ir::ArtifactEnvelope;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -14,6 +14,9 @@ use crate::view_routes::ViewIndex;
 
 pub const DEFAULT_REGISTRY_MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CACHED_LOCALES_PER_PACK: usize = 32;
+fn label_reserve(source_bytes: usize) -> usize {
+    source_bytes.saturating_mul(2).max(128 * 1024)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackKey {
@@ -23,7 +26,50 @@ pub struct PackKey {
     pub serving_bits: u8,
 }
 
-type PackHashesKey = ([u8; 32], [u8; 32], [u8; 32]);
+mod eviction;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PackSources<'a> {
+    receipt: &'a str,
+    canonical: &'a str,
+    registry: &'a [String],
+}
+
+impl<'a> From<&'a InstalledDefinitionInput> for PackSources<'a> {
+    fn from(input: &'a InstalledDefinitionInput) -> Self {
+        Self {
+            receipt: &input.receipt_sha256,
+            canonical: &input.canonical_set,
+            registry: &input.registry,
+        }
+    }
+}
+
+impl<'a> From<&'a InstalledDefinitionSet> for PackSources<'a> {
+    fn from(active: &'a InstalledDefinitionSet) -> Self {
+        Self {
+            receipt: &active.receipt_sha256,
+            canonical: &active.canonical_set,
+            registry: &active.registry,
+        }
+    }
+}
+
+struct CompiledWorld {
+    canonical: norn_cell::model::CompiledSource,
+    registry: Box<[String]>,
+    model: Model,
+}
+
+impl CompiledWorld {
+    fn projects(&self, active: &InstalledDefinitionSet) -> bool {
+        self.model.model_hash() == active.model_hash
+            && self.model.ddl_hash() == active.ddl_hash
+            && self.model.effective_marking_mode() == norn_ir::EffectiveMarkingMode::Full
+            && self.registry.as_ref() == active.registry.as_slice()
+            && self.canonical.as_ref() == active.canonical_set
+    }
+}
 
 impl PackKey {
     #[must_use]
@@ -40,10 +86,6 @@ impl PackKey {
             serving_bits: serving.bits(),
         }
     }
-
-    const fn hashes(&self) -> PackHashesKey {
-        (self.receipt_sha256, self.model_hash, self.ddl_hash)
-    }
 }
 
 fn digest_str(raw: &str) -> [u8; 32] {
@@ -53,31 +95,78 @@ fn digest_str(raw: &str) -> [u8; 32] {
 pub struct CompiledPack {
     key: PackKey,
     receipt_sha256: String,
-    model: Model,
+    world: Arc<CompiledWorld>,
     policy_snapshot: Arc<PolicySnapshot>,
     markings: MarkingCatalog,
     views: Arc<ViewIndex>,
     #[cfg(not(target_arch = "wasm32"))]
     v2_pack: Result<Option<Arc<crate::actions::v2::SharedV2Pack>>, String>,
-    labels_cache: RwLock<BTreeMap<String, Arc<ResolvedLabelsTemplate>>>,
+    labels_cache: RwLock<BTreeMap<String, (usize, Arc<ResolvedLabelsTemplate>)>>,
     estimated_bytes: usize,
+}
+
+pub(crate) struct InstalledPack {
+    version: u64,
+    pack: Arc<CompiledPack>,
+}
+
+impl InstalledPack {
+    pub(crate) fn bind(
+        pack: &Arc<CompiledPack>,
+        active: &InstalledDefinitionSet,
+        model: &Model,
+    ) -> Option<Self> {
+        pack.is_of(active, model).then(|| Self {
+            version: active.version,
+            pack: Arc::clone(pack),
+        })
+    }
+
+    pub(crate) fn identity(&self) -> (u64, String) {
+        (self.version, self.pack.receipt_sha256().to_owned())
+    }
+
+    pub(crate) fn pack(&self) -> &Arc<CompiledPack> {
+        &self.pack
+    }
+
+    pub(crate) fn at(&self, version: u64, receipt: &str) -> Option<Arc<CompiledPack>> {
+        (self.version == version && self.pack.receipt_sha256() == receipt)
+            .then(|| Arc::clone(&self.pack))
+    }
 }
 
 impl CompiledPack {
     #[must_use]
     pub(crate) fn compile(
         model: Model,
-        (receipt_sha256, canonical_set): (&str, &str),
+        sources: PackSources<'_>,
         artifacts: &[ArtifactEnvelope],
     ) -> Self {
-        let serving = Serving::of(&model);
+        let world = Arc::new(CompiledWorld {
+            canonical: model.share_source(sources.canonical),
+            model,
+            registry: sources.registry.into(),
+        });
+        Self::overlay(world, sources.receipt, artifacts)
+    }
+
+    fn overlay(
+        world: Arc<CompiledWorld>,
+        receipt_sha256: &str,
+        artifacts: &[ArtifactEnvelope],
+    ) -> Self {
+        let model = &world.model;
+        let canonical_set = world.canonical.as_ref();
+        let registry = &world.registry;
+        let serving = Serving::of(model);
         let key = PackKey::from_parts(
             receipt_sha256,
             model.model_hash(),
             model.ddl_hash(),
             serving,
         );
-        let policy_snapshot = Arc::new(PolicySnapshot::from_artifacts(&model, artifacts));
+        let policy_snapshot = Arc::new(PolicySnapshot::from_artifacts(model, artifacts));
         let markings = build_marking_catalog(artifacts);
         let envelopes: Result<Vec<Value>, String> =
             serde_json::from_str(canonical_set).map_err(|error| error.to_string());
@@ -96,7 +185,7 @@ impl CompiledPack {
             crate::actions::v2::SharedV2Pack::from_canonical_set(
                 &envelopes,
                 receipt_sha256,
-                Some(&model),
+                Some(model),
                 || Ok(artifacts.into()),
             )
             .map(|opt| opt.map(Arc::new))
@@ -111,9 +200,22 @@ impl CompiledPack {
         #[cfg(target_arch = "wasm32")]
         let v2_bytes = 0usize;
 
-        let estimated_bytes = canonical_set
-            .len()
-            .saturating_mul(2)
+        let source_bytes = registry.iter().fold(canonical_set.len(), |bytes, entry| {
+            bytes
+                .saturating_add(size_of::<String>())
+                .saturating_add(entry.len())
+        });
+        let projection = canonical_set.len().saturating_add(model.ddl_sql().len());
+        let models = projection.saturating_mul(2);
+        let dictionaries = 2_usize * 16 * 1024;
+        let policy_and_laws = canonical_set.len().saturating_mul(2);
+        let estimated_bytes = source_bytes
+            .saturating_add(receipt_sha256.len())
+            .saturating_add(models)
+            .saturating_add(dictionaries)
+            .saturating_add(policy_and_laws)
+            .saturating_add(canonical_set.len())
+            .saturating_add(label_reserve(canonical_set.len()))
             .saturating_add(views.estimated_bytes())
             .saturating_add(markings.len().saturating_mul(128))
             .saturating_add(8192)
@@ -122,7 +224,7 @@ impl CompiledPack {
         Self {
             key,
             receipt_sha256: receipt_sha256.to_owned(),
-            model,
+            world,
             policy_snapshot,
             markings,
             views,
@@ -143,15 +245,65 @@ impl CompiledPack {
         &self.receipt_sha256
     }
 
-    pub(crate) fn is_of(&self, receipt_sha256: &str, model: &Model) -> bool {
-        self.receipt_sha256 == receipt_sha256
-            && self.model.model_hash() == model.model_hash()
-            && self.model.ddl_hash() == model.ddl_hash()
+    fn sources(&self) -> PackSources<'_> {
+        PackSources {
+            receipt: &self.receipt_sha256,
+            canonical: self.world.canonical.as_ref(),
+            registry: &self.world.registry,
+        }
+    }
+
+    pub(crate) fn is_of(&self, active: &InstalledDefinitionSet, model: &Model) -> bool {
+        self.receipt_sha256 == active.receipt_sha256
+            && self.world.projects(active)
+            && self.model().same_definitions(model)
     }
 
     #[must_use]
-    pub const fn model(&self) -> &Model {
-        &self.model
+    pub fn model(&self) -> &Model {
+        &self.world.model
+    }
+
+    fn rebind(&self, world: Arc<CompiledWorld>) -> Self {
+        Self {
+            world,
+            key: self.key,
+            receipt_sha256: self.receipt_sha256.clone(),
+            policy_snapshot: Arc::clone(&self.policy_snapshot),
+            markings: Arc::clone(&self.markings),
+            views: Arc::clone(&self.views),
+            #[cfg(not(target_arch = "wasm32"))]
+            v2_pack: self.v2_pack.clone(),
+            labels_cache: RwLock::default(),
+            estimated_bytes: self.estimated_bytes,
+        }
+    }
+
+    fn external_owners(pack: &mut Arc<Self>) -> usize {
+        let Some(pack) = Arc::get_mut(pack) else {
+            return Arc::strong_count(pack).saturating_sub(1).max(1);
+        };
+        let Some(world) = Arc::get_mut(&mut pack.world) else {
+            return 1;
+        };
+        if Arc::get_mut(&mut pack.policy_snapshot).is_none()
+            || Arc::get_mut(&mut pack.markings).is_none()
+            || Arc::get_mut(&mut pack.views).is_none()
+            || pack.labels_cache.get_mut().map_or(true, |labels| {
+                labels
+                    .values_mut()
+                    .any(|(_, label)| Arc::get_mut(label).is_none())
+            })
+        {
+            return 1;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(Some(v2)) = &mut pack.v2_pack
+            && Arc::get_mut(v2).is_none()
+        {
+            return 1;
+        }
+        usize::from(world.model.has_external_handles(&world.canonical))
     }
 
     #[must_use]
@@ -183,18 +335,34 @@ impl CompiledPack {
         self.labels_cache
             .read()
             .ok()
-            .and_then(|map| map.get(locale).map(Arc::clone))
+            .and_then(|map| map.get(locale).map(|(_, label)| Arc::clone(label)))
     }
 
     pub(crate) fn cache_labels(&self, locale: String, template: ResolvedLabelsTemplate) {
+        let charge = template
+            .charge()
+            .saturating_add(locale.capacity())
+            .saturating_add(size_of::<(String, usize, Arc<ResolvedLabelsTemplate>)>());
+        let Some(room) = label_reserve(self.world.canonical.as_ref().len()).checked_sub(charge)
+        else {
+            return;
+        };
         if let Ok(mut map) = self.labels_cache.write() {
-            if map.len() >= MAX_CACHED_LOCALES_PER_PACK
-                && !map.contains_key(&locale)
-                && let Some(first) = map.keys().next().cloned()
-            {
-                map.remove(&first);
+            if map.contains_key(&locale) {
+                return;
             }
-            map.insert(locale, Arc::new(template));
+            while map.len() >= MAX_CACHED_LOCALES_PER_PACK
+                || map.values().map(|(bytes, _)| bytes).sum::<usize>() > room
+            {
+                let Some(victim) = map
+                    .iter_mut()
+                    .find_map(|(key, (_, cached))| Arc::get_mut(cached).map(|_| key.clone()))
+                else {
+                    return;
+                };
+                map.remove(&victim);
+            }
+            map.insert(locale, (charge, Arc::new(template)));
         }
     }
 
@@ -220,154 +388,213 @@ fn build_marking_catalog(artifacts: &[ArtifactEnvelope]) -> MarkingCatalog {
     Arc::new(catalog)
 }
 
-struct RegistryState {
-    weak: HashMap<PackKey, Weak<CompiledPack>>,
-    by_hashes: HashMap<PackHashesKey, PackKey>,
-    lru: VecDeque<(PackKey, Arc<CompiledPack>)>,
-    lru_bytes: usize,
+struct SharedModelPool {
+    lru: VecDeque<Arc<CompiledPack>>,
+    bypass: Vec<Weak<CompiledPack>>,
     max_bytes: usize,
 }
 
-impl RegistryState {
-    fn new(max_bytes: usize) -> Self {
-        Self {
-            weak: HashMap::new(),
-            by_hashes: HashMap::new(),
-            lru: VecDeque::new(),
-            lru_bytes: 0,
-            max_bytes,
-        }
+impl SharedModelPool {
+    fn peek(&self, matches: impl Fn(&CompiledPack) -> bool) -> Option<Arc<CompiledPack>> {
+        self.lru
+            .iter()
+            .rev()
+            .find(|pack| matches(pack))
+            .map(Arc::clone)
+            .or_else(|| {
+                self.bypass
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|pack| matches(pack))
+            })
     }
 
-    fn touch_lru(&mut self, key: PackKey, pack: &Arc<CompiledPack>) {
-        if let Some(pos) = self.lru.iter().position(|(k, _)| *k == key)
-            && let Some(entry) = self.lru.remove(pos)
+    fn touch(&mut self, pack: &Arc<CompiledPack>) {
+        if let Some(pos) = self.lru.iter().position(|held| Arc::ptr_eq(held, pack))
+            && let Some(hit) = self.lru.remove(pos)
         {
-            self.lru.push_back(entry);
-            return;
-        }
-        let weight = pack.estimated_bytes();
-        if weight > self.max_bytes {
-            return;
-        }
-        while self.lru_bytes.saturating_add(weight) > self.max_bytes {
-            let Some((_, evicted)) = self.lru.pop_front() else {
-                break;
-            };
-            self.lru_bytes = self.lru_bytes.saturating_sub(evicted.estimated_bytes());
-        }
-        self.lru.push_back((key, Arc::clone(pack)));
-        self.lru_bytes = self.lru_bytes.saturating_add(weight);
-    }
-
-    fn get(&mut self, key: &PackKey) -> Option<Arc<CompiledPack>> {
-        if let Some(weak) = self.weak.get(key) {
-            if let Some(pack) = weak.upgrade() {
-                self.touch_lru(*key, &pack);
-                return Some(pack);
-            }
-            self.weak.remove(key);
-            self.by_hashes.remove(&key.hashes());
-        }
-        None
-    }
-
-    fn get_by_hashes(
-        &mut self,
-        receipt_sha256: &str,
-        model_hash: &str,
-        ddl_hash: &str,
-    ) -> Option<Arc<CompiledPack>> {
-        let hashes = (
-            digest_str(receipt_sha256),
-            digest_str(model_hash),
-            digest_str(ddl_hash),
-        );
-        let key = *self.by_hashes.get(&hashes)?;
-        let pack = self.get(&key)?;
-        if pack.receipt_sha256() == receipt_sha256
-            && pack.model().model_hash() == model_hash
-            && pack.model().ddl_hash() == ddl_hash
-        {
-            Some(pack)
-        } else {
-            None
+            self.lru.push_back(hit);
         }
     }
 
-    fn insert(&mut self, pack: Arc<CompiledPack>) -> Arc<CompiledPack> {
-        let key = pack.key();
-        if let Some(existing) = self.get(&key) {
-            return existing;
-        }
-        self.weak.retain(|_, held| held.strong_count() > 0);
-        let live = &self.weak;
-        self.by_hashes.retain(|_, held| live.contains_key(held));
-        self.weak.insert(key, Arc::downgrade(&pack));
-        self.by_hashes.insert(key.hashes(), key);
-        self.touch_lru(key, &pack);
-        pack
-    }
-
-    fn retire(&mut self, pack: &Arc<CompiledPack>) -> Option<Arc<CompiledPack>> {
-        let pos = self
+    fn insert(&mut self, pack: &Arc<CompiledPack>) -> Vec<Arc<CompiledPack>> {
+        self.bypass.retain(|held| held.strong_count() > 0);
+        if self
             .lru
             .iter()
-            .position(|(_, held)| Arc::ptr_eq(held, pack))?;
-        let (_, retired) = self.lru.remove(pos)?;
-        self.lru_bytes = self.lru_bytes.saturating_sub(retired.estimated_bytes());
-        Some(retired)
+            .any(|held| held.model().shares_compilation(pack.model()))
+        {
+            self.bypass.push(Arc::downgrade(pack));
+            return Vec::new();
+        }
+        let rows: Vec<_> = self
+            .lru
+            .iter_mut()
+            .map(|held| eviction::Row {
+                charge: held.estimated_bytes(),
+                owners: CompiledPack::external_owners(held),
+            })
+            .collect();
+        let Some(end) = eviction::plan(&rows, pack.estimated_bytes(), self.max_bytes) else {
+            self.bypass.push(Arc::downgrade(pack));
+            return Vec::new();
+        };
+        let mut retired = Vec::new();
+        for row in rows.iter().take(end) {
+            let Some(held) = self.lru.pop_front() else {
+                unreachable!()
+            };
+            if row.owners == 0 {
+                retired.push(held);
+            } else {
+                self.lru.push_back(held);
+            }
+        }
+        self.lru.rotate_right(end.saturating_sub(retired.len()));
+        self.lru.push_back(Arc::clone(pack));
+        retired
     }
 }
 
 pub struct CompiledPackRegistry {
-    state: Mutex<RegistryState>,
+    state: Mutex<SharedModelPool>,
 }
 
 impl CompiledPackRegistry {
     #[must_use]
     pub fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
-            state: Mutex::new(RegistryState::new(max_bytes)),
+            state: Mutex::new(SharedModelPool {
+                lru: VecDeque::new(),
+                bypass: Vec::new(),
+                max_bytes,
+            }),
         }
     }
 
-    #[must_use]
-    pub fn get(&self, key: &PackKey) -> Option<Arc<CompiledPack>> {
+    fn pool(&self) -> std::sync::MutexGuard<'_, SharedModelPool> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(key)
     }
 
     #[must_use]
-    pub fn get_by_hashes(
+    pub fn resident_charge(&self) -> usize {
+        self.pool().lru.iter().map(|p| p.estimated_bytes()).sum()
+    }
+
+    #[must_use]
+    pub fn live_bypass_charge(&self) -> usize {
+        let live: Vec<_> = self
+            .pool()
+            .bypass
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        live.iter()
+            .fold(0_usize, |sum, p| sum.saturating_add(p.estimated_bytes()))
+    }
+
+    pub(crate) fn touch(&self, pack: &Arc<CompiledPack>) {
+        self.pool().touch(pack);
+    }
+
+    #[must_use]
+    pub fn installed(&self, active: &InstalledDefinitionSet) -> Option<Arc<CompiledPack>> {
+        active.admission_receipt.as_ref()?;
+        self.pool().peek(|pack| {
+            pack.receipt_sha256() == active.receipt_sha256 && pack.world.projects(active)
+        })
+    }
+
+    pub(crate) fn projection(&self, active: &InstalledDefinitionSet) -> Option<Model> {
+        active.admission_receipt.as_ref()?;
+        self.pool()
+            .peek(|pack| pack.world.projects(active))
+            .map(|pack| pack.model().clone())
+    }
+
+    pub(crate) fn matching(
         &self,
-        receipt_sha256: &str,
-        model_hash: &str,
-        ddl_hash: &str,
+        sources: PackSources<'_>,
+        model: &Model,
     ) -> Option<Arc<CompiledPack>> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_by_hashes(receipt_sha256, model_hash, ddl_hash)
+        self.pool()
+            .peek(|pack| pack.sources() == sources && pack.model().same_definitions(model))
     }
 
     #[must_use]
     pub fn intern(&self, pack: Arc<CompiledPack>) -> Arc<CompiledPack> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(pack)
+        let mut pool = self.pool();
+        if let Some(existing) = pool.peek(|held| {
+            held.key() == pack.key()
+                && held.sources() == pack.sources()
+                && held.model().same_definitions(pack.model())
+        }) {
+            pool.touch(&existing);
+            return existing;
+        }
+        let shared = pool.peek(|held| {
+            held.world.canonical == pack.world.canonical
+                && held.world.registry == pack.world.registry
+                && held.model().same_definitions(pack.model())
+        });
+        let mut displaced = None;
+        let mut rebound = None;
+        let mut pack = pack;
+        if let Some(shared) = shared
+            && !Arc::ptr_eq(&shared.world, &pack.world)
+        {
+            let world = Arc::clone(&shared.world);
+            if let Some(candidate) = Arc::get_mut(&mut pack) {
+                displaced = Some(std::mem::replace(&mut candidate.world, world));
+            } else {
+                let overlay = Arc::new(pack.rebind(world));
+                rebound = Some(std::mem::replace(&mut pack, overlay));
+            }
+        }
+        let retired = pool.insert(&pack);
+        drop(pool);
+        drop(retired);
+        drop(displaced);
+        drop(rebound);
+        pack
     }
 
-    pub(crate) fn retire(&self, pack: &Arc<CompiledPack>) {
-        let retired = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retire(pack);
-        drop(retired);
+    pub(crate) fn retire(&self, pack: Arc<CompiledPack>) {
+        let mut pool = self.pool();
+        let Some(pos) = pool.lru.iter().position(|held| Arc::ptr_eq(held, &pack)) else {
+            return;
+        };
+        drop(pack);
+        if pool
+            .lru
+            .get_mut(pos)
+            .is_some_and(|held| CompiledPack::external_owners(held) == 0)
+        {
+            let retired = pool.lru.remove(pos);
+            drop(pool);
+            drop(retired);
+        }
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        sources: PackSources<'_>,
+        model: &Model,
+        artifacts: &[ArtifactEnvelope],
+    ) -> CompiledPack {
+        let shared = self.pool().peek(|pack| {
+            pack.world.registry.as_ref() == sources.registry
+                && pack.world.canonical.as_ref() == sources.canonical
+                && pack.model().same_definitions(model)
+        });
+        match shared {
+            Some(pack) => {
+                CompiledPack::overlay(Arc::clone(&pack.world), sources.receipt, artifacts)
+            }
+            None => CompiledPack::compile(model.clone(), sources, artifacts),
+        }
     }
 
     #[must_use]
@@ -377,21 +604,15 @@ impl CompiledPackRegistry {
         set: &InstalledDefinitionSet,
         artifacts: &[ArtifactEnvelope],
     ) -> Arc<CompiledPack> {
-        let sources = (set.receipt_sha256.as_str(), set.canonical_set.as_str());
+        let sources = PackSources::from(set);
         if set.admission_receipt.is_none() {
             return Arc::new(CompiledPack::compile(model, sources, artifacts));
         }
-        let key = PackKey::from_parts(
-            &set.receipt_sha256,
-            model.model_hash(),
-            model.ddl_hash(),
-            Serving::of(&model),
-        );
-        if let Some(existing) = self.get(&key) {
+        if let Some(existing) = self.matching(sources, &model) {
             return existing;
         }
-        let compiled = Arc::new(CompiledPack::compile(model, sources, artifacts));
-        self.intern(compiled)
+        let compiled = self.prepare(sources, &model, artifacts);
+        self.intern(Arc::new(compiled))
     }
 }
 
@@ -402,7 +623,10 @@ pub fn global_pack_registry() -> &'static CompiledPackRegistry {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod key_tests {
     use super::{CompiledPackRegistry, PackKey};
     use crate::kernel_set::Serving;
 
@@ -418,7 +642,7 @@ mod tests {
         assert_ne!(k1, k3);
         assert_ne!(k1, k4);
         let reg = CompiledPackRegistry::with_max_bytes(1024);
-        assert!(reg.get(&k1).is_none());
-        assert!(reg.get_by_hashes("r1", "m1", "d1").is_none());
+        assert_eq!(reg.resident_charge(), 0);
+        assert_eq!(reg.live_bypass_charge(), 0);
     }
 }

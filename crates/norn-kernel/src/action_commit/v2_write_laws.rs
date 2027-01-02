@@ -82,20 +82,20 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
         let mut laws = Vec::new();
         for (row, alias, rule) in self.written_laws(written)? {
-            let mut coverage = self.law_coverage(&row.key.object_type, &rule, now_ms);
-            let unchanged = is_framed(framed, row, &rule);
+            let mut coverage = self.law_coverage(&row.key.object_type, rule, now_ms);
+            let unchanged = is_framed(framed, row, rule);
             if unchanged && coverage == SliceCoverage::Native {
                 continue;
             }
-            let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
+            let aliases = BTreeMap::from([(alias, &row.key)]);
             let tz = self.policy.timezones.get(&row.key.object_type);
             let day = super::super::effects::today_in(now_ms, tz.map(String::as_str))?;
             let counterexample = if unchanged {
                 false
             } else {
-                match self.evaluate_at(&rule, &BTreeMap::new(), &aliases, day, Some(coverage))? {
+                match self.evaluate_at(rule, &BTreeMap::new(), &aliases, day, Some(coverage))? {
                     Some(Value::Bool(holds)) => !holds,
-                    Some(_) => return Err(rule_refusal(&rule, "core.contract")),
+                    Some(_) => return Err(rule_refusal(rule, "core.contract")),
                     None => {
                         if coverage == SliceCoverage::Native {
                             coverage = SliceCoverage::Partial;
@@ -105,7 +105,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 }
             };
             laws.push(WriteLaw {
-                id: rule.id,
+                id: rule.id.clone(),
                 observation: LawObservation::Forall { counterexample },
                 coverage,
                 policy: rule.on_unknown,
@@ -155,7 +155,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             Some(target.as_str().to_owned())
         };
         let mut found = BTreeMap::new();
-        for (owner, payloads) in &self.policy.laws {
+        for (owner, payloads) in self.policy.laws.iter() {
             for law in payloads {
                 for (path, end) in law_flow::linked_reads(&law.program, owner.as_str(), &target) {
                     let end = end.ok_or_else(|| {

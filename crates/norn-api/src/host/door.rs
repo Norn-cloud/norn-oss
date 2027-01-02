@@ -10,6 +10,7 @@ use norn_ir::{MembershipRoot, PropertyId, RuntimeObject, RuntimeValue};
 use norn_kernel::LogicalTime;
 use norn_kernel::authz::ActorKind;
 
+use super::sign_ins::SignIns;
 use super::{ActionCell, DevHost};
 use crate::clock::ManualClock;
 use crate::object_routes::{RowVisibilityCache, StoreState};
@@ -30,6 +31,13 @@ pub(crate) struct Admission {
     door: u64,
     state: StoreState,
     day: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Open,
+    Member(String),
+    Emergency,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -118,6 +126,7 @@ pub(super) struct Door {
     clock: Arc<ManualClock>,
     saved: Mutex<Option<(StoreState, LogicalTime)>>,
     emergency: OnceLock<EmergencyAccess>,
+    pub(super) sign_ins: SignIns,
 }
 
 impl Door {
@@ -127,6 +136,7 @@ impl Door {
             clock,
             saved: Mutex::new(None),
             emergency: OnceLock::new(),
+            sign_ins: SignIns::default(),
         }
     }
 
@@ -139,6 +149,7 @@ impl Door {
         cell: &ActionCell<E>,
         state: impl FnOnce() -> Result<StoreState, Refusal>,
     ) -> Result<(), Refusal> {
+        self.sign_ins.admit(cell)?;
         let Some(root) = cell.owner().model().membership() else {
             return Ok(());
         };
@@ -179,6 +190,20 @@ impl Door {
         let person = LocalActor::new(person, vec!["owner".to_owned()]);
         let day = self.today(cell, root)?;
         has_access(&cell.owner().read(), root, &person, &day, Lookup::Indexed)
+    }
+
+    pub(super) fn standing<E: SqlEngine>(
+        &self,
+        cell: &ActionCell<E>,
+        caller: &LocalActor,
+    ) -> Result<Standing, Refusal> {
+        let Some(root) = cell.owner().model().membership() else {
+            return Ok(Standing::Open);
+        };
+        if self.is_let_in(cell, caller) {
+            return Ok(Standing::Emergency);
+        }
+        self.today(cell, root).map(Standing::Member)
     }
 
     pub(super) fn admit_request<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
@@ -357,12 +382,6 @@ impl Door {
                 "emergency access is for one person, named by their full id (user:ada)",
             ));
         }
-        let stated = |text: &str| {
-            !text.is_empty()
-                && text.trim() == text
-                && text.len() <= LONGEST_ENTRY_TEXT
-                && !text.chars().any(char::is_control)
-        };
         if ![person, operator, reason].into_iter().all(stated) {
             return Err(Refusal::invalid(
                 "emergency access needs the person, the operator and a reason, each on one line of at most 500 bytes without spaces around it",
@@ -392,6 +411,10 @@ impl Door {
                 && caller.user_id == entry.person
                 && self.now(cell) < entry.until
         })
+    }
+
+    pub(super) fn reads(&self) -> bool {
+        self.clock.is_held()
     }
 
     pub(super) fn follow<E: SqlEngine>(&self, cell: &ActionCell<E>) {
@@ -428,6 +451,13 @@ impl Door {
     ) -> Result<String, Refusal> {
         day_in(self.now(cell), &root.timezone).map_err(Refusal::host)
     }
+}
+
+pub(super) fn stated(text: &str) -> bool {
+    !text.is_empty()
+        && text.trim() == text
+        && text.len() <= LONGEST_ENTRY_TEXT
+        && !text.chars().any(char::is_control)
 }
 
 fn no_active_access() -> Refusal {

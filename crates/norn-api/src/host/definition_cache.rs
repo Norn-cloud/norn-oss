@@ -9,7 +9,7 @@ use crate::refusal::Refusal;
 use super::DevHost;
 
 pub(super) struct CachedCatalog {
-    receipt: Option<String>,
+    identity: Option<(u64, String)>,
     foreign: u64,
     declared: crate::privacy::MarkingCatalog,
     stored: Option<(u64, bool)>,
@@ -138,28 +138,29 @@ impl<E: SqlEngine> DevHost<E> {
         reader: &HostReader<'_, E>,
     ) -> Result<crate::privacy::MarkingCatalog, Refusal> {
         let revision = reader.database_revision().map_err(Refusal::host)?;
-        let receipt = reader
+        let identity = reader
             .active_definitions_identity()
-            .map_err(Refusal::host)?
-            .map(|(_, digest)| digest);
+            .map_err(Refusal::host)?;
         let mut cache = self.markings.lock().map_err(Refusal::host)?;
         let (local, foreign) = revision.unwrap_or_default();
         let mut cached = match cache.take() {
             Some(cached)
-                if revision.is_some() && cached.receipt == receipt && cached.foreign == foreign =>
+                if revision.is_some()
+                    && cached.identity == identity
+                    && cached.foreign == foreign =>
             {
                 cached
             }
             _ => {
-                let declared = if let Some(receipt_digest) = receipt.as_deref()
-                    && let Some(pack) = self.compiled_pack_for_receipt(receipt_digest)
+                let declared = if let Some((version, digest)) = &identity
+                    && let Some(pack) = self.compiled_pack_at(*version, digest)
                 {
                     pack.markings()
                 } else {
                     crate::privacy::catalog_of(reader)?.1
                 };
                 CachedCatalog {
-                    receipt,
+                    identity,
                     foreign,
                     declared,
                     stored: None,
@@ -201,7 +202,7 @@ impl<E: SqlEngine> DevHost<E> {
                 .active_definitions_identity()
                 .map_err(Refusal::host)?;
             let kept = match &identity {
-                Some((version, receipt)) if self.compiled_pack_for_receipt(receipt).is_none() => {
+                Some((version, receipt)) if self.compiled_pack_at(*version, receipt).is_none() => {
                     reader
                         .installed_definitions(Some(*version))
                         .map_err(Refusal::host)?
@@ -215,8 +216,8 @@ impl<E: SqlEngine> DevHost<E> {
                 crate::view_routes::ViewIndex::from_canonical_set(receipt, &installed.canonical_set)
                     .map_or_else(|_| Vec::new(), |index| index.tally_plans())
             }
-            (Some((_, receipt)), None) => self
-                .compiled_pack_for_receipt(receipt)
+            (Some((version, receipt)), None) => self
+                .compiled_pack_at(*version, receipt)
                 .map_or_else(Vec::new, |pack| pack.views().tally_plans()),
             (None, _) => Vec::new(),
         };
@@ -249,7 +250,7 @@ impl<E: SqlEngine> DevHost<E> {
             return Ok(Some((identity.0, Some(foreign), Arc::clone(&cached.index))));
         }
         *cache = None;
-        let index = if let Some(pack) = self.compiled_pack_for_receipt(&identity.1) {
+        let index = if let Some(pack) = self.compiled_pack_at(identity.0, &identity.1) {
             pack.views()
         } else {
             let installed = reader

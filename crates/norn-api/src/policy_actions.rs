@@ -282,16 +282,19 @@ impl DeclaredActions {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedAction),
         );
-        policy
-            .pdp
-            .decide_with_direct_grant(
-                &access_request,
-                caller.subject_id,
-                principal.kind(),
-                &scope,
-                &[action_id],
-            )
-            .is_allow()
+        crate::policy::with_request_entities(|memo| {
+            policy
+                .pdp
+                .decide_with_direct_grant_using(
+                    &access_request,
+                    caller.subject_id,
+                    principal.kind(),
+                    &scope,
+                    &[action_id],
+                    memo,
+                )
+                .is_allow()
+        })
     }
 }
 

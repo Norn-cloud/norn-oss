@@ -199,6 +199,40 @@ pub(crate) struct ResolvedLabelsTemplate {
 }
 
 impl ResolvedLabelsTemplate {
+    pub(crate) fn charge(&self) -> usize {
+        let strings = |values: &[String]| {
+            values.iter().fold(size_of_val(values), |bytes, value| {
+                bytes.saturating_add(value.capacity())
+            })
+        };
+        let mut bytes = size_of::<Self>()
+            .saturating_add(self.locale.capacity())
+            .saturating_add(self.direction.capacity())
+            .saturating_add(strings(&self.required_locales))
+            .saturating_add(size_of_val(self.glossary.as_slice()));
+        for (key, label) in self.entries.iter().chain(&self.ui_strings) {
+            bytes = bytes
+                .saturating_add(size_of::<(String, NornResolvedLabel)>())
+                .saturating_add(key.capacity())
+                .saturating_add(label.label.capacity())
+                .saturating_add(label.description.as_ref().map_or(0, String::capacity))
+                .saturating_add(strings(&label.aliases));
+            for (form, text) in &label.plural {
+                bytes = bytes
+                    .saturating_add(size_of::<(String, String)>())
+                    .saturating_add(form.capacity())
+                    .saturating_add(text.capacity());
+            }
+        }
+        for item in &self.glossary {
+            bytes = bytes
+                .saturating_add(item.term.capacity())
+                .saturating_add(item.kind.capacity())
+                .saturating_add(item.translation.as_ref().map_or(0, String::capacity));
+        }
+        bytes
+    }
+
     pub(crate) fn materialize(&self, definitions_version: u64) -> NornLabelsCatalog {
         NornLabelsCatalog {
             definitions_version,
@@ -262,7 +296,7 @@ pub fn get_labels_conditional<E: SqlEngine>(
         if etag_matches(if_none_match, &etag) {
             return Ok(LabelsOutcome::NotModified { etag });
         }
-        if let Some(pack) = host.compiled_pack_for_receipt(&active_receipt) {
+        if let Some(pack) = host.compiled_pack_at(active_ver, &active_receipt) {
             if let Some(template) = pack.cached_labels(&locale) {
                 return Ok(LabelsOutcome::Catalog(template.materialize(active_ver)));
             }

@@ -1,4 +1,4 @@
-use super::super::{body, fail, parse};
+use super::super::{block_calls, body, fail, file_calls, parse};
 use crate::Violation;
 use std::path::Path;
 
@@ -79,6 +79,73 @@ const LABEL_BODY: &str = "{
     Ok(self.normalize(&label))
 }";
 
+const READING_LABEL_BODY: &str = "{
+    let ids: BTreeSet<&MarkingId> = ids.into_iter().collect();
+    let mut label = self.label(ids.iter().copied())?;
+    let untrusted = ids.into_iter().filter(|id| self.untrusted(id));
+    label.overflow.extend(untrusted.cloned());
+    Ok(self.normalize(&label))
+}";
+
+const CLEARANCE_LABEL_BODY: &str = "{
+    Ok(LabelSet {
+        integrity: IntegrityLevel::Untrusted,
+        ..self.reading_label(ids)?
+    })
+}";
+
+const WRITING_LABEL_BODY: &str = "{
+    let mut written = label.clone();
+    written.overflow.retain(|id| !self.untrusted(id));
+    written
+}";
+
+const CLOSED_LABEL_BODY: &str = "{
+    let (known, unknown): (Vec<_>, Vec<_>) = ids
+        .into_iter()
+        .partition(|id| self.entries.contains_key(*id));
+    let mut label = self.reading_label(known).unwrap_or_default();
+    label.overflow.extend(unknown.into_iter().cloned());
+    label
+}";
+
+const UNTRUSTED_BODY: &str = "{
+    self.entries
+        .get(id)
+        .is_some_and(|entry| matches!(entry.integrity, IntegrityLevel::Untrusted))
+}";
+
+const COVERS_BODY: &str = "{
+    flow_core::covers(grant.as_str(), child.as_str())
+        && (self.untrusted(child) || !self.untrusted(grant))
+}";
+
+const V2_LABELS: &str = "crates/norn-kernel/src/action_commit/v2_labels.rs";
+
+const READERS: &[(&str, Option<&'static str>)] = &[
+    ("crates/norn-api/src/view_routes/pages.rs", None),
+    ("crates/norn-cell-wasm/src/query.rs", None),
+    ("crates/norn-cell-wasm/src/authz.rs", None),
+    ("crates/norn-cell-wasm/src/decide.rs", None),
+    ("crates/norn-cell-wasm/src/defs.rs", None),
+    (V2_LABELS, Some("known")),
+    (V2_LABELS, Some("check_link_edge_visible")),
+    (V2_LABELS, Some("released")),
+    (
+        "crates/norn-kernel/src/action_commit/v2_bind.rs",
+        Some("resolve_clearance"),
+    ),
+    (
+        "crates/norn-kernel/src/action_commit/v2_confidential.rs",
+        Some("covers"),
+    ),
+    (
+        "crates/norn-kernel/src/action_commit/v2_rules.rs",
+        Some("stored_label"),
+    ),
+    ("crates/norn-kernel/src/action_commit/review.rs", None),
+];
+
 const IDS_BODY: &str = "{
     set_bits(label.bits)
         .filter_map(move |bit| self.by_bit.get(usize::try_from(bit).ok()?))
@@ -90,7 +157,7 @@ const FLOW_TERMS: &[&str] = &[
     "!from.local_only || to.local_only",
     "integrity_flows_to(from.integrity, to.integrity)",
     "super::coverage_core::covers_bits(from.bits, to.bits, &self.closure)",
-    "from.overflow.iter().all(|child| { self.ids(to).any(|grant| flow_core::covers(grant.as_str(), child.as_str())) })",
+    "from.overflow.iter().all(|child| self.ids(to).any(|grant| self.covers(grant, child)))",
 ];
 
 fn only<T>(mut iter: impl Iterator<Item = T>) -> Option<T> {
@@ -326,8 +393,31 @@ fn valid_catalog(file: &syn::File) -> bool {
         && catalog_flows_to(file)
         && catalog_method(file, "label", true, &["ids"])
             .is_some_and(|block| same_block(block, LABEL_BODY))
+        && catalog_method(file, "reading_label", true, &["ids"])
+            .is_some_and(|block| same_block(block, READING_LABEL_BODY))
+        && catalog_method(file, "clearance_label", true, &["ids"])
+            .is_some_and(|block| same_block(block, CLEARANCE_LABEL_BODY))
+        && catalog_method(file, "writing_label", true, &["label"])
+            .is_some_and(|block| same_block(block, WRITING_LABEL_BODY))
+        && catalog_method(file, "closed_label", true, &["ids"])
+            .is_some_and(|block| same_block(block, CLOSED_LABEL_BODY))
+        && catalog_method(file, "untrusted", true, &["id"])
+            .is_some_and(|block| same_block(block, UNTRUSTED_BODY))
+        && catalog_method(file, "covers", true, &["grant", "child"])
+            .is_some_and(|block| same_block(block, COVERS_BODY))
         && catalog_method(file, "ids", true, &["label"])
             .is_some_and(|block| same_block(block, IDS_BODY))
+}
+
+fn reads_by_marking(file: &syn::File, function: Option<&'static str>) -> bool {
+    let calls = |name| match function {
+        None => file_calls(file, name),
+        Some(function) => body(file, function).map_or(0, |block| block_calls(block, name)),
+    };
+    (calls("reading_label") > 0 || calls("clearance_label") > 0)
+        && calls("label") == 0
+        && calls("closed_label") == 0
+        && calls("writing_label") == 0
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
@@ -347,12 +437,23 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "LabelCatalog must build sorted trusted bits and closure rows in lockstep and preserve bit, metadata, and overflow flow checks",
         );
     }
+    for &(path, function) in READERS {
+        if !reads_by_marking(&parse(root, path)?, function) {
+            fail(
+                findings,
+                "v2 reading label",
+                &format!(
+                    "{path} must compare what a caller may read with LabelCatalog::reading_label or LabelCatalog::clearance_label only"
+                ),
+            );
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{coverage_module, valid_catalog};
+    use super::{coverage_module, reads_by_marking, valid_catalog};
     use crate::assurance::mediation::wiring::parsed;
 
     const LATTICE: &str =
@@ -426,6 +527,37 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_uses_no_other_label() {
+        let reader = "fn read() { catalog.reading_label(ids) } fn write() { catalog.label(ids) }";
+        for (source, function, accepted) in [
+            (reader, Some("read"), true),
+            (reader, Some("write"), false),
+            (reader, Some("absent"), false),
+            (reader, None, false),
+            ("fn read() { catalog.reading_label(ids) }", None, true),
+            ("fn read() { catalog.clearance_label(ids) }", None, true),
+            (
+                "fn read() { LabelCatalog::label(&catalog, catalog.reading_label(ids)) }",
+                None,
+                false,
+            ),
+            ("fn read() { catalog.closed_label(ids) }", None, false),
+            (
+                "fn read() { catalog.writing_label(&catalog.reading_label(ids)) }",
+                None,
+                false,
+            ),
+            ("fn read() {}", None, false),
+        ] {
+            assert_eq!(
+                reads_by_marking(&parsed(source), function),
+                accepted,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn flows_to_and_plumbing_reject_swaps_and_omissions() {
         let reordered = LATTICE.replacen(
             "from.level <= to.level\n            && (!from.local_only || to.local_only)",
@@ -448,6 +580,21 @@ mod tests {
                     "covers_bits(to.bits, from.bits, &self.closure)",
                 ),
                 ("drop level check", "from.level <= to.level", "true"),
+                (
+                    "change a writing label",
+                    "written.overflow.retain(|id| !self.untrusted(id));",
+                    "",
+                ),
+                (
+                    "change a closed label",
+                    "self.reading_label(known)",
+                    "self.label(known)",
+                ),
+                (
+                    "change a clearance label",
+                    "..self.reading_label(ids)?",
+                    "..self.label(ids)?",
+                ),
                 (
                     "drop locality check",
                     "(!from.local_only || to.local_only)",
@@ -489,6 +636,16 @@ mod tests {
                     "usize::try_from(bit + 1).ok()?",
                 ),
                 ("drop ids overflow", ".chain(&label.overflow)", ""),
+                (
+                    "let an untrusted parent cover a trusted child",
+                    "&& (self.untrusted(child) || !self.untrusted(grant))",
+                    "",
+                ),
+                (
+                    "drop names from a reading label",
+                    "label.overflow.extend(untrusted.cloned());",
+                    "",
+                ),
                 (
                     "shadow flow_core",
                     "use crate::ifc::{ClassificationLabel, flow_core};",

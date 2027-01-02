@@ -22,7 +22,7 @@
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/preflight.rs": 2,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/publication.rs": 2,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs": 1,
-    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs": 14,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs": 12,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/storage.rs": 4,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/versions.rs": 2,
     "crates/norn-skeleton-guard/src/assurance/production.rs": 1,
@@ -771,7 +771,6 @@
       "subject_key_redacts_debug_and_vault_shred_works"
     ],
     "crates/norn-cell/src/search/tests.rs": [
-      "block_max_wand_matches_exhaustive_oracle_and_skips_blocks",
       "can_prune_matches_ieee_float_comparison_across_special_values",
       "cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones",
       "corrupt_disk_cache_is_rejected_without_promoting_to_memory",

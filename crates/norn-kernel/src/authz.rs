@@ -6,7 +6,7 @@ pub use norn_authz::{
 #[cfg(feature = "pdp")]
 pub use norn_authz::{
     AuthzError, AuthzSchema, DenyReason, DeterminingPolicy, Pdp, PdpDecision, PdpExplanation,
-    compile, compile_all_projected, infer_principal_attributes,
+    RequestEntities, compile, compile_all_projected, infer_principal_attributes,
 };
 pub use norn_authz::{
     EffectiveAccess, NornAuthz, SourceAclAccess, SourceAclDecision, SourceAclDenyReason,

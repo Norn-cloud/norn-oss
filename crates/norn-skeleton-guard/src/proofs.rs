@@ -16,6 +16,7 @@ mod controls;
 mod obligations;
 mod pins;
 mod results;
+mod runtime_names;
 mod spock_obligations;
 mod surface;
 mod tools;
@@ -29,6 +30,9 @@ pub use controls::{
     BridgeRecord, ControlRecord, ControlsReport, QueryRecord, RejectedMutantRecord,
 };
 pub(crate) use pins::{GUARD, check};
+#[cfg(test)]
+pub(crate) use runtime_names::MANIFEST_PATH as RUNTIME_FAULTS;
+pub(crate) use runtime_names::ratchet as runtime_ratchet;
 pub(crate) use spock_obligations::parse_spock_obligations;
 pub use surface::specification_digests;
 use tools::Resolved;

@@ -66,8 +66,13 @@ export const CONTROL_SUITES = {
   "engine-runtime": {
     report: "runtime-controls.json",
     section: "runtime",
-    roots: ["norn-cell", "norn-tests-core"],
-    extra: CELL_FIXTURES,
+    roots: ["norn-api", "norn-cell", "norn-tests-core"],
+    extra: [
+      ...CELL_FIXTURES,
+      "fixtures/demo/explorer/three-systems.definitions.json",
+      "fixtures/demo/scrap-yield-k1.csv",
+      "verification/assurance/treasury-release.json",
+    ],
   },
   "match-runtime": {
     report: "match-runtime-controls.json",

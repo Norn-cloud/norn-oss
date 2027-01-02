@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { emitTs, type EmittedTs } from "./emit_ts.ts"
-import { definitionHashes, semanticSetHash } from "./hash.ts"
+import {
+  definitionHashesFromJson,
+  semanticSetHashFromJson,
+} from "./hash.ts"
 import { parseNorn } from "./parser.ts"
 import type { NornFile } from "./ast.ts"
 import { NornLangError, type Diagnostic, type Span } from "./span.ts"
@@ -13,10 +16,182 @@ export interface RunOptions {
   readonly env?: string
   readonly foundation?: boolean
   readonly nornBin?: string
+  readonly timeoutMs?: number
+  readonly maxOutputBytes?: number
+}
+
+const DEFAULT_SUBPROCESS_TIMEOUT_MS = 30_000
+const MAX_SUBPROCESS_TIMEOUT_MS = 600_000
+const DEFAULT_MAX_SUBPROCESS_OUTPUT_BYTES = 16 * 1024 * 1024
+
+function resolveMaxOutputBytes(options: Pick<RunOptions, "maxOutputBytes"> = {}): number {
+  return options.maxOutputBytes !== undefined && Number.isFinite(options.maxOutputBytes) && options.maxOutputBytes > 0
+    ? Math.trunc(options.maxOutputBytes)
+    : DEFAULT_MAX_SUBPROCESS_OUTPUT_BYTES
+}
+
+async function readBoundedFileText(path: string, maxBytes: number): Promise<string> {
+  const file = Bun.file(path)
+  if (file.size > maxBytes) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-OUTPUT-LIMIT",
+        severity: "error",
+        message: `norn output file exceeded ${maxBytes} bytes`,
+        span: { file: "<norn>", start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1 },
+      },
+    ])
+  }
+  return await file.text()
+}
+
+interface SubprocessResult {
+  readonly exitCode: number
+  readonly stdout: string
+  readonly stderr: string
+}
+
+async function readBoundedStream(
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  signal: AbortSignal,
+  onOverflow: () => void,
+): Promise<{ readonly text: string; readonly overflowed: boolean }> {
+  if (stream === null) return { text: "", overflowed: false }
+  const reader = stream.getReader()
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        onOverflow()
+        try {
+          await reader.cancel()
+        } catch {
+        }
+        return { text: "", overflowed: true }
+      }
+      chunks.push(value)
+    }
+  } catch {
+    if (signal.aborted) return { text: "", overflowed: false }
+    throw new Error("failed to read subprocess stream")
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { text: Buffer.from(merged).toString("utf8"), overflowed: false }
+}
+
+export async function runBoundedProcess(
+  proc: {
+    readonly stdout: ReadableStream<Uint8Array> | null
+    readonly stderr: ReadableStream<Uint8Array> | null
+    readonly exited: Promise<number>
+    readonly kill: (signal?: number | NodeJS.Signals) => void
+  },
+  options: Pick<RunOptions, "timeoutMs" | "maxOutputBytes"> = {},
+): Promise<SubprocessResult> {
+  const rawTimeout =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.trunc(options.timeoutMs)
+      : DEFAULT_SUBPROCESS_TIMEOUT_MS
+  const timeoutMs = Math.min(Math.max(1, rawTimeout), MAX_SUBPROCESS_TIMEOUT_MS)
+  const maxBytes = resolveMaxOutputBytes(options)
+
+  let timedOut = false
+  let outputOverflowed = false
+  const ac = new AbortController()
+  const killSafe = (): void => {
+    try {
+      proc.kill("SIGKILL")
+    } catch {
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    killSafe()
+    ac.abort()
+  }, timeoutMs)
+
+  try {
+    const [stdoutRes, stderrRes, exitCode] = await Promise.all([
+      readBoundedStream(proc.stdout, maxBytes, ac.signal, () => {
+        outputOverflowed = true
+        killSafe()
+        ac.abort()
+      }),
+      readBoundedStream(proc.stderr, maxBytes, ac.signal, () => {
+        outputOverflowed = true
+        killSafe()
+        ac.abort()
+      }),
+      proc.exited,
+    ])
+
+    if (timedOut) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-TIMEOUT",
+          severity: "error",
+          message: `norn subprocess timed out after ${timeoutMs}ms`,
+          span: { file: "<norn>", start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1 },
+        },
+      ])
+    }
+    if (outputOverflowed || stdoutRes.overflowed || stderrRes.overflowed) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-OUTPUT-LIMIT",
+          severity: "error",
+          message: `norn subprocess output exceeded ${maxBytes} bytes`,
+          span: { file: "<norn>", start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1 },
+        },
+      ])
+    }
+
+    return { exitCode, stdout: stdoutRes.text, stderr: stderrRes.text }
+  } catch (err) {
+    killSafe()
+    ac.abort()
+    await proc.exited.catch(() => {})
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function runNornSubprocess(
+  bin: string,
+  args: readonly string[],
+  options: Pick<RunOptions, "timeoutMs" | "maxOutputBytes"> = {},
+): Promise<SubprocessResult> {
+  const proc = Bun.spawn([bin, ...args], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  return runBoundedProcess(proc, options)
 }
 
 export interface CompileResult {
   readonly artifacts: readonly Record<string, unknown>[]
+  readonly rawArtifactsJson: string
   readonly semanticHash: string
   readonly definitionHashes: ReadonlyMap<string, string>
   readonly clientCode?: string
@@ -304,25 +479,26 @@ export async function compileNorn(
     }
     args.push(tsPath)
 
-    const proc = Bun.spawnSync([bin, ...args], { stdout: "pipe", stderr: "pipe" })
+    const proc = await runNornSubprocess(bin, args, options)
     if (proc.exitCode !== 0) {
-      const stderr = Buffer.from(proc.stderr).toString("utf8")
-      const stdout = Buffer.from(proc.stdout).toString("utf8")
-      throw new NornLangError(parseCompilerFailure(stderr || stdout, emitted, ast.span))
+      throw new NornLangError(parseCompilerFailure(proc.stderr || proc.stdout, emitted, ast.span))
     }
 
-    const artifacts = (await Bun.file(outPath).json()) as Record<string, unknown>[]
+    const maxBytes = resolveMaxOutputBytes(options)
+    const rawArtifactsJson = await readBoundedFileText(outPath, maxBytes)
+    const artifacts = JSON.parse(rawArtifactsJson) as Record<string, unknown>[]
     const lifecycleErrors = verifyCompiledLifecycles(ast, artifacts)
     if (lifecycleErrors.length > 0) {
       throw new NornLangError(lifecycleErrors)
     }
     const result: CompileResult = {
       artifacts,
-      semanticHash: semanticSetHash(artifacts),
-      definitionHashes: definitionHashes(artifacts),
+      rawArtifactsJson,
+      semanticHash: semanticSetHashFromJson(rawArtifactsJson),
+      definitionHashes: definitionHashesFromJson(rawArtifactsJson),
     }
     if (options.withClient === true) {
-      const clientCode = await Bun.file(clientPath).text()
+      const clientCode = await readBoundedFileText(clientPath, maxBytes)
       return { ...result, clientCode }
     }
     return result
@@ -343,12 +519,13 @@ export async function checkNorn(source: string, options: RunOptions = {}): Promi
     const artifactsPath = join(dir, "artifacts.json")
     writeFileSync(tsPath, emitted.code, "utf8")
 
-    const compileProc = Bun.spawnSync(
-      [bin, "compile", "--org", options.org ?? "org1", "--env", options.env ?? "dev", "--out", artifactsPath, tsPath],
-      { stdout: "pipe", stderr: "pipe" },
+    const compileProc = await runNornSubprocess(
+      bin,
+      ["compile", "--org", options.org ?? "org1", "--env", options.env ?? "dev", "--out", artifactsPath, tsPath],
+      options,
     )
     if (compileProc.exitCode !== 0) {
-      const compOut = Buffer.from(compileProc.stderr).toString("utf8").trim() || Buffer.from(compileProc.stdout).toString("utf8").trim()
+      const compOut = compileProc.stderr.trim() || compileProc.stdout.trim()
       const diagnostics = parseCompilerFailure(compOut, emitted, ast.span)
       return {
         admitted: false,
@@ -356,7 +533,9 @@ export async function checkNorn(source: string, options: RunOptions = {}): Promi
         rawReport: { ok: false, stage: "compile" },
       }
     }
-    const compiledArtifacts = (await Bun.file(artifactsPath).json()) as Record<string, unknown>[]
+    const compiledArtifacts = JSON.parse(
+      await readBoundedFileText(artifactsPath, resolveMaxOutputBytes(options)),
+    ) as Record<string, unknown>[]
     const lifecycleErrors = verifyCompiledLifecycles(ast, compiledArtifacts)
     if (lifecycleErrors.length > 0) {
       return {
@@ -381,9 +560,9 @@ export async function checkNorn(source: string, options: RunOptions = {}): Promi
       args.push("--foundation")
     }
 
-    const proc = Bun.spawnSync([bin, ...args], { stdout: "pipe", stderr: "pipe" })
-    const stdout = Buffer.from(proc.stdout).toString("utf8").trim()
-    const stderr = Buffer.from(proc.stderr).toString("utf8").trim()
+    const proc = await runNornSubprocess(bin, args, options)
+    const stdout = proc.stdout.trim()
+    const stderr = proc.stderr.trim()
 
     if (stdout.length === 0) {
       throw new NornLangError(parseCompilerFailure(stderr, emitted, ast.span))
@@ -486,9 +665,9 @@ export async function testNorn(
     }
     args.push(scenarioPath)
 
-    const proc = Bun.spawnSync([bin, ...args], { stdout: "pipe", stderr: "pipe" })
-    const stdout = Buffer.from(proc.stdout).toString("utf8").trim()
-    const stderr = Buffer.from(proc.stderr).toString("utf8").trim().replaceAll(dir, "<scenario-dir>")
+    const proc = await runNornSubprocess(bin, args, options)
+    const stdout = proc.stdout.trim()
+    const stderr = proc.stderr.trim().replaceAll(dir, "<scenario-dir>")
     if (stdout.length === 0) {
       throw new Error(`norn test produced no output (exit ${proc.exitCode}): ${stderr}`)
     }
@@ -537,19 +716,22 @@ export async function compileTsFile(
       args.push("--client-out", clientPath)
     }
     args.push(tsPath)
-    const proc = Bun.spawnSync([bin, ...args], { stdout: "pipe", stderr: "pipe" })
+    const proc = await runNornSubprocess(bin, args, options)
     if (proc.exitCode !== 0) {
-      const detail = Buffer.from(proc.stderr).toString("utf8").trim() || Buffer.from(proc.stdout).toString("utf8").trim()
+      const detail = proc.stderr.trim() || proc.stdout.trim()
       throw new Error(`norn compile failed: ${detail}`)
     }
-    const artifacts = (await Bun.file(outPath).json()) as Record<string, unknown>[]
+    const maxBytes = resolveMaxOutputBytes(options)
+    const rawArtifactsJson = await readBoundedFileText(outPath, maxBytes)
+    const artifacts = JSON.parse(rawArtifactsJson) as Record<string, unknown>[]
     const result: CompileResult = {
       artifacts,
-      semanticHash: semanticSetHash(artifacts),
-      definitionHashes: definitionHashes(artifacts),
+      rawArtifactsJson,
+      semanticHash: semanticSetHashFromJson(rawArtifactsJson),
+      definitionHashes: definitionHashesFromJson(rawArtifactsJson),
     }
     if (options.withClient === true) {
-      return { ...result, clientCode: await Bun.file(clientPath).text() }
+      return { ...result, clientCode: await readBoundedFileText(clientPath, maxBytes) }
     }
     return result
   } finally {

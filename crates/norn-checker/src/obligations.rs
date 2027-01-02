@@ -5,6 +5,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub mod agreement;
+pub mod conservation;
+pub(crate) mod conservation_core;
 pub mod evidence;
 pub mod explicit;
 pub(crate) mod frame_core;

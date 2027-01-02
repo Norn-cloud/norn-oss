@@ -72,7 +72,7 @@ pub(crate) fn answer(
     version: u64,
     query: &Query,
 ) -> Answer {
-    let Ok(clearance_label) = defs.catalog.label(clearance) else {
+    let Ok(clearance_label) = defs.catalog.reading_label(clearance) else {
         return Answer {
             scope_key: scope_key.to_owned(),
             version,
@@ -123,7 +123,7 @@ where
 {
     let ids: Vec<MarkingId> = markings.into_iter().collect();
     catalog
-        .label(&ids)
+        .reading_label(&ids)
         .is_ok_and(|required| catalog.flows_to(&required, clearance))
 }
 
@@ -185,7 +185,7 @@ pub(crate) fn apply_overlay(
     host: &mut SnapshotHost,
     patches: Vec<Patch>,
 ) {
-    let Ok(clearance_label) = defs.catalog.label(clearance) else {
+    let Ok(clearance_label) = defs.catalog.reading_label(clearance) else {
         return;
     };
     for patch in patches {

@@ -182,6 +182,7 @@ impl LocalActor {
 struct ActiveCaller {
     actor: LocalActor,
     internal_timer: bool,
+    entities: std::rc::Rc<RefCell<norn_kernel::authz::RequestEntities>>,
     admission: Option<crate::host::Admission>,
 }
 
@@ -276,10 +277,23 @@ pub(crate) fn remember_admission(admission: crate::host::Admission) {
     });
 }
 
+pub(crate) fn with_request_entities<T>(
+    decide: impl FnOnce(Option<&mut norn_kernel::authz::RequestEntities>) -> T,
+) -> T {
+    ACTIVE_ACTOR.with(|slot| {
+        let actor = slot.borrow();
+        let mut memo = actor
+            .as_ref()
+            .and_then(|caller| caller.entities.try_borrow_mut().ok());
+        decide(memo.as_deref_mut())
+    })
+}
+
 pub fn with_actor<T>(actor: Option<&LocalActor>, run: impl FnOnce() -> T) -> T {
     let next = actor.map(|caller| ActiveCaller {
         actor: caller.clone(),
         internal_timer: false,
+        entities: std::rc::Rc::default(),
         admission: admission_of(caller),
     });
     let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(next));
@@ -291,6 +305,7 @@ fn with_internal_timer_actor<T>(run: impl FnOnce() -> T) -> T {
     let timer = ActiveCaller {
         actor: LocalActor::new(TIMER_PRINCIPAL, vec![TIMER_ROLE.to_owned()]),
         internal_timer: true,
+        entities: std::rc::Rc::default(),
         admission: None,
     };
     let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(Some(timer)));
@@ -645,34 +660,33 @@ impl PolicyEngine {
     pub(crate) fn use_compiled<E: SqlEngine>(
         &self,
         store: &HostStore<E>,
-        pack: &crate::pack_registry::CompiledPack,
-    ) -> Result<(), Refusal> {
-        let selected = store.read().active_definitions_identity();
-        let identity = match selected {
-            Ok(Some(identity))
-                if identity.1 == pack.receipt_sha256()
-                    && pack.model().model_hash() == store.model().model_hash()
-                    && pack.model().ddl_hash() == store.model().ddl_hash() =>
-            {
-                identity
-            }
-            other => {
-                self.set_snapshot(ActivePolicy {
-                    rules: Arc::new(PolicySnapshot::failed(
-                        "compiled policy differs from active definitions",
-                    )),
-                    identity: None,
-                })?;
-                return Err(match other {
-                    Err(error) => Refusal::host(error),
-                    Ok(_) => Refusal::host("compiled policy differs from active definitions"),
-                });
-            }
+        pack: &Arc<crate::pack_registry::CompiledPack>,
+    ) -> Result<crate::pack_registry::InstalledPack, Refusal> {
+        let selected = store.read().installed_definitions(None);
+        let Some(installed) = selected
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|active| {
+                crate::pack_registry::InstalledPack::bind(pack, active, store.model())
+            })
+        else {
+            self.set_snapshot(ActivePolicy {
+                rules: Arc::new(PolicySnapshot::failed(
+                    "compiled policy differs from active definitions",
+                )),
+                identity: None,
+            })?;
+            return Err(match selected {
+                Err(error) => Refusal::host(error),
+                Ok(_) => Refusal::host("compiled policy differs from active definitions"),
+            });
         };
         self.set_snapshot(ActivePolicy {
             rules: pack.policy_snapshot(),
-            identity: Some(identity),
-        })
+            identity: Some(installed.identity()),
+        })?;
+        Ok(installed)
     }
 
     pub fn refresh<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
@@ -855,6 +869,7 @@ impl Authorizer for PolicyEngine {
                 | Operation::ManageStorage
                 | Operation::CallAction(_)
                 | Operation::WriteDefinitions
+                | Operation::EndSignIns
                 | Operation::StartRun(_)
                 | Operation::ProvisionCell
                 | Operation::SyncSource(_)
@@ -877,6 +892,7 @@ impl Authorizer for PolicyEngine {
                 actor.has_any(&["viewer", "member", "admin", "owner"])
             }
             Operation::WriteDefinitions
+            | Operation::EndSignIns
             | Operation::ManageStorage
             | Operation::ProvisionCell
             | Operation::SyncSource(_)
@@ -1224,6 +1240,7 @@ mod caller_kind_tests {
         let caller = ActiveCaller {
             actor,
             internal_timer: false,
+            entities: std::rc::Rc::default(),
             admission: None,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
@@ -1247,6 +1264,7 @@ mod caller_kind_tests {
         let caller = ActiveCaller {
             actor: LocalActor::new("service:norn.timer", vec!["norn.timer".to_owned()]),
             internal_timer: true,
+            entities: std::rc::Rc::default(),
             admission: None,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");

@@ -104,12 +104,23 @@ impl<E: SqlEngine> HostStore<E> {
         model: crate::Model,
         expected: &CellId,
     ) -> Result<Self, CellError> {
-        Self::open_admitted(engine, model, &mut |_| Ok(expected.clone()), Some(expected))
+        Self::open_admitted(
+            engine,
+            model,
+            &mut |_| Ok(expected.clone()),
+            Some(expected),
+            None,
+        )
     }
 
     pub fn cell_id(&self) -> Result<Option<CellId>, CellError> {
         self.read().check_live()?;
         read(&self.conn)
+    }
+
+    pub fn ledger_head(&self) -> Result<Option<(u64, String)>, CellError> {
+        self.read().check_live()?;
+        crate::export_journal::head_hash(&self.conn)
     }
 
     pub fn require_cell_id(&self, expected: &CellId) -> Result<(), CellError> {

@@ -813,16 +813,19 @@ impl DeclaredReads {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
         );
-        policy
-            .base
-            .decide_with_direct_grant(
-                &request,
-                caller.subject_id,
-                principal.kind(),
-                scope,
-                &READ_CAPABILITIES,
-            )
-            .is_allow()
+        crate::policy::with_request_entities(|memo| {
+            policy
+                .base
+                .decide_with_direct_grant_using(
+                    &request,
+                    caller.subject_id,
+                    principal.kind(),
+                    scope,
+                    &READ_CAPABILITIES,
+                    memo,
+                )
+                .is_allow()
+        })
     }
 }
 

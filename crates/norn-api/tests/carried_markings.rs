@@ -88,6 +88,30 @@ fn mark(place: &mut Value, markings: &BTreeSet<&str>) {
     }
 }
 
+const FIELD_MARKINGS: [(&str, &str, &str); 3] = [
+    ("treasury.first", "untrusted", "low"),
+    ("treasury.second", "untrusted", "high"),
+    ("treasury.third", "treasury", "critical"),
+];
+
+pub(crate) fn held_markings(chosen: usize) -> Vec<&'static str> {
+    FIELD_MARKINGS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| chosen & (1_usize << index) != 0)
+        .map(|(_, (id, _, _))| *id)
+        .collect()
+}
+
+pub(crate) fn declared_markings() -> [Value; 3] {
+    FIELD_MARKINGS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "null"}
+        })
+    })
+}
+
 pub(crate) fn view(id: &str, columns: &[&str]) -> Value {
     let select: Vec<Value> = columns
         .iter()
@@ -648,7 +672,8 @@ pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
         .into_iter()
         .map(|message| match message {
             Outgoing::Message(text) => {
-                serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into()))
+                let text = text.to_string();
+                serde_json::from_str(&text).unwrap_or(Value::String(text))
             }
             other @ (Outgoing::Renew { .. } | Outgoing::Close { .. }) => {
                 json!(format!("{other:?}"))
@@ -667,6 +692,7 @@ fn unmarked(heard: &[Outgoing]) -> Value {
     let unmarked = |sent: &&Outgoing| matches!(sent, Outgoing::Message(text) if text.is_unmarked());
     for sent in heard.iter().filter(|sent| !unmarked(sent)) {
         if let Outgoing::Message(text) = sent {
+            let text = text.to_string();
             let stays = text.contains(SNAPSHOT) && text.contains(ON_THE_DEVICE);
             assert!(!stays, "{text}");
         }

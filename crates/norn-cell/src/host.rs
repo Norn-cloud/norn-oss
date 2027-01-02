@@ -236,6 +236,11 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     pub const fn owner(&self) -> &HostStore<S> {
         &self.store
     }
+
+    pub fn reuse_compilation(&mut self, shared: &crate::Model) {
+        self.store.reuse_compilation(shared);
+    }
+
     #[must_use]
     pub fn into_store(self) -> HostStore<S> {
         self.store
@@ -393,6 +398,14 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     ) -> Result<CommitOutcome, CellError> {
         let (_, head) = self.store.read().ledger_tail()?;
         self.record_privacy_event(&format!("emergency-access:{head}"), entry.ledger_event()?)
+    }
+
+    pub fn record_sign_ins_ended(
+        &mut self,
+        ended: &crate::store::SignInsEnded,
+    ) -> Result<CommitOutcome, CellError> {
+        let (_, head) = self.store.read().ledger_tail()?;
+        self.record_privacy_event(&format!("sign-ins-ended:{head}"), ended.ledger_event()?)
     }
 
     pub fn record_refused_acceptance(

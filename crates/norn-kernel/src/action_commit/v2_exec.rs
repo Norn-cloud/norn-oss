@@ -89,7 +89,7 @@ use resolve::{
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
-pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
+pub use rules::{LawTable, V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
 pub use saved_input::{
     FilledFields, SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources,
     saved_call_protections,

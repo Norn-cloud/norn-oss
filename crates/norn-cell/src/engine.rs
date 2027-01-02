@@ -4,6 +4,7 @@ use crate::CellError;
 pub struct WriteRevision {
     writes: std::cell::Cell<u64>,
     unsaved: std::cell::Cell<Option<bool>>,
+    refusing: std::cell::Cell<bool>,
 }
 
 struct Unsaved<'a>(&'a WriteRevision);
@@ -14,12 +15,25 @@ impl WriteRevision {
         Self {
             writes: std::cell::Cell::new(0),
             unsaved: std::cell::Cell::new(None),
+            refusing: std::cell::Cell::new(false),
         }
     }
-    pub fn note(&self, sql: &str) {
-        if !statement::only_reads(sql) {
-            self.wrote();
+    pub fn note(&self, sql: &str) -> Result<(), CellError> {
+        if statement::only_reads(sql) {
+            Ok(())
+        } else {
+            self.writing()
         }
+    }
+    pub fn writing(&self) -> Result<(), CellError> {
+        if self.refusing.get() {
+            return Err(write_refused());
+        }
+        self.wrote();
+        Ok(())
+    }
+    pub fn refuse(&self, refuse: bool) {
+        self.refusing.set(refuse);
     }
     pub fn wrote(&self) {
         if self.unsaved.get().is_some() {
@@ -39,6 +53,10 @@ impl WriteRevision {
     pub fn current(&self, in_transaction: bool) -> Option<(u64, u64)> {
         (!in_transaction).then(|| (self.writes.get(), 0))
     }
+}
+
+fn write_refused() -> CellError {
+    CellError::Engine("a read may not save".to_owned())
 }
 
 impl Unsaved<'_> {
@@ -247,6 +265,7 @@ pub trait SqlEngine {
         &[]
     }
     fn read_isolation(&self) -> ReadIsolation;
+    fn refuse_writes(&self, refuse: bool);
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         Ok(None)
     }
@@ -347,6 +366,9 @@ macro_rules! forward_sql_read_isolation {
     ($field:tt) => {
         fn read_isolation(&self) -> $crate::engine::ReadIsolation {
             self.$field.read_isolation()
+        }
+        fn refuse_writes(&self, refuse: bool) {
+            self.$field.refuse_writes(refuse);
         }
         fn read_snapshot<T>(
             &self,
@@ -452,6 +474,9 @@ impl SqlEngine for NoEngine {
     fn read_isolation(&self) -> ReadIsolation {
         match *self {}
     }
+    fn refuse_writes(&self, _: bool) {
+        match *self {}
+    }
     fn execute(&self, _: &str, _: &[SqlValue]) -> Result<(), CellError> {
         match *self {}
     }
@@ -501,6 +526,7 @@ mod native {
         target: Arc<Mutex<Option<String>>>,
         journal_mode: Cell<Option<&'static str>>,
         reading: Cell<bool>,
+        refusing: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
         payload_limit: crate::PayloadLimit,
     }
@@ -578,9 +604,17 @@ mod native {
                 target,
                 journal_mode: Cell::new(None),
                 reading: Cell::new(false),
+                refusing: Cell::new(false),
                 checkpoint_key: None,
                 payload_limit: crate::PayloadLimit::default(),
             })
+        }
+
+        fn may_run(&self, statement: &rusqlite::Statement<'_>) -> Result<(), CellError> {
+            if self.refusing.get() && !statement.readonly() {
+                return Err(super::write_refused());
+            }
+            Ok(())
         }
 
         fn backup_into(&self, dst: &mut Connection, label: &str) -> Result<(), CellError> {
@@ -874,6 +908,9 @@ mod native {
         fn read_isolation(&self) -> ReadIsolation {
             ReadIsolation::Revisioned
         }
+        fn refuse_writes(&self, refuse: bool) {
+            self.refusing.set(refuse);
+        }
         fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
             self.checkpoint_key
         }
@@ -950,6 +987,7 @@ mod native {
             let mut stmt = self.conn.prepare_cached(sql)?;
             #[cfg(feature = "fault-injection")]
             told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
             stmt.execute(rusqlite::params_from_iter(params))?;
             Ok(())
         }
@@ -963,6 +1001,7 @@ mod native {
             let mut stmt = self.conn.prepare_cached(sql)?;
             #[cfg(feature = "fault-injection")]
             told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
             stmt.execute(rusqlite::params_from_iter(params))?;
             Ok(())
         }
@@ -976,6 +1015,7 @@ mod native {
             let mut stmt = self.conn.prepare_cached(sql)?;
             #[cfg(feature = "fault-injection")]
             told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
             let width = stmt.column_count();
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut result = Vec::new();
@@ -1014,6 +1054,7 @@ mod native {
             let mut stmt = self.conn.prepare_cached(sql)?;
             #[cfg(feature = "fault-injection")]
             told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
             let width = stmt.column_count();
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut result = Vec::new();
@@ -1039,6 +1080,9 @@ mod native {
             Ok(result)
         }
         fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
+            if self.refusing.get() {
+                return Err(super::write_refused());
+            }
             let _c = StatementCount::start(&self.conn, &[]);
             validate_bindings(sql, &[])?;
             self.user_sql.store(true, Ordering::Relaxed);

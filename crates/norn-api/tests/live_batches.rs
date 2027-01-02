@@ -28,7 +28,7 @@ fn answers(heard: Vec<Outgoing>) -> Result<Vec<Value>, Failure> {
         let Outgoing::Message(text) = sent else {
             return Err(format!("{sent:?}").into());
         };
-        let message: Value = serde_json::from_str(&text)?;
+        let message: Value = serde_json::from_str(&text.to_string())?;
         if message.get("digest").is_some() {
             let part = |path: &str| message.pointer(path).cloned().unwrap_or_default();
             answers.push(json!([part("/id"), part("/status"), part("/body/version")]));

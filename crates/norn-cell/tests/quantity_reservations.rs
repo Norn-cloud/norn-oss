@@ -1069,6 +1069,10 @@ impl SqlEngine for InterleavingEngine {
         self.inner.read_isolation()
     }
 
+    fn refuse_writes(&self, refuse: bool) {
+        self.inner.refuse_writes(refuse);
+    }
+
     fn read_snapshot<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> {
         self.inner.read_snapshot(f)
     }

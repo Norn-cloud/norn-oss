@@ -80,7 +80,7 @@ if (mode === "collect") {
     data.reads = sizes[0]
   }
   if (examples) {
-    for (const name of ["core", "checker", "cell", "totals"]) {
+    function measure(name) {
       const run = Bun.spawnSync(
         ["/usr/bin/time", "-f", "%M %U %S", "-o", name + ".time", examples + "/" + name + "_measure"],
         { stdout: "pipe", stderr: "inherit", timeout: 180000 },
@@ -91,11 +91,20 @@ if (mode === "collect") {
         .split(/\s+/)
         .map(Number)
       assert.ok(peakRssKiB > 0 && Number.isFinite(userSeconds + systemSeconds))
-      data[name] = {
+      return {
         ...JSON.parse(run.stdout.toString()),
         process: { peakRssKiB, userSeconds, systemSeconds },
       }
     }
+    const samples = Array.from({ length: 31 }, () => measure("core"))
+    const rate = (sample) => sample.simple_rule_evaluations_per_second
+    for (const sample of samples) {
+      assert.equal(sample.simple_rule_evaluations, 20_000)
+      assert.ok(Number.isFinite(rate(sample)) && rate(sample) > 0)
+    }
+    const median = samples.toSorted((a, b) => rate(a) - rate(b))[Math.floor(samples.length / 2)]
+    data.core = { ...median, simple_rule_rates: samples.map(rate) }
+    for (const name of ["checker", "cell", "totals"]) data[name] = measure(name)
     data.totals.added_us = Object.fromEntries(
       data.totals.writes_us.map(({ records, counted, uncounted }) => [records, counted.p50 - uncounted.p50]),
     )

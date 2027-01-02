@@ -66,6 +66,42 @@ describe("master targets ledger and fail-closed performance revalidator", () => 
     const selfCheck = comparePerformanceReports(ledger, baseline, structuredClone(baseline))
     assert.ok(selfCheck.ok, selfCheck.ok ? "" : selfCheck.error)
     assert.equal(selfCheck.value.regressions.length, 0)
+    const summary = selfCheck.value
+    for (const kpi of ledger.rooflines) {
+      if (kpi.gate === "external") continue
+      assert.equal(summary.metricRevisions[kpi.reportPath] ?? summary.baselineRevision, kpi.baselineRev, kpi.id)
+    }
+    const markdown = formatComparisonMarkdown(summary)
+    for (const delta of summary.deltas) {
+      const expected = summary.metricRevisions[delta.reportPath] ?? summary.baselineRevision
+      assert.ok(markdown.includes(`| ${delta.id} | ${delta.gate} | ${expected} |`))
+    }
+    for (const metricRevisions of [{ missing: baseline.revision }, { "core.simple_rule_evaluations_per_second": "bad" }, []]) {
+      assert.equal(comparePerformanceReports(ledger, { ...baseline, metricRevisions }, baseline).ok, false)
+    }
+  })
+
+  test("Core comparisons require the median of 31 complete native runs", () => {
+    const ledger = loadRepoLedger()
+    const baseline = loadRepoBaseline()
+    const core = baseline.core as { simple_rule_rates: number[] }
+    const rates = core.simple_rule_rates
+    const invalid = [
+      { simple_rule_rates: undefined },
+      { simple_rule_rates: rates.slice(1) },
+      { simple_rule_rates: [...rates.slice(1), Number.NaN] },
+      { simple_rule_evaluations: 19_999 },
+      { simple_rule_evaluations_per_second: 1 },
+    ]
+    for (const change of invalid) {
+      const bad = { ...baseline, core: { ...core, ...change } }
+      for (const result of [comparePerformanceReports(ledger, bad, baseline), comparePerformanceReports(ledger, baseline, bad)]) {
+        assert.equal(result.ok, false)
+        if (!result.ok) assert.match(result.error, /Core rate must be the median/)
+      }
+    }
+    const reordered = { ...baseline, core: { ...core, simple_rule_rates: [...rates].reverse() } }
+    assert.ok(comparePerformanceReports(ledger, baseline, reordered).ok)
   })
 
   test("string-aware KCL parser handles braces, brackets, escaped quotes, comments, and rejects unknown enums or truncated blocks", () => {

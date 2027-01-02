@@ -342,6 +342,7 @@ impl MainView {
             }
             Operation::QueryStorage
             | Operation::ManageStorage
+            | Operation::EndSignIns
             | Operation::StartRun(_)
             | Operation::ProvisionCell
             | Operation::SyncSource(_)

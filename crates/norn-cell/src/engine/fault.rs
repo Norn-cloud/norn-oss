@@ -222,6 +222,9 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
     fn read_isolation(&self) -> ReadIsolation {
         self.inner.read_isolation()
     }
+    fn refuse_writes(&self, refuse: bool) {
+        self.inner.refuse_writes(refuse);
+    }
     fn read_snapshot<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> {
         self.live()?;
         self.inner.read_snapshot(f)
@@ -446,6 +449,9 @@ mod callback_native {
         fn read_isolation(&self) -> ReadIsolation {
             ReadIsolation::ExclusiveSynchronous
         }
+        fn refuse_writes(&self, refuse: bool) {
+            self.revision.refuse(refuse);
+        }
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
             Ok(self.revision.current(self.active.get()))
         }
@@ -454,12 +460,12 @@ mod callback_native {
         }
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             super::super::validate_bindings(sql, params)?;
-            self.revision.note(sql);
+            self.revision.note(sql)?;
             self.storage.exec(sql, params)
         }
         fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
             super::super::validate_bindings(sql, &[])?;
-            self.revision.wrote();
+            self.revision.writing()?;
             self.storage.exec_batch(sql)
         }
         fn transaction<T, X: From<CellError>>(

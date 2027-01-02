@@ -133,6 +133,10 @@ impl ValidatedPolicySet {
         self.inner.by_resource.applicable(resource)
     }
 
+    pub(crate) fn shares_schema(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner.schema, &other.inner.schema)
+    }
+
     pub(crate) fn schema(&self) -> &crate::base::RuntimeAuthzSchema {
         &self.inner.schema
     }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { Effect, checkContract, checkOracle, checkProperty } from "../../../tools/norn-ts/test/property.ts"
 import { formatNorn } from "../src/fmt.ts"
 import {
@@ -11,6 +12,8 @@ import {
   missingInventoryIds,
 } from "../src/inventory.ts"
 import { parseNorn } from "../src/parser.ts"
+import { compileNorn, runBoundedProcess } from "../src/runner.ts"
+import { NornLangError } from "../src/span.ts"
 import { createStudioBuilderHandler, type BuilderGrant, type StudioSessionGrant } from "../src/studio_rpc.ts"
 import { VisualBuilderSession, type VisualObjectDecl } from "../src/visual_bridge.ts"
 import {
@@ -1449,6 +1452,338 @@ permissions desk
             expect(out.forkPlanStepStatus).toBe(400)
             expect(out.okScenarioStatus).toBe(200)
             expect(out.leaksTempDir).toBe(false)
+          }),
+      ),
+    ))
+
+  test("TS reverse-import confinement, async timed subprocesses, sanitized scenario errors, and Origin/Content-Type enforcement", () =>
+    Effect.runPromise(
+      checkContract(
+        "confined TS import rejects all non-@norn/authoring/v2 imports without touching disk, runner uses bounded async subprocesses, and RPC enforces Origin/Content-Type and sanitized errors",
+        ["confinement_and_rpc_hardening"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const runnerSrc = readFileSync(resolve(import.meta.dir, "../src/runner.ts"), "utf8")
+            expect(runnerSrc.includes("spawnSync")).toBe(false)
+
+            const disallowedTsInputs = [
+              `import x from "../secret"\nexport const a = x`,
+              `import type { A } from "../secret"\nexport const a = 1`,
+              `export * from "../secret"`,
+              `export type { X } from "../secret"`,
+              `import x from "\\u002e\\u002e/secret"\nexport const a = x`,
+              `import "../secret"`,
+              `const x = import("../secret")`,
+              `type T = typeof import("../secret")`,
+              `const x = require("../secret")`,
+              `import x = require("../secret")`,
+              `import x fr\\u006fm "../secret"`,
+              `/// <reference path="../secret" />\nexport const a = 1`,
+              `import fs from "node:fs"\nexport const a = fs`,
+              `import { x } from "./sibling"\nexport const a = x`,
+              `//\rimport type { X } from "../secret"\nexport const a = 1`,
+              `//\u2028import type { X } from "../secret"\nexport const a = 1`,
+              `//\u2029export type { X } from "../secret"\nexport const a = 1`,
+              `const r = /[/*]/;\nimport type { X } from "../secret"\n/* */\nexport const a = 1`,
+              `import type { A } from\u00A0"../secret"\nexport const a = 1`,
+              `export type * from\u3000"../secret"`,
+              `import\uFEFF"../secret"`,
+              `import { Norn } from "@norn/authoring/v2"\nexport const a = 1\u0007`,
+              `import { Norn } from "@norn/authoring/v2"\nexport\u000Bconst a = 1`,
+              `import { Norn } from "@norn/authoring/v2"\nexport\u000Cconst a = 1`,
+            ]
+
+            const vaultWithBlockDoc = `/* doc note: /// <reference path="example" /> — café */\n${readFileSync(
+              resolve(ROOT, "crates/norn-cli/tests/fixtures/v2/vault.ts"),
+              "utf8",
+            )}`
+            const docSession = VisualBuilderSession.empty({ file: "vault.norn", namespace: "vault" })
+            const docImport = await docSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "doc-comment-vault",
+              op: { kind: "replaceFromSource", dsl: "ts", source: vaultWithBlockDoc },
+            })
+            expect(docImport.ok).toBe(true)
+            if (docImport.ok) {
+              expect(docImport.diagnostics).toEqual([])
+              expect(docImport.draftSource.norn).not.toBeNull()
+            }
+
+            let streamKilled = false
+            let stderrCancelled = false
+            let streamFailed = false
+            let resolveExited!: (code: number) => void
+            const mockExited = new Promise<number>((res) => {
+              resolveExited = res
+            })
+            const failingStdout = new ReadableStream<Uint8Array>({
+              pull() {
+                throw new Error("boom stream")
+              },
+            })
+            const hangingStderr = new ReadableStream<Uint8Array>({
+              cancel() {
+                stderrCancelled = true
+              },
+            })
+            try {
+              await runBoundedProcess({
+                stdout: failingStdout,
+                stderr: hangingStderr,
+                exited: mockExited,
+                kill() {
+                  streamKilled = true
+                  resolveExited(137)
+                },
+              })
+            } catch {
+              streamFailed = true
+            }
+            expect(streamFailed).toBe(true)
+            expect(streamKilled).toBe(true)
+            expect(stderrCancelled).toBe(true)
+
+            const bigTimeoutCompile = await compileNorn(LIVE_WORKFLOW_NORN, {
+              file: "leave_visual.norn",
+              timeoutMs: 2 ** 31 + 1000,
+            })
+            expect(bigTimeoutCompile.artifacts.length).toBeGreaterThan(0)
+
+            const confSession = VisualBuilderSession.empty({ file: "conf.norn", namespace: "conf" })
+            const refusedCodes: string[] = []
+            for (let i = 0; i < disallowedTsInputs.length; i++) {
+              const res = await confSession.applyCommand({
+                expectedRevision: i + 1,
+                commandId: `conf-ts-${i}`,
+                op: { kind: "replaceFromSource", dsl: "ts", source: disallowedTsInputs[i]! },
+              })
+              expect(res.ok).toBe(true)
+              if (res.ok) {
+                expect(res.draftSource.norn).toBeNull()
+                refusedCodes.push(res.diagnostics[0]?.code ?? "")
+              }
+            }
+
+            const tmpDir = mkdtempSync(join(tmpdir(), "norn-timeout-test-"))
+            let timeoutCode = ""
+            let outputLimitCode = ""
+            let eventLoopTicked = false
+            let sanitizedScenarioStatus = 0
+            let sanitizedScenarioMsg = ""
+            let timeoutScenarioStatus = 0
+            let noAdmittedStatus = 0
+            let noAdmittedMsg = ""
+            try {
+              const slowBin = join(tmpDir, "slow.sh")
+              writeFileSync(slowBin, "#!/bin/sh\nsleep 5\n", "utf8")
+              chmodSync(slowBin, 0o755)
+
+              const tickTimer = setTimeout(() => {
+                eventLoopTicked = true
+              }, 20)
+              try {
+                await compileNorn(LIVE_WORKFLOW_NORN, {
+                  file: "leave_visual.norn",
+                  nornBin: slowBin,
+                  timeoutMs: 120,
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) {
+                  timeoutCode = err.diagnostics[0]?.code ?? ""
+                }
+              } finally {
+                clearTimeout(tickTimer)
+              }
+
+              const noisyBin = join(tmpDir, "noisy.sh")
+              writeFileSync(noisyBin, "#!/bin/sh\nhead -c 8192 /dev/zero | tr '\\0' 'a'\n", "utf8")
+              chmodSync(noisyBin, 0o755)
+              try {
+                await compileNorn(LIVE_WORKFLOW_NORN, {
+                  file: "leave_visual.norn",
+                  nornBin: noisyBin,
+                  maxOutputBytes: 1024,
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) {
+                  outputLimitCode = err.diagnostics[0]?.code ?? ""
+                }
+              }
+
+              const brokenSession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+                nornBin: join(tmpDir, "secret-missing-host-binary"),
+              })
+              const slowSession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+                nornBin: slowBin,
+                timeoutMs: 120,
+              })
+              const unadmittedSession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+              })
+              const sessions = new Map<string, VisualBuilderSession>([
+                ["org_demo/dev/broken", brokenSession],
+                ["org_demo/dev/slow", slowSession],
+                ["org_demo/dev/unadmitted", unadmittedSession],
+              ])
+              const handler = createStudioBuilderHandler({
+                authenticate: async (req) =>
+                  req.headers.get("x-token") === "ok"
+                    ? {
+                        actorId: "u-1",
+                        orgId: "org_demo",
+                        envId: "dev",
+                        grants: ["builder.read", "builder.write", "builder.verify", "builder.scenario"] as readonly BuilderGrant[],
+                      }
+                    : null,
+                resolveSession: async (grant, sessionId) => sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+              })
+
+              const unauthBadPost = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/command", {
+                  method: "POST",
+                  headers: { "content-type": "text/plain", origin: "https://evil.example" },
+                  body: "{}",
+                }),
+              )
+              expect(unauthBadPost.status).toBe(401)
+
+              const badContentType = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/command", {
+                  method: "POST",
+                  headers: { "x-token": "ok", "content-type": "text/plain" },
+                  body: "{}",
+                }),
+              )
+              expect(badContentType.status).toBe(415)
+              expect(badContentType.headers.get("x-content-type-options")).toBe("nosniff")
+
+              const crossOriginPost = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/command", {
+                  method: "POST",
+                  headers: {
+                    "x-token": "ok",
+                    "content-type": "application/json; charset=utf-8",
+                    origin: "https://evil.example",
+                  },
+                  body: JSON.stringify({ expectedRevision: 1, commandId: "c1", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+                }),
+              )
+              expect(crossOriginPost.status).toBe(403)
+
+              const sameOriginPost = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/command", {
+                  method: "POST",
+                  headers: {
+                    "x-token": "ok",
+                    "content-type": "application/json; charset=utf-8",
+                    origin: "http://studio.local",
+                  },
+                  body: JSON.stringify({ expectedRevision: 1, commandId: "c-same", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+                }),
+              )
+              expect(sameOriginPost.status).toBe(200)
+
+              const strictOriginHandler = createStudioBuilderHandler({
+                allowedOrigins: ["https://studio.norn.cloud"],
+                authenticate: async () => ({
+                  actorId: "u-1",
+                  orgId: "org_demo",
+                  envId: "dev",
+                  grants: ["builder.read", "builder.write"] as readonly BuilderGrant[],
+                }),
+                resolveSession: async (grant, sessionId) => sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+              })
+              const missingOriginRes = await strictOriginHandler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/command", {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ expectedRevision: 2, commandId: "c-no-orig", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+                }),
+              )
+              expect(missingOriginRes.status).toBe(403)
+
+              const allowedOriginRes = await strictOriginHandler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/command", {
+                  method: "POST",
+                  headers: { "content-type": "application/json", origin: "https://studio.norn.cloud" },
+                  body: JSON.stringify({ expectedRevision: 2, commandId: "c-allow-orig", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+                }),
+              )
+              expect(allowedOriginRes.status).toBe(200)
+
+              const brokenRes = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/broken/scenario", {
+                  method: "POST",
+                  headers: { "x-token": "ok", "content-type": "application/json" },
+                  body: JSON.stringify({ expectedRevision: 1, target: "draft", scenario: LIVE_WORKFLOW_SCENARIO }),
+                }),
+              )
+              sanitizedScenarioStatus = brokenRes.status
+              sanitizedScenarioMsg = ((await brokenRes.json()) as { readonly message: string }).message
+
+              const brokenVerifyRes = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/broken/verify", {
+                  method: "POST",
+                  headers: { "x-token": "ok", "content-type": "application/json" },
+                  body: JSON.stringify({ expectedRevision: 1 }),
+                }),
+              )
+              const brokenVerifyJson = (await brokenVerifyRes.json()) as {
+                readonly admitted: boolean
+                readonly diagnostics: readonly { readonly code: string; readonly message: string }[]
+              }
+              expect(brokenVerifyRes.status).toBe(200)
+              expect(brokenVerifyJson.admitted).toBe(false)
+              expect(brokenVerifyJson.diagnostics[0]?.code).toBe("NORN-BRIDGE-VERIFY-ERROR")
+              expect(brokenVerifyJson.diagnostics[0]?.message).toBe("verification failed")
+
+              const slowRes = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/slow/scenario", {
+                  method: "POST",
+                  headers: { "x-token": "ok", "content-type": "application/json" },
+                  body: JSON.stringify({ expectedRevision: 1, target: "draft", scenario: LIVE_WORKFLOW_SCENARIO }),
+                }),
+              )
+              timeoutScenarioStatus = slowRes.status
+
+              const noAdmRes = await handler(
+                new Request("http://studio.local/api/studio/builder/sessions/unadmitted/scenario", {
+                  method: "POST",
+                  headers: { "x-token": "ok", "content-type": "application/json" },
+                  body: JSON.stringify({ target: "admitted", scenario: LIVE_WORKFLOW_SCENARIO }),
+                }),
+              )
+              noAdmittedStatus = noAdmRes.status
+              noAdmittedMsg = ((await noAdmRes.json()) as { readonly message: string }).message
+            } finally {
+              rmSync(tmpDir, { recursive: true, force: true })
+            }
+
+            return {
+              refusedAll: refusedCodes.length === disallowedTsInputs.length && refusedCodes.every((c) => c === "NORN-BRIDGE-TS-IMPORT-REFUSED"),
+              timeoutCode,
+              outputLimitCode,
+              eventLoopTicked,
+              sanitizedScenarioStatus,
+              sanitizedScenarioMsg,
+              timeoutScenarioStatus,
+              noAdmittedStatus,
+              noAdmittedMsg,
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.refusedAll).toBe(true)
+            expect(out.timeoutCode).toBe("NORN-LANG-TIMEOUT")
+            expect(out.outputLimitCode).toBe("NORN-LANG-OUTPUT-LIMIT")
+            expect(out.eventLoopTicked).toBe(true)
+            expect(out.sanitizedScenarioStatus).toBe(400)
+            expect(out.sanitizedScenarioMsg).toBe("scenario execution failed")
+            expect(out.timeoutScenarioStatus).toBe(504)
+            expect(out.noAdmittedStatus).toBe(400)
+            expect(out.noAdmittedMsg).toBe("no admitted snapshot exists yet")
           }),
       ),
     ))

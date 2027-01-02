@@ -129,6 +129,7 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
         out.extend(compare(&old, &read(&root.join(path))?)?);
     }
     out.extend(crate::proofs::control_ratchet(root, commit, &retired)?);
+    out.extend(crate::proofs::runtime_ratchet(root, commit, &retired)?);
     let (old, cur): (Literals, Literals) = pair(root, commit, NON_CODE_LITERALS)?;
     for added in cur.non_code_literals.difference(&old.non_code_literals) {
         out.push(violation(

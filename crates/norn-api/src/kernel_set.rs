@@ -5,7 +5,7 @@ use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_checker::{EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, ResourceLimitProfile, RuntimeValue};
 
 mod accepted;
 pub(crate) mod json_decode;
@@ -641,29 +641,21 @@ fn kernel_snapshot(
     if !scope_findings.is_empty() {
         return Err(KernelRefusal::Refused(scope_findings));
     }
-    let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-    let mut extensions = Vec::new();
+    let mut parts = norn_checker::admitted_world::DecodedEntityParts::default();
     for artifact in artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
     {
         let root = json_decode::decode_entity_root_ref(artifact.payload.as_object_map())
             .map_err(|e| invalid(&artifact.artifact_id)(&e))?;
-        match root {
-            EntityRoot::V2(root) => {
-                objects.push(root.object_type);
-            }
-            EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-            EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            EntityRoot::V2Markings(_) => {}
-            EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
-        }
+        parts.push(root);
     }
-    Model::apply_extensions(&mut objects, extensions).map_err(|e| invalid("extensions")(&e))?;
+    Model::apply_extensions(&mut parts.object_types, parts.extensions)
+        .map_err(|e| invalid("extensions")(&e))?;
     Ok(ModelDefinitionSnapshot {
-        object_types: objects,
-        property_types: properties,
-        interfaces,
+        object_types: parts.object_types,
+        property_types: parts.property_types,
+        interfaces: parts.interfaces,
         binding_indexes: Vec::new(),
         law_artifacts: artifacts
             .iter()

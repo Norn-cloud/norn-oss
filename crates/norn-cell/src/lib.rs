@@ -163,7 +163,7 @@ pub use store::{
     LinkedRow, MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification,
     MarkingReveal, NewlyMarked, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin,
     Receipt, ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance,
-    SavesGoal, StoreOptions, TimerEntry, WrittenRow,
+    SavesGoal, SignInsEnded, StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

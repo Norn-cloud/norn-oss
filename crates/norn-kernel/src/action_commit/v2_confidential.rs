@@ -49,7 +49,7 @@ impl Opening<'_> {
     fn covers(&self, markings: &BTreeSet<String>) -> bool {
         let ids: Vec<MarkingId> = markings.iter().cloned().map(MarkingId).collect();
         self.labels
-            .label(&ids)
+            .reading_label(&ids)
             .is_ok_and(|label| self.labels.flows_to(&label, self.clearance))
     }
 

@@ -1652,6 +1652,259 @@ fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_clos
     Ok(())
 }
 
+#[test]
+fn wasm_non_blank_text_enforced_locally_and_with_catalog() -> Res {
+    let key = SigningKey::from_bytes(&[15; 32]);
+    let (definitions, policies) = fixture(&key);
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let cell = seeded()?;
+    let mut bundle: Value = from_str(&definitions)?;
+    let text_ty = json!({ "kind": "text", "maxBytes": 32 });
+    let authored = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?;
+    for definition in authored.iter_mut() {
+        if definition["binding"] == "CashShift" {
+            definition["payload"]["properties"]["note"] = json!({
+                "type": text_ty,
+                "nonBlank": true
+            });
+        }
+        if definition["binding"] == "reconcileCount" {
+            definition["payload"]["inputSchema"]["note"] = text_ty.clone();
+            let writes = definition["payload"]["writes"]
+                .as_array_mut()
+                .ok_or("writes")?;
+            let mut write = writes
+                .iter()
+                .find(|write| write["property"] == "status")
+                .cloned()
+                .ok_or("status write")?;
+            write["property"] = json!("note");
+            write["rule"]["ruleId"] = json!("treasury.reconcile_count.write.shift.note");
+            write["rule"]["params"] = json!({ "note": text_ty });
+            write["rule"]["output"] = text_ty.clone();
+            write["rule"]["program"]["params"] = json!([{ "name": "note", "ty": text_ty }]);
+            write["rule"]["program"]["body"]["lets"] = json!([
+                { "id": 0, "ty": text_ty, "op": { "kind": "param", "param": 0 } }
+            ]);
+            writes.push(write);
+        }
+    }
+    let defs = Definitions::from_json(&bundle.to_string())?;
+    let ctx = Ctx {
+        defs: &defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+        withheld: &|_| false,
+    };
+    let shift: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
+        "name": "treasury.CashShift",
+        "properties": [
+            { "id": "status", "type": { "kind": "enum", "values": [
+                { "value": "open" }, { "value": "counting" }, { "value": "closed" }
+            ] }, "constraints": { "nullable": false } },
+            { "id": "opened_on", "type": { "kind": "text" }, "constraints": { "nullable": true } },
+            { "id": "drawer", "type": { "kind": "text" }, "constraints": { "nullable": true } },
+            { "id": "note", "type": { "kind": "text" }, "constraints": {
+                "nullable": true,
+                "maxLength": 32,
+                "pattern": r"[^\s\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]"
+            } }
+        ]
+    }))?;
+    let drawer: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
+        "name": "treasury.CashDrawer",
+        "properties": [
+            { "id": "expected_balance", "type": { "kind": "decimal", "scale": 2 }, "constraints": { "nullable": true } },
+            { "id": "currency", "type": { "kind": "text" }, "constraints": { "nullable": true } }
+        ]
+    }))?;
+    let count: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
+        "name": "treasury.CashCount",
+        "properties": [
+            { "id": "counted", "type": { "kind": "decimal", "scale": 2 }, "constraints": { "nullable": true } },
+            { "id": "variance", "type": { "kind": "decimal", "scale": 2 }, "constraints": { "nullable": true } },
+            { "id": "band", "type": { "kind": "text" }, "constraints": { "nullable": true } }
+        ]
+    }))?;
+    let catalog = norn_kernel::TypeCatalog::new([&shift, &drawer, &count]);
+    norn_testkit::finite::check_oracle(
+        [
+            ("", false),
+            ("   ", false),
+            ("\u{2003}", false),
+            (" ok ", true),
+        ],
+        |(note, ok)| -> Res {
+            let mut request = msg("reconcile_count", "non-blank");
+            request
+                .input
+                .insert("note".into(), RuntimeValue::String(note.into()));
+            let local = wasm::decide(&ctx, &request);
+            let server = wasm::decide_with_catalog(&ctx, &request, Some(&catalog));
+            for result in [local, server] {
+                assert_eq!(
+                    result.preflight.can_run, ok,
+                    "{note:?}: {:?}",
+                    result.preflight.refusal
+                );
+                assert_eq!(result.committable, ok);
+                if !ok {
+                    assert_eq!(
+                        result.preflight.refusal.ok_or("expected refusal")?.code,
+                        "core.out_of_range"
+                    );
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn wasm_intervals_overlap_evaluates_and_traps_invalid_intervals() -> Res {
+    let key = SigningKey::from_bytes(&[16; 32]);
+    let (definitions, policies) = fixture(&key);
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let cell = seeded()?;
+    let mut bundle: Value = from_str(&definitions)?;
+    let instant_ty = json!({ "kind": "instant" });
+    let bool_ty = json!({ "kind": "bool" });
+    let authored = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?;
+    for definition in authored.iter_mut() {
+        if definition["binding"] == "CashShift" {
+            definition["payload"]["properties"]["overlapped"] = json!({ "type": bool_ty });
+        }
+        if definition["binding"] == "reconcileCount" {
+            for param in ["a_start", "a_end", "b_start", "b_end"] {
+                definition["payload"]["inputSchema"][param] = instant_ty.clone();
+            }
+            let writes = definition["payload"]["writes"]
+                .as_array_mut()
+                .ok_or("writes")?;
+            let mut write = writes
+                .iter()
+                .find(|write| write["property"] == "status")
+                .cloned()
+                .ok_or("status write")?;
+            write["property"] = json!("overlapped");
+            write["rule"]["ruleId"] = json!("treasury.reconcile_count.write.shift.overlapped");
+            write["rule"]["params"] = json!({
+                "a_start": instant_ty,
+                "a_end": instant_ty,
+                "b_start": instant_ty,
+                "b_end": instant_ty
+            });
+            write["rule"]["output"] = bool_ty.clone();
+            write["rule"]["program"]["params"] = json!([
+                { "name": "a_end", "ty": instant_ty },
+                { "name": "a_start", "ty": instant_ty },
+                { "name": "b_end", "ty": instant_ty },
+                { "name": "b_start", "ty": instant_ty }
+            ]);
+            write["rule"]["program"]["body"] = json!({
+                "lets": [
+                    { "id": 0, "ty": instant_ty, "op": { "kind": "param", "param": 0 } },
+                    { "id": 1, "ty": instant_ty, "op": { "kind": "param", "param": 1 } },
+                    { "id": 2, "ty": instant_ty, "op": { "kind": "param", "param": 2 } },
+                    { "id": 3, "ty": instant_ty, "op": { "kind": "param", "param": 3 } },
+                    { "id": 4, "ty": bool_ty, "op": {
+                        "kind": "intervals-overlap",
+                        "aStart": 1,
+                        "aEnd": 0,
+                        "bStart": 3,
+                        "bEnd": 2
+                    } }
+                ],
+                "result": 4
+            });
+            writes.push(write);
+        }
+    }
+    let defs = Definitions::from_json(&bundle.to_string())?;
+    let ctx = Ctx {
+        defs: &defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+        withheld: &|_| false,
+    };
+    norn_testkit::finite::check_oracle(
+        [
+            (
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T11:00:00Z",
+                "2026-06-01T13:00:00Z",
+                Some(true),
+            ),
+            (
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T14:00:00Z",
+                Some(false),
+            ),
+            (
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T11:00:00Z",
+                "2026-06-01T13:00:00Z",
+                None,
+            ),
+            (
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T09:00:00Z",
+                "2026-06-01T11:00:00Z",
+                None,
+            ),
+        ],
+        |(a_start, a_end, b_start, b_end, expected)| -> Res {
+            let mut request = msg("reconcile_count", "overlap");
+            for (name, raw) in [
+                ("a_start", a_start),
+                ("a_end", a_end),
+                ("b_start", b_start),
+                ("b_end", b_end),
+            ] {
+                request
+                    .input
+                    .insert(name.into(), RuntimeValue::String(raw.into()));
+            }
+            let decided = wasm::decide(&ctx, &request);
+            if let Some(expect_bool) = expected {
+                assert!(decided.preflight.can_run, "{:?}", decided.preflight.refusal);
+                let preview = decided
+                    .preflight
+                    .optimistic_preview
+                    .ok_or("missing preview")?;
+                let shift_preview = preview
+                    .changes
+                    .iter()
+                    .find(|change| change.property == "overlapped")
+                    .map(|change| &change.after);
+                assert_eq!(shift_preview, Some(&RuntimeValue::Bool(expect_bool)));
+            } else {
+                assert!(!decided.preflight.can_run && !decided.committable);
+                assert_eq!(
+                    decided.preflight.refusal.ok_or("expected trap")?.code,
+                    "core.trap"
+                );
+            }
+            Ok(())
+        },
+    )
+}
+
 type MarkedField = (RuntimeValue, Option<BTreeSet<String>>);
 
 fn marked_fields(wide: &[String], present: RuntimeValue) -> Vec<Option<MarkedField>> {
@@ -1802,6 +2055,215 @@ fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
                 }
             }
             assert_eq!(got, want, "{cleared:?} {filter:?} {select:?}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_local_reader_sees_what_both_the_caller_and_the_token_hold() -> Res {
+    const MARKS: [(&str, &str, &str); 3] = [
+        ("untrusted.a", "untrusted", "low"),
+        ("yard.b", "untrusted", "high"),
+        ("yard.c", "yard", "critical"),
+    ];
+    let key = SigningKey::from_bytes(&[23; 32]);
+    let (definitions, policies) = fixture(&key);
+    let mut bundle: Value = from_str(&definitions)?;
+    let declared = bundle["markings"].as_array_mut().ok_or("markings")?;
+    declared.extend(MARKS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "redacted"}
+        })
+    }));
+    bundle["authoring"]["definitions"][3]["payload"]["properties"]["variance"]["markings"] =
+        json!(MARKS.map(|(id, _, _)| id));
+    let bundle = bundle.to_string();
+    let defs = Definitions::from_json(&bundle)?;
+    let ids = |chosen: usize| -> BTreeSet<String> {
+        let marks = MARKS.iter().enumerate();
+        let marks = marks.filter(|(index, _)| chosen & (1_usize << index) != 0);
+        marks.map(|(_, (id, _, _))| (*id).to_owned()).collect()
+    };
+    let holding = |chosen: usize| ids(chosen).into_iter().map(norn_ir::MarkingId).collect();
+    let fields: BTreeMap<String, RuntimeValue> = (0..8)
+        .map(|field| (format!("field_{field}"), RuntimeValue::from("kept")))
+        .collect();
+    let row = wasm::Row {
+        object_type: norn_ir::ObjectTypeName("treasury.CashDrawer".into()),
+        key: "d-marks".into(),
+        version: 1,
+        values: Some(fields),
+        markings: (0..8)
+            .map(|field| (format!("field_{field}"), ids(field)))
+            .chain([(String::new(), BTreeSet::new())])
+            .collect(),
+    };
+    let query: wasm::Query = serde_json::from_value(json!({
+        "objectType": "treasury.CashDrawer", "keys": ["d-marks"]
+    }))?;
+    let request = msg("reconcile_count", "marks");
+    let pairs = (0_usize..8).flat_map(|held| (0_usize..8).map(move |signed| (held, signed)));
+    norn_testkit::finite::check_oracle(pairs, |(held, signed)| -> Res {
+        let [mut caller, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+        caller.clearance = holding(signed);
+        let grant = Grant {
+            now_ms: 10,
+            ttl_ms: 20,
+            nonce: "both-hold".into(),
+            key: &key,
+        };
+        let token = policies.issue(&defs, &caller, &request, grant)?;
+        caller.clearance = holding(held);
+        let snapshot = wasm::Snapshot {
+            principal: caller,
+            rows: vec![row.clone()],
+            consumed: BTreeSet::new(),
+            now_ms: 10,
+            scope_key: SCOPE.into(),
+            version: 1,
+            unpredictable: false,
+        };
+        let local = LocalCell::load(&bundle, &serde_json::to_string(&snapshot)?)?;
+        let both = held & signed;
+        let answer = local.query_with_token(&query, Some(&token), 10);
+        let shown: BTreeSet<String> = answer
+            .rows
+            .into_iter()
+            .flat_map(|row| row.values.into_keys())
+            .collect();
+        let open = (0_usize..8).filter(|field| field & !both == 0);
+        let open: BTreeSet<String> = open.map(|field| format!("field_{field}")).collect();
+        assert_eq!(shown, open, "{held:03b} {signed:03b}");
+        let preflight = local.preflight(&request, Some(&token), 10);
+        let masked: BTreeSet<String> = preflight
+            .masked_fields
+            .into_iter()
+            .filter(|field| field.pointer == "/count/variance")
+            .map(|field| field.marking.0)
+            .collect();
+        assert_eq!(masked, ids(7 & !both), "{held:03b} {signed:03b}");
+        Ok(())
+    })
+}
+
+const STATED_MARKS: [(&str, &str, &str); 3] = [
+    ("untrusted.a", "untrusted", "low"),
+    ("yard.b", "untrusted", "high"),
+    ("yard.c", "yard", "critical"),
+];
+
+fn stated_marks(chosen: usize) -> Vec<&'static str> {
+    let marks = STATED_MARKS.iter().enumerate();
+    let marks = marks.filter(|(index, _)| chosen & (1_usize << index) != 0);
+    marks.map(|(_, (id, _, _))| *id).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decides {
+    Never,
+    Declared,
+    Stored,
+}
+
+fn reconciling(definitions: &str, mark: &str, decides: Decides, released: usize) -> Res<String> {
+    let mut bundle: Value = from_str(&definitions.replace("treasury.blind_count", mark))?;
+    let marks = STATED_MARKS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "redacted"}
+        })
+    });
+    let grants = "/declassify/grants/treasury.reconcile_count/supervisor";
+    *bundle.pointer_mut("/markings").ok_or("markings")? = json!(marks);
+    *bundle.pointer_mut(grants).ok_or("grants")? = json!(stated_marks(released));
+    let definitions = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("definitions")?;
+    if decides != Decides::Never {
+        for (object, property) in [(2, "status"), (3, "counted"), (3, "band")] {
+            definitions
+                .get_mut(object)
+                .and_then(|object| object.pointer_mut("/payload/properties"))
+                .and_then(|properties| properties.get_mut(property))
+                .and_then(Value::as_object_mut)
+                .ok_or("property")?
+                .insert("markings".into(), json!([mark]));
+        }
+    }
+    if decides == Decides::Stored {
+        *definitions
+            .get_mut(3)
+            .and_then(|count| count.pointer_mut("/payload/invariants"))
+            .ok_or("invariants")? = json!([]);
+        definitions
+            .retain(|definition| definition.get("kind").and_then(Value::as_str) != Some("law"));
+    }
+    Ok(bundle.to_string())
+}
+
+#[test]
+fn a_preview_needs_each_marking_it_decides_by_or_releases() -> Res {
+    let key = SigningKey::from_bytes(&[29; 32]);
+    let (definitions, policies) = fixture(&key);
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let [supervisor, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let taken =
+        wasm::Snapshot::capture(&seeded()?, supervisor.clone(), &keys, BTreeSet::new(), 10)?;
+    let taken = serde_json::to_string(&taken)?;
+    let request = msg("reconcile_count", "named");
+    let cases = (0_usize..3).flat_map(|mark| {
+        [Decides::Never, Decides::Declared, Decides::Stored]
+            .into_iter()
+            .flat_map(move |decides| (0_usize..8).map(move |released| (mark, decides, released)))
+    });
+    norn_testkit::finite::check_oracle(cases, |(mark, decides, released)| -> Res {
+        let needed = 1_usize << mark;
+        let name = STATED_MARKS.get(mark).ok_or("no marking")?.0;
+        let bundle = reconciling(&definitions, name, decides, released)?;
+        let defs = Definitions::from_json(&bundle)?;
+        for held in 0_usize..8 {
+            let caller = Principal {
+                clearance: stated_marks(held)
+                    .into_iter()
+                    .map(|id| norn_ir::MarkingId(id.to_owned()))
+                    .collect(),
+                ..supervisor.clone()
+            };
+            let grant = Grant {
+                now_ms: 10,
+                ttl_ms: 20,
+                nonce: "named".into(),
+                key: &key,
+            };
+            let token = policies.issue(&defs, &caller, &request, grant)?;
+            let mut snapshot: wasm::Snapshot =
+                from_str(&taken.replace("treasury.blind_count", name))?;
+            snapshot.principal = caller;
+            if decides == Decides::Stored {
+                let mut rows = snapshot.rows.iter_mut();
+                let shift = rows.find(|row| row.object_type.as_str() == "treasury.CashShift");
+                let marks = BTreeSet::from([name.to_owned()]);
+                shift
+                    .ok_or("no shift")?
+                    .markings
+                    .insert("status".into(), marks);
+            }
+            let local = LocalCell::load(&bundle, &serde_json::to_string(&snapshot)?)?;
+            let answer = local.preflight(&request, Some(&token), 10);
+            let open = decides == Decides::Never || held & needed != 0;
+            let wanted = released & needed != 0 && open;
+            assert_eq!(
+                answer.can_run, wanted,
+                "{name} {decides:?} {released:03b} {held:03b}: {:?}",
+                answer.refusal
+            );
         }
         Ok(())
     })

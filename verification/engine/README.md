@@ -101,6 +101,33 @@ The guard compares [formal-controls.json](formal-controls.json) with the base by
 - A handoff or local composition keeps its `path`, `link`, `failure_kind`, queries and query modes. Each fault keeps its query and its target function, even if that function is renamed. Faults follow the same rule for edits, where a new edit can't repeat another fault of its query.
 - A control leaves only with its retired module, and a handoff or composition only with its retired path. Removing a control from a module that stays, including by a revert, needs a reviewed change to the guard.
 
+## Changing a runtime fault
+
+The guard compares [runtime-faults.json](runtime-faults.json) with the base by name. Additions need nothing else.
+
+- A fault keeps its name, suite, test and failure text. The last three may change only when the suite's source file is gone.
+- Each of its edits stays until it no longer applies to the source. A new edit may name another file. It has to apply, and the changed source can't repeat another fault of the group. An existing fault can't gain an edit. If moved code really needs one more, change the guard in a reviewed pull request.
+- A suite keeps its tests and source while the source file exists. Its Cargo arguments may change.
+- A probe keeps its error code, its files and its compiling twin. A file may change only when the old one is gone. The text may follow the code.
+- A documented example keeps its file, its error code and the line that identifies it, until the file or the line is gone.
+- A fault leaves only when every file it edits is retired, and a probe or example only when its file is.
+
+When code moves but the old file stays, record the move next to `groups`:
+
+```json
+"moves": {
+  "example": {
+    "approval": "#123",
+    "reason": "The packed stepper replaced the old one",
+    "controls": ["evolution_engine_runtime/example"]
+  }
+}
+```
+
+The record lets the named suites, faults, probes and examples follow the code, only in the change that adds it. Error codes stay, edits have to apply, and no control can be removed this way, though a named fault can lose an edit. Naming a suite affects every fault in it. Each named control has to need the record. It can be deleted later but not changed. A new record can name an old approval again, so read each one.
+
+The guard can't tell if a changed edit or probe still tests the same thing. An edit that breaks the test itself also makes it fail. A reviewer has to read changed edits, probes and move records.
+
 ## Retiring a surface
 
 A route, command, SDK operation, hosted actor callback or proof module leaves together with its code. Name it in [contracts.toml](contracts.toml):
@@ -155,7 +182,7 @@ Point reads, pages, indexed and residual grids, view inputs and explicit reveals
 
 Search follows the same distinction between access levels. Full-field access can use the engine's supported ranking modes. Partial-field access in the shared corpus is limited to exact trigram matches over authorized fields, with hidden fields excluded from filters and ranking. The hosted text path checks the current row identity, revision and grant before requesting its stored document. Each grant carries the segment position and document ID used for lookup. The [field check](../../crates/norn-cell/src/search/visibility_core.rs) requires an exact match for every visible indexed text or filter value and at least one visible text field. A hidden predicate refuses the candidate. A previously authorized document loses its cached grant before reevaluation.
 
-The [search composition](marking_to_search.rs) joins row disclosure to the executable field and document decisions. It models field names, value equality and permission checks as supplied facts. The map traversal that produces those facts, the index, scoring, shared storage blocks, corruption, errors and timing still require separate evidence.
+The [search composition](marking_to_search.rs) joins row disclosure to the executable field and document decisions. It models field names, value equality and permission checks as supplied facts. The map traversal that produces those facts, the index, scoring, shared storage blocks, corruption, errors and timing still require separate evidence. The library store and the hosted actor answer through [one engine](../../crates/norn-cell/src/search/governed.rs), which turns the document decisions into one set of readable records. Word search counts, ranks and filters only inside it. Vector and substring search make the same decisions again for each query. A hosted search keeps the disclosure and field decisions of one caller and reuses them only when the cell names the same authority again. The [reuse decision](../../crates/norn-cell-rivet/src/disclosure_reuse.rs) is proven to need an equal scope, manifest and known authority. It establishes equality only. That the named inputs are all a decision depends on is an audited assumption, supported by an exhaustive encoding of the caller, pinned call sites and tests. Wall-clock time lies outside the claim: segment layout depends on every indexed record, and a decision made before any commit in the cell, including one the caller cannot see, is not reused after it. Kept decisions share a fixed byte budget and a larger one is made again each time. A damaged stored block that holds a partly visible document can fail the search that decides again.
 
 Hosted governed vector and vector-hybrid requests are refused while the indexed embedding cannot be tied to authorized source fields and versions. Raw trusted vector search remains available outside that governed path. A subscription reconnect gets a fresh grant and invalidates queued or cached SDK snapshots for the old subscription. A client can retain information it already received.
 

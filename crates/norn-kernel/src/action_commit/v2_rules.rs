@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use norn_checker::entity_instance::EffectiveObjectType;
 use norn_checker::ifc::v2::{
@@ -68,7 +69,7 @@ pub struct V2Policy {
     pub optional_links: BTreeSet<(ObjectTypeName, String)>,
     pub restated_links: BTreeMap<(ObjectTypeName, String), BTreeSet<ObjectTypeName>>,
     pub sources: Sources,
-    pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
+    pub laws: LawTable,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
@@ -634,10 +635,162 @@ pub(super) struct RefusalDecl {
     _payload: BTreeMap<String, CoreType>,
 }
 
-pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
+pub(super) type WrittenLaw<'b, 'p> = (&'b Bound, &'p str, &'p Rule);
 pub(super) type Guard = (String, Rule, Vec<(String, Rule)>);
 pub(super) type Framed = BTreeSet<(FactKey, String)>;
 pub(super) type Governing = (Vec<ReadPath>, Framed, Vec<ReadPath>);
+
+type LawSources = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
+type PreparedLaws = BTreeMap<ObjectTypeName, OnceLock<Result<Vec<(String, Rule)>, String>>>;
+
+#[derive(Clone, Default)]
+pub struct LawTable {
+    sources: LawSources,
+    prepared: Arc<OnceLock<PreparedLaws>>,
+}
+
+impl std::fmt::Debug for LawTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.sources.fmt(f)
+    }
+}
+
+impl PartialEq for LawTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.sources == other.sources
+    }
+}
+
+impl Eq for LawTable {}
+
+impl std::ops::Deref for LawTable {
+    type Target = LawSources;
+
+    fn deref(&self) -> &LawSources {
+        &self.sources
+    }
+}
+
+impl std::ops::DerefMut for LawTable {
+    fn deref_mut(&mut self) -> &mut LawSources {
+        self.prepared = Arc::default();
+        &mut self.sources
+    }
+}
+
+impl LawTable {
+    fn for_type<X>(&self, ty: &ObjectTypeName) -> Result<&[(String, Rule)], Refused<X>> {
+        let Some(payloads) = self.sources.get(ty).filter(|laws| !laws.is_empty()) else {
+            return Ok(&[]);
+        };
+        let slots = self.prepared.get_or_init(|| {
+            self.sources
+                .keys()
+                .map(|name| (name.clone(), OnceLock::new()))
+                .collect()
+        });
+        let slot = slots
+            .get(ty)
+            .ok_or_else(|| unwired("missing law declaration"))?;
+        slot.get_or_init(|| {
+            payloads
+                .iter()
+                .map(|payload| {
+                    let alias = trigger_alias(payload).ok_or_else(|| {
+                        format!("law {} declares no trigger object", payload.rule_id)
+                    })?;
+                    let env = CoreEnv {
+                        aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
+                        budget: FUEL_BUDGET,
+                    };
+                    Ok((alias.to_owned(), prepare_rule(payload, &env)?))
+                })
+                .collect()
+        })
+        .as_deref()
+        .map_err(|reason| unwired(reason))
+    }
+}
+
+#[test]
+fn law_preparation_is_lazy_and_bound_to_each_policy_revision() {
+    use norn_ir::v2::closure::LawPolicy;
+    let docs: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../norn-checker/tests/fixtures/v2/treasury.json"
+    ))
+    .expect("domain");
+    let payload: RulePayloadV3 = serde_json::from_value(
+        docs[3]["payload"]["extensions"]["norn.v2/1.0.0"]["laws"][0].clone(),
+    )
+    .expect("law");
+    let name = ObjectTypeName("treasury.CashCount".into());
+    let other = ObjectTypeName("treasury.Other".into());
+    norn_testkit::finite::check_property(
+        [UnknownPolicy::RequireApproval, UnknownPolicy::Refuse],
+        |policy| {
+            let mut good = payload.clone();
+            good.on_unknown = LawPolicy::Explicit(policy);
+            let mut broken = good.clone();
+            broken.slice.clear();
+            let mut table = LawTable::default();
+            table.insert(name.clone(), vec![good]);
+            table.insert(other.clone(), vec![broken.clone()]);
+            let warm = table.for_type::<()>(&name).expect("active type");
+            assert_eq!(warm.len(), 1);
+            assert!(
+                table
+                    .prepared
+                    .get()
+                    .and_then(|slots| slots.get(&other))
+                    .expect("other")
+                    .get()
+                    .is_none()
+            );
+            let mut copy = table.clone();
+            assert!(std::ptr::eq(warm, copy.for_type::<()>(&name).expect("hit")));
+            let next = if policy == UnknownPolicy::Refuse {
+                UnknownPolicy::RequireApproval
+            } else {
+                UnknownPolicy::Refuse
+            };
+            copy.get_mut(&name)
+                .expect("law")
+                .first_mut()
+                .expect("first")
+                .on_unknown = LawPolicy::Explicit(next);
+            let changed = copy.for_type::<()>(&name).expect("recompile");
+            assert_eq!(
+                changed.first().expect("changed").1.on_unknown,
+                next,
+                "stale law"
+            );
+            assert_eq!(warm.first().expect("original").1.on_unknown, policy);
+            let mut revised = payload.clone();
+            revised.slice.first_mut().expect("trigger").name = "recount".into();
+            let Op::Read { path } = &mut revised.program.body.lets.first_mut().expect("read").op
+            else {
+                panic!("expected read");
+            };
+            path.alias = "recount".into();
+            path.property = PropertyId("new_band".into());
+            copy.insert(name.clone(), vec![revised.clone()]);
+            let (alias, rule) = copy
+                .for_type::<()>(&name)
+                .expect("revision")
+                .first()
+                .expect("law");
+            assert_eq!(alias, "recount");
+            assert_eq!(rule.facts.admitted().program(), &revised.program);
+            assert_eq!(warm.first().expect("original").0, "count");
+            copy.insert(name.clone(), vec![broken]);
+            for key in [&name, &other] {
+                assert!(
+                    matches!(copy.for_type::<()>(key), Err(super::ActionRefusal::V2Refused {reason}) if reason == "law treasury.no_major_variance declares no trigger object")
+                );
+            }
+        },
+    );
+}
 
 pub(super) struct Rule {
     on_unknown: UnknownPolicy,
@@ -664,12 +817,16 @@ pub(super) fn evaluate_pure(rule: &Rule, inputs: &BTreeMap<String, Value>) -> Op
 }
 
 pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, Refused<X>> {
+    prepare_rule(payload, env).map_err(|reason| unwired(&reason))
+}
+
+fn prepare_rule(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, String> {
     let program = &payload.program;
     let mut reads = BTreeMap::new();
     let mut declassify = BTreeSet::new();
     footprint(&program.body, program, &mut reads, &mut declassify);
-    let facts = ProgramFacts::admit_rule(payload, env)
-        .map_err(|e| unwired(&format!("{}: {e}", payload.rule_id)))?;
+    let facts =
+        ProgramFacts::admit_rule(payload, env).map_err(|e| format!("{}: {e}", payload.rule_id))?;
     Ok(Rule {
         on_unknown: payload.on_unknown.effective(),
         id: payload.rule_id.clone(),
@@ -893,7 +1050,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         path: &ReadPath,
         (rows, links, traced): &Snapshot,
     ) -> LabelExpr {
-        let every = || catalog.label(self.policy.markings.iter().map(|marking| &marking.id));
+        let every =
+            || catalog.reading_label(self.policy.markings.iter().map(|marking| &marking.id));
         let label = self.path_label(catalog, path);
         let parts = vec![LabelExpr::Static {
             label: label.unwrap_or_else(|| every().unwrap_or_default()),
@@ -964,27 +1122,11 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     pub(super) fn written_laws<'b>(
         &self,
         written: impl Iterator<Item = &'b Bound>,
-    ) -> Result<Vec<WrittenLaw<'b>>, Refused<H::Error>> {
+    ) -> Result<Vec<WrittenLaw<'b, '_>>, Refused<H::Error>> {
         let mut out = Vec::new();
         for row in written {
-            for payload in self
-                .policy
-                .laws
-                .get(&row.key.object_type)
-                .into_iter()
-                .flatten()
-            {
-                let alias = trigger_alias(payload).ok_or_else(|| {
-                    unwired(&format!(
-                        "law {} declares no trigger object",
-                        payload.rule_id
-                    ))
-                })?;
-                let env = CoreEnv {
-                    aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
-                    budget: FUEL_BUDGET,
-                };
-                out.push((row, alias.to_owned(), admit(payload, &env)?));
+            for (alias, rule) in self.policy.laws.for_type(&row.key.object_type)? {
+                out.push((row, alias.as_str(), rule));
             }
         }
         Ok(out)
@@ -1000,13 +1142,13 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let program = rule.facts.admitted().program();
             let mut unchanged = row.state.exists();
             for other in written.iter().filter(|other| other.key == row.key) {
-                unchanged &= law_flow::framed(program, (&alias, &other.name), writes, shape);
+                unchanged &= law_flow::framed(program, (alias, &other.name), writes, shape);
             }
             if unchanged {
-                framed.insert((row.key.clone(), rule.id));
+                framed.insert((row.key.clone(), rule.id.clone()));
                 continue;
             }
-            let governs = (alias.as_str(), row.name.as_str());
+            let governs = (alias, row.name.as_str());
             let total = rule.facts.total();
             if total && law_flow::holds(program, governs, writes, shape) {
                 continue;
@@ -1016,12 +1158,15 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             } else {
                 BTreeSet::new()
             };
-            for path in rule.reads.into_keys() {
-                if presence.contains(&path) {
+            for path in rule.reads.keys() {
+                if presence.contains(path) {
                     continue;
                 }
                 let alias = row.name.clone();
-                paths.push(ReadPath { alias, ..path });
+                paths.push(ReadPath {
+                    alias,
+                    ..path.clone()
+                });
             }
         }
         let mut compared = Vec::new();

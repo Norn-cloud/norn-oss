@@ -83,7 +83,7 @@ impl RivetEngine {
         validate_bindings(sql, params)?;
         refuse_transaction_control(sql)?;
         norn_cell::fork_reads::note(sql, params)?;
-        self.revision.note(sql);
+        self.revision.note(sql)?;
         let bindings = params.iter().map(encode).collect::<Vec<_>>();
         let active = self.active.borrow().clone();
         let result = match active {
@@ -157,6 +157,10 @@ impl SqlEngine for RivetEngine {
         ReadIsolation::ExclusiveSynchronous
     }
 
+    fn refuse_writes(&self, refuse: bool) {
+        self.revision.refuse(refuse);
+    }
+
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         Ok(self.revision.current(self.active.borrow().is_some()))
     }
@@ -182,7 +186,7 @@ impl SqlEngine for RivetEngine {
         validate_bindings(sql, &[])?;
         refuse_transaction_control(sql)?;
         norn_cell::fork_reads::note(sql, &[])?;
-        self.revision.wrote();
+        self.revision.writing()?;
         let active = self.active.borrow().clone();
         match active {
             Some(tx) => {

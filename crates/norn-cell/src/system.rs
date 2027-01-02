@@ -44,6 +44,7 @@ pub(crate) const EVENT_KIND_QTY_TRANSITION: i64 = 1;
 pub(crate) const EVENT_KIND_QTY_REVERSE: i64 = 2;
 pub(crate) const EVENT_KIND_FACT_CREATED: i64 = 3;
 pub(crate) const EVENT_KIND_FACT_DELETED: i64 = 4;
+pub(crate) const EVENT_KIND_SIGN_INS_ENDED: i64 = 5;
 
 #[derive(Debug, Default)]
 pub(crate) struct LedgerEventIndex<'a> {
@@ -55,7 +56,14 @@ pub(crate) struct LedgerEventIndex<'a> {
 }
 
 pub(crate) fn classify_ledger_event(event: &norn_ir::RuntimeValue) -> LedgerEventIndex<'_> {
-    if event.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some("quantity.transition") {
+    let kind = event.get("type").and_then(norn_ir::RuntimeValue::as_str);
+    if kind == Some(crate::store::SIGN_INS_ENDED) {
+        return LedgerEventIndex {
+            event_kind: Some(EVENT_KIND_SIGN_INS_ENDED),
+            ..LedgerEventIndex::default()
+        };
+    }
+    if kind == Some("quantity.transition") {
         let req = event.get("request");
         let ledger = req
             .and_then(|r| r.get("ledgerId"))
@@ -419,6 +427,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_latest" ON "_norn_ledger" ("world", "qty_ledger", "seq" DESC) WHERE "event_kind" IN (1, 2)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_reversal" ON "_norn_ledger" ("world", "qty_ledger", "qty_original_id") WHERE "event_kind" = 2"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/fact_lifecycle" ON "_norn_ledger" ("world", "fact_type", "fact_key", "commit_seq") WHERE "event_kind" IN (3, 4)"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/sign_ins_ended" ON "_norn_ledger" ("seq") WHERE "event_kind" = 5"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_outbox" ("command_id" TEXT NOT NULL PRIMARY KEY, "position" INTEGER NOT NULL, "generation" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "idempotency_key" TEXT NOT NULL, "deadline" INTEGER, "command" TEXT NOT NULL, "result" TEXT, "consumed_commit_seq" INTEGER, "queue" TEXT NOT NULL DEFAULT 'fifo' CHECK ("queue" IN ('fifo', 'parked')))"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_outbox/position" ON "_norn_outbox" ("position")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_outbox/queue" ON "_norn_outbox" ("queue", "position") WHERE "consumed_commit_seq" IS NULL"#,
@@ -448,10 +457,10 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_marking_subject/identity" ON "_norn_marking_subject" ("world", "object_type", "id")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_current" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "subject" INTEGER NOT NULL, "property" TEXT NOT NULL, "version" INTEGER NOT NULL, "markings" TEXT NOT NULL, PRIMARY KEY ("world", "object_type", "subject", "property"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_version" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "subject" INTEGER NOT NULL, "property" TEXT NOT NULL, "version" INTEGER NOT NULL, "markings" TEXT NOT NULL, PRIMARY KEY ("world", "object_type", "subject", "property", "version"))"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_marking_snapshot" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "is_current" INTEGER NOT NULL, "nonempty_slots" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ("world", "object_type", "id", "version", "is_current"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_marking_snapshot" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "is_current" INTEGER NOT NULL, "nonempty_slots" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ("world", "object_type", "id", "version", "is_current")) WITHOUT ROWID"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_marking_current_nonempty" ON "_norn_marking_current" ("world", "object_type", "property") WHERE "markings" != '[]'"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_marking_version_nonempty" ON "_norn_marking_version" ("world", "object_type", "property") WHERE "markings" != '[]'"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_merkle_node" ("level" INTEGER NOT NULL, "idx" INTEGER NOT NULL, "hash" BLOB NOT NULL, PRIMARY KEY ("level", "idx"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_merkle_node" ("level" INTEGER NOT NULL, "idx" INTEGER NOT NULL, "hash" BLOB NOT NULL, PRIMARY KEY ("level", "idx")) WITHOUT ROWID"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_pack_dict" ("dict_id" INTEGER NOT NULL PRIMARY KEY, "dict" BLOB NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_norm_key" ("world" TEXT NOT NULL, "owner" TEXT NOT NULL, "key_name" TEXT NOT NULL, "id" TEXT NOT NULL, "scope" TEXT NOT NULL, "norm_tuple" TEXT NOT NULL, PRIMARY KEY ("world", "owner", "key_name", "id"))"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,

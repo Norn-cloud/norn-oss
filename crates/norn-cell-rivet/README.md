@@ -44,6 +44,11 @@ Search and analytics require explicit `orgId` and `environmentId`. Raw analytics
 indexing, raw manifests and compaction require admin or owner. Search checks
 each live document against the main world's cell projection before scoring.
 A stale, masked, withheld or mismatched row contributes no hits.
+Indexing and compaction still check `build_config`, but segments now choose
+their own block sizes, so its values have no effect.
+Segments written by older versions stay searchable. They are converted in memory,
+and a converted segment larger than the block cache is converted again for every
+query, so compact older indexes after an upgrade.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.
@@ -104,6 +109,12 @@ with code 1013. While the switch is off, the cell itself closes a connection
 with code 1008. An open connection keeps its cell awake. Every 20 seconds the
 router checks both sides and closes the connection when the browser or the
 cell has been silent for 90 seconds.
+
+Answers that several connections share are kept in memory. Above 256 MiB for
+the whole runner, the answers used least are dropped and read again when
+needed. `NORN_LIVE_CACHE_MIB` sets another limit, from 1 to 65536. Answers that
+open connections are following are always kept, so memory can go above the
+limit.
 
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.
