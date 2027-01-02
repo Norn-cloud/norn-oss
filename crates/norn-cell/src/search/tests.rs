@@ -2210,7 +2210,7 @@ fn related_is_the_closest_readable_or_nothing_until_all_are_held() {
         HeldMeaning::Vector(&far),
         HeldMeaning::Vector(&[0, 9]),
     ];
-    for picked in 0..625_usize {
+    check_property(0..625_usize, |picked| {
         let texts: Vec<ReadableText<'_>> = ["d", "b", "c", "a"]
             .into_iter()
             .zip([1_usize, 5, 25, 125])
@@ -2251,5 +2251,5 @@ fn related_is_the_closest_readable_or_nothing_until_all_are_held() {
             all_held.then(|| wanted.into_iter().map(str::to_owned).collect()),
             "the related records are wrong: {picked}"
         );
-    }
+    });
 }

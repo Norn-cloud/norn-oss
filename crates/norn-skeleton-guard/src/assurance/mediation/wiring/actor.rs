@@ -1060,13 +1060,13 @@ fn binds_kept_refusals(file: &syn::File) -> bool {
         file,
         "settled",
         r#"{
-    match endpoint.record(text, RECORD_WAITS).await {
+    match endpoint.record(scope, text, RECORD_WAITS).await {
         Err(NoVector::Refused) => {}
         answer => return answer.map(|vector| Some(vector.into())),
     }
     let other = if text == "ready" { "works" } else { "ready" };
-    endpoint.record(other, RECORD_WAITS).await?;
-    match endpoint.record(text, RECORD_WAITS).await {
+    endpoint.record(scope, other, RECORD_WAITS).await?;
+    match endpoint.record(scope, text, RECORD_WAITS).await {
         Err(NoVector::Refused) => Ok(None),
         answer => answer.map(|vector| Some(vector.into())),
     }
@@ -1082,10 +1082,13 @@ fn binds_kept_refusals(file: &syn::File) -> bool {
         vectors: &mut Vectors,
     ) -> Result<(), SearchError> {
         let stopped = AtomicBool::new(false);
-        let mut asked = futures_util::stream::iter(texts)
-            .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
-            .map(|((_, key), text)| async move { (key, settled(endpoint, &text).await) })
-            .buffer_unordered(together);
+        let mut asked =
+            futures_util::stream::iter(texts)
+                .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
+                .map(|((_, key), text)| async move {
+                    (key, settled(endpoint, &self.scope, &text).await)
+                })
+                .buffer_unordered(together);
         let mut trouble = None;
         while let Some((key, answer)) = asked.next().await {
             match answer {
@@ -1573,7 +1576,7 @@ mod tests {
                     "texts.insert((place, key), other)",
                 ),
                 ("self.meanings.fails(key);", "vectors.insert(key, None);"),
-                ("endpoint.record(other, RECORD_WAITS).await?;", ""),
+                ("endpoint.record(scope, other, RECORD_WAITS).await?;", ""),
             ],
         );
     }

@@ -2643,6 +2643,22 @@
       "after": "held.high == now.high"
     },
     {
+      "name": "send-text-of-an-unnamed-workspace",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/meaning_core.rs",
+      "function": "may_leave",
+      "before": "named && (encrypted || same_machine)",
+      "after": "encrypted || same_machine"
+    },
+    {
+      "name": "send-text-over-an-open-network",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/meaning_core.rs",
+      "function": "may_leave",
+      "before": "named && (encrypted || same_machine)",
+      "after": "named"
+    },
+    {
       "name": "accept-lost-deletion",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",
@@ -5253,9 +5269,9 @@
           "mode": "proof",
           "faults": {
             "search-model-correct-to-a-hidden-word": {
-              "target": "spelled",
-              "before": "count(term)",
-              "after": "count(term) + 1"
+              "target": "read_as",
+              "before": "readable_counts(world, caller, keys)",
+              "after": "|term: nat| readable_with(world, caller, keys, term) + world.docs.len()"
             }
           }
         },
@@ -5263,9 +5279,9 @@
           "mode": "proof",
           "faults": {
             "search-model-relate-by-the-number-of-records": {
-              "target": "offered",
-              "before": "Some(view) => match close(key, view)",
-              "after": "Some(view) => match close(world.docs.len(), view)"
+              "target": "related",
+              "before": "listed(world, caller, close, floor, most, found)",
+              "after": "listed(world, caller, close, floor + world.docs.len(), most, found)"
             }
           }
         },
@@ -5291,7 +5307,8 @@
         "one place in the index holds one document and the key sequence covers every indexed key",
         "scores are exact integers and depend only on the disclosed corpus and the row",
         "the word list of an index holds every word of every document the caller may read",
-        "one record with one text has one vector, and how close it is depends only on that vector and the query"
+        "one record with one text has one vector or one refusal, whatever else the endpoint is asked, and how close it is depends only on that vector and the query",
+        "a query for related records carries no filters"
       ],
       "open_steps": [
         "prove bound dominance for floating-point term scores and block summaries",

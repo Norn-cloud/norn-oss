@@ -17,6 +17,7 @@
     "crates/norn-cell-rivet/src/fork_core.rs",
     "crates/norn-cell-rivet/src/ignored_rule.rs",
     "crates/norn-cell-rivet/src/live_delivery.rs",
+    "crates/norn-cell-rivet/src/meaning_core.rs",
     "crates/norn-cell-rivet/src/seat_core.rs",
     "crates/norn-cell/src/bucket_sums.rs",
     "crates/norn-cell/src/companion_core.rs",

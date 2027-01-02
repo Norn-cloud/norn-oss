@@ -1080,8 +1080,7 @@ verus! {
         matching(probe(term), engine_corpus(world, caller, probe(term), keys)).len()
     }
 
-    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat)
-    {
+    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat) {
         (edits(term), count(term))
     }
 
@@ -1107,6 +1106,17 @@ verus! {
         }
     }
 
+    spec fn readable_counts(world: World, caller: Caller, keys: Seq<nat>) -> spec_fn(nat) -> nat {
+        |term: nat| readable_with(world, caller, keys, term)
+    }
+
+    spec fn read_as(
+        world: World, caller: Caller, keys: Seq<nat>, edits: spec_fn(nat) -> nat, limit: nat, dictionary: Seq<nat>,
+    ) -> Option<nat>
+    {
+        corrected(edits, limit, readable_counts(world, caller, keys), dictionary)
+    }
+
     spec fn lists_readable_words(world: World, caller: Caller, keys: Seq<nat>, dictionary: Seq<nat>) -> bool {
         forall |term: nat| #[trigger] readable_with(world, caller, keys, term) > 0 ==> dictionary.contains(term)
     }
@@ -1123,8 +1133,8 @@ verus! {
             lists_readable_words(left, caller, keys, left_words),
             lists_readable_words(right, caller, keys, right_words),
         ensures
-            corrected(edits, limit, |term: nat| readable_with(left, caller, keys, term), left_words)
-                == corrected(edits, limit, |term: nat| readable_with(right, caller, keys, term), right_words),
+            read_as(left, caller, keys, edits, limit, left_words)
+                == read_as(right, caller, keys, edits, limit, right_words),
     {
         proof fn same_rows(a: World, b: World, c: Caller, q: Query, ks: Seq<nat>)
             requires distinct_places(a), distinct_places(b), agree(a, b, c),
@@ -1164,8 +1174,8 @@ verus! {
                 }
             }
         }
-        let a = |term: nat| readable_with(left, caller, keys, term);
-        let b = |term: nat| readable_with(right, caller, keys, term);
+        let a = readable_counts(left, caller, keys);
+        let b = readable_counts(right, caller, keys);
         assert forall |term: nat| #[trigger] readable_with(left, caller, keys, term)
             == readable_with(right, caller, keys, term) by {
             same_rows(left, right, caller, probe(term), keys);
@@ -1196,8 +1206,7 @@ verus! {
 
     spec fn offered(
         world: World, caller: Caller, close: Closeness, floor: int, found: Seq<nat>, key: nat,
-    ) -> Option<int>
-    {
+    ) -> Option<int> {
         match whole_view(world, caller, key) {
             Some(view) => match close(key, view) {
                 Some(score) => if nearer_meaning(score, floor, None, true) && !found.contains(key) {
@@ -1232,19 +1241,26 @@ verus! {
                     ==> goes_ahead(world, caller, close, floor, found, #[trigger] ahead[i], key)
     }
 
+    spec fn listed(
+        world: World, caller: Caller, close: Closeness, floor: int, most: nat, found: Seq<nat>,
+    ) -> spec_fn(nat) -> Option<(int, u64)> {
+        |key: nat| if is_related(world, caller, close, floor, most, found, key) {
+            Some((
+                offered(world, caller, close, floor, found, key).unwrap(),
+                whole_view(world, caller, key).unwrap().version,
+            ))
+        } else {
+            None
+        }
+    }
+
     spec fn related(
         world: World, caller: Caller, close: Closeness, made: spec_fn(nat) -> bool,
         floor: int, most: nat, found: Seq<nat>,
-    ) -> Option<spec_fn(nat) -> Option<(int, u64)>> {
+    ) -> Option<spec_fn(nat) -> Option<(int, u64)>>
+    {
         if ready(world, caller, made) {
-            Some(|key: nat| if is_related(world, caller, close, floor, most, found, key) {
-                Some((
-                    offered(world, caller, close, floor, found, key).unwrap(),
-                    whole_view(world, caller, key).unwrap().version,
-                ))
-            } else {
-                None
-            })
+            Some(listed(world, caller, close, floor, most, found))
         } else {
             None
         }
@@ -1307,8 +1323,8 @@ verus! {
                 assert(ahead.no_duplicates());
             }
         }
-        let one = related(left, caller, close, left_made, floor, most, found).unwrap();
-        let other = related(right, caller, close, right_made, floor, most, found).unwrap();
+        let one = listed(left, caller, close, floor, most, found);
+        let other = listed(right, caller, close, floor, most, found);
         assert forall |key: nat| #[trigger] one(key) == other(key) by {
             assert(whole_view(left, caller, key) == whole_view(right, caller, key));
             assert(offered(left, caller, close, floor, found, key)

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 const MOST_ANSWER_BYTES: usize = 1_048_576;
 const MOST_DIMS: u32 = 4_096;
-const RECIPE: u32 = 1;
+const RECIPE: &str = "1";
 pub(crate) const MOST_TEXT: usize = 8_000;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,12 +92,24 @@ struct Item {
     embedding: Vec<f32>,
 }
 
-fn stays_private(url: &Url) -> bool {
+fn same_machine(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     let literal = host.trim_start_matches('[').trim_end_matches(']');
-    let local = host == "localhost" || literal.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    let plain = url.username().is_empty() && url.password().is_none() && url.fragment().is_none();
-    plain && !host.is_empty() && (url.scheme() == "https" || (url.scheme() == "http" && local))
+    url.scheme() == "http"
+        && (host == "localhost" || literal.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+}
+
+fn encrypted(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(|host| !host.is_empty())
+}
+
+fn named(parts: &[&str]) -> String {
+    let mut out = Vec::new();
+    for part in parts {
+        out.extend_from_slice(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        out.extend_from_slice(part.as_bytes());
+    }
+    sha256_hex(&out)
 }
 
 pub(crate) fn rounded(raw: &[f32], dims: u32) -> Option<Vec<i16>> {
@@ -116,12 +128,9 @@ pub(crate) fn rounded(raw: &[f32], dims: u32) -> Option<Vec<i16>> {
     raw.iter()
         .map(|part| {
             let scaled = (f64::from(*part) / length * one).round();
-            #[allow(
-                clippy::as_conversions,
-                clippy::cast_possible_truncation,
-                reason = "the value is checked to lie within i16"
-            )]
-            (scaled.abs() <= one).then_some(scaled as i16)
+            (scaled.abs() <= one)
+                .then(|| format!("{scaled:.0}").parse().ok())
+                .flatten()
         })
         .collect()
 }
@@ -138,6 +147,18 @@ impl MeaningEndpoint {
             .map_err(|error| format!("can't read {}: {error}", path.display()))?;
         let settings: Settings = serde_json::from_slice(&raw)
             .map_err(|error| format!("can't use {}: {error}", path.display()))?;
+        let url = Url::parse(&settings.url).map_err(|error| format!("url: {error}"))?;
+        let plain =
+            url.username().is_empty() && url.password().is_none() && url.fragment().is_none();
+        let names_one = settings.workspaces.values().any(|them| !them.is_empty());
+        if !plain {
+            return Err("url must not hold a user name, a password or a fragment".to_owned());
+        }
+        if !crate::meaning_core::may_leave(names_one, encrypted(&url), same_machine(&url)) {
+            return Err(
+                "name at least one workspace, and use https, or http to this machine".to_owned(),
+            );
+        }
         let key = settings
             .key_file
             .as_ref()
@@ -147,16 +168,10 @@ impl MeaningEndpoint {
                     .map_err(|error| format!("can't read {}: {error}", file.display()))
             })
             .transpose()?;
-        Self::new(settings, key)
+        Self::new(settings, url, key)
     }
 
-    fn new(settings: Settings, key: Option<String>) -> Result<Self, String> {
-        let url = Url::parse(&settings.url).map_err(|error| format!("url: {error}"))?;
-        if !stays_private(&url) {
-            return Err(
-                "url must be https, or http to this machine, without a user name".to_owned(),
-            );
-        }
+    fn new(settings: Settings, url: Url, key: Option<String>) -> Result<Self, String> {
         if settings.model.trim().is_empty() {
             return Err("model must name the embedding model".to_owned());
         }
@@ -172,14 +187,13 @@ impl MeaningEndpoint {
         {
             return Err("key_file must hold one key on one line".to_owned());
         }
-        let recipe = serde_json::to_vec(&(
+        let pin = named(&[
             RECIPE,
             &settings.model,
-            settings.dims,
-            settings.shorten,
+            &settings.dims.to_string(),
+            if settings.shorten { "shorten" } else { "whole" },
             &settings.document_prefix,
-        ))
-        .map_err(|error| error.to_string())?;
+        ]);
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -189,8 +203,8 @@ impl MeaningEndpoint {
             client,
             url,
             key,
-            pin: sha256_hex(&recipe),
             settings,
+            pin,
         })
     }
 
@@ -223,21 +237,45 @@ impl MeaningEndpoint {
             .div_euclid(100)
     }
 
-    pub(crate) async fn record(&self, text: &str, within: Duration) -> Result<Vec<i16>, NoVector> {
-        self.ask(&self.settings.document_prefix, text, within).await
+    pub(crate) async fn record(
+        &self,
+        scope: &CellScope,
+        text: &str,
+        within: Duration,
+    ) -> Result<Vec<i16>, NoVector> {
+        self.ask(scope, &self.settings.document_prefix, text, within)
+            .await
     }
 
-    pub(crate) async fn query(&self, text: &str, within: Duration) -> Result<Vec<i16>, NoVector> {
-        self.ask(&self.settings.query_prefix, text, within).await
+    pub(crate) async fn question(
+        &self,
+        scope: &CellScope,
+        text: &str,
+        within: Duration,
+    ) -> Result<Vec<i16>, NoVector> {
+        self.ask(scope, &self.settings.query_prefix, text, within)
+            .await
     }
 
-    async fn ask(&self, prefix: &str, text: &str, within: Duration) -> Result<Vec<i16>, NoVector> {
-        tokio::time::timeout(within, self.exchange(&format!("{prefix}{text}")))
+    async fn ask(
+        &self,
+        scope: &CellScope,
+        prefix: &str,
+        text: &str,
+        within: Duration,
+    ) -> Result<Vec<i16>, NoVector> {
+        tokio::time::timeout(within, self.exchange(scope, &format!("{prefix}{text}")))
             .await
             .unwrap_or_else(|_late| Err(NoVector::Unavailable("no answer in time".to_owned())))
     }
 
-    async fn exchange(&self, text: &str) -> Result<Vec<i16>, NoVector> {
+    async fn exchange(&self, scope: &CellScope, text: &str) -> Result<Vec<i16>, NoVector> {
+        let (encrypted, same_machine) = (encrypted(&self.url), same_machine(&self.url));
+        if !crate::meaning_core::may_leave(self.serves(scope), encrypted, same_machine) {
+            return Err(NoVector::Unavailable(
+                "text of this workspace may not be sent there".to_owned(),
+            ));
+        }
         let unavailable =
             |error: reqwest::Error| NoVector::Unavailable(error.without_url().to_string());
         let mut request = self.client.post(self.url.clone()).json(&Asked {
