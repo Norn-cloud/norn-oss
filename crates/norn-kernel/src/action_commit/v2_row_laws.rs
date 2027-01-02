@@ -141,7 +141,7 @@ pub(crate) fn evaluate_invariant_row(
     };
     let mut read = |path: &ReadPath| -> Result<Option<RuntimeValue>, String> {
         if !path.hops.is_empty() {
-            return Ok(None);
+            return Err("link not read".to_owned());
         }
         Ok(values.get(path.property.as_str()).cloned())
     };
@@ -260,5 +260,166 @@ fn footprint(
             | Op::ListQuery { .. }
             | Op::Field { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowSettings, V2Policy, evaluate_invariant_row, evaluate_row_law, today};
+    use norn_ir::v2::closure::LawPolicy;
+    use norn_ir::v2::core::{
+        BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, RulePayloadV3, RuleVersionV3, UnOp,
+    };
+    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::ty::{CoreType, IntRange};
+    use norn_ir::{
+        LinkId, ObjectTypeName, PropertyId, RuntimeObject, RuntimeValue, SliceDeclaration, SliceKey,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn invariant_row_refuses_unread_optional_link_while_row_law_distinguishes_set_and_unset() {
+        let int_range = CoreType::Int(IntRange { lo: 0, hi: 10_000 });
+        let fallback_ty = CoreType::Int(IntRange {
+            lo: 1_000,
+            hi: 1_000,
+        });
+        let law = RulePayloadV3 {
+            rule_id: "demo.row.limit_bound".to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: vec![SliceDeclaration {
+                name: "self".to_owned(),
+                object_type: ObjectTypeName("demo.Row".to_owned()),
+                key: SliceKey::TriggerObject,
+                optional: false,
+            }],
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![
+                        Let {
+                            id: ValueId::from_raw(0),
+                            ty: int_range.clone(),
+                            op: Op::Read {
+                                path: ReadPath {
+                                    alias: "self".to_owned(),
+                                    hops: Vec::new(),
+                                    property: PropertyId("amount".to_owned()),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(1),
+                            ty: CoreType::Option {
+                                inner: Box::new(int_range.clone()),
+                            },
+                            op: Op::Read {
+                                path: ReadPath {
+                                    alias: "self".to_owned(),
+                                    hops: vec![LinkId("parent".to_owned())],
+                                    property: PropertyId("limit".to_owned()),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(2),
+                            ty: CoreType::Bool,
+                            op: Op::Un {
+                                fun: UnOp::IsSome,
+                                arg: ValueId::from_raw(1),
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(5),
+                            ty: int_range.clone(),
+                            op: Op::If {
+                                cond: ValueId::from_raw(2),
+                                then: Block {
+                                    lets: vec![Let {
+                                        id: ValueId::from_raw(3),
+                                        ty: int_range,
+                                        op: Op::Unwrap {
+                                            value: ValueId::from_raw(1),
+                                        },
+                                    }],
+                                    result: ValueId::from_raw(3),
+                                },
+                                otherwise: Block {
+                                    lets: vec![Let {
+                                        id: ValueId::from_raw(4),
+                                        ty: fallback_ty,
+                                        op: Op::Const {
+                                            value: Literal::Int(1_000),
+                                        },
+                                    }],
+                                    result: ValueId::from_raw(4),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(6),
+                            ty: CoreType::Bool,
+                            op: Op::Bin {
+                                fun: BinOp::Le,
+                                lhs: ValueId::from_raw(0),
+                                rhs: ValueId::from_raw(5),
+                            },
+                        },
+                    ],
+                    result: ValueId::from_raw(6),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+
+        let mut row = RuntimeObject::new();
+        row.insert("amount".to_owned(), RuntimeValue::from(500_i64));
+        let policy = V2Policy::default();
+        let day = today::<()>(0);
+        assert!(day.is_ok(), "epoch date must resolve");
+        let Ok(day) = day else {
+            return;
+        };
+        let settings = RowSettings {
+            policy: &policy,
+            today: day,
+        };
+
+        norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
+            0 => {
+                let mut read = |path: &ReadPath| {
+                    if path.hops.is_empty() {
+                        Ok(row.get(path.property.as_str()).cloned())
+                    } else {
+                        Ok(Some(RuntimeValue::from(100_i64)))
+                    }
+                };
+                assert_eq!(
+                    evaluate_row_law(&law, &mut read, &settings),
+                    Some(Ok(false))
+                );
+            }
+            1 => {
+                let mut read = |path: &ReadPath| {
+                    if path.hops.is_empty() {
+                        Ok(row.get(path.property.as_str()).cloned())
+                    } else {
+                        Ok(None)
+                    }
+                };
+                assert_eq!(evaluate_row_law(&law, &mut read, &settings), Some(Ok(true)));
+            }
+            _ => {
+                let result = evaluate_invariant_row(&law, &row);
+                assert!(
+                    result.is_err(),
+                    "unread link on direct save must return Err, got {result:?}"
+                );
+            }
+        });
     }
 }

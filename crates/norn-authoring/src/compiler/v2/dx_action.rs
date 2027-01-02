@@ -130,7 +130,19 @@ pub(super) fn action(
         settings: &registry.locals.settings,
         money: Some(&money),
     };
-    let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
+    let mut lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
+    synthesize_snapshots(
+        &SnapshotContext {
+            registry,
+            action_id: &action_id,
+            bindings: &bindings,
+            readable: &readable,
+            bound: &bound,
+            receipt: receipt.as_ref(),
+        },
+        &mut lowered,
+        spec,
+    )?;
     let read = read_aliases(&lowered);
     let written = lowered
         .writes
@@ -671,7 +683,32 @@ fn targets(
                 value: expr,
                 link: None,
             };
+            if decl.is_some_and(|decl| decl.through.contains_key(property)) {
+                return Err(write_error(
+                    at,
+                    format!(
+                        "{property:?} is a T.through read-through property and cannot be written directly"
+                    ),
+                ));
+            }
             if let Some(declared) = decl.and_then(|decl| decl.properties.get(property)) {
+                if declared.snapshot.is_some() {
+                    return Err(write_error(
+                        at,
+                        format!(
+                            "{property:?} is a T.snapshot property captured automatically on creation; do not write it manually"
+                        ),
+                    ));
+                }
+                if declared.create_only && resource.mode != BindingMode::Produce {
+                    return Err(write_error(
+                        at,
+                        format!(
+                            "{property:?} is createOnly and cannot be written on an existing {}",
+                            resource.object_type.0
+                        ),
+                    ));
+                }
                 target.ty = declared.ty.clone();
                 out.push(target);
                 continue;
@@ -719,6 +756,239 @@ fn targets(
         }
     }
     Ok((out, bound))
+}
+
+fn related_types(registry: &Registry, left: &ObjectTypeName, right: &ObjectTypeName) -> bool {
+    if left == right {
+        return true;
+    }
+    for (start, goal) in [(left, right), (right, left)] {
+        let mut cursor = registry
+            .object(&start.0)
+            .and_then(|decl| decl.extends.as_ref());
+        let mut depth = 0_usize;
+        while let Some(parent) = cursor {
+            if parent == goal {
+                return true;
+            }
+            depth = depth.saturating_add(1);
+            if depth > 16 {
+                break;
+            }
+            cursor = registry
+                .object(&parent.0)
+                .and_then(|decl| decl.extends.as_ref());
+        }
+    }
+    false
+}
+
+struct SnapshotContext<'a> {
+    registry: &'a Registry,
+    action_id: &'a str,
+    bindings: &'a [ResourceBinding],
+    readable: &'a BTreeMap<String, ObjectTypeName>,
+    bound: &'a [LinkWriteDecl],
+    receipt: Option<&'a super::model::ReceiptDecl>,
+}
+
+fn check_snapshot_conflicts(
+    ctx: &SnapshotContext<'_>,
+    lowered: &Lowered,
+    resource: &ResourceBinding,
+    prop_name: &str,
+    target_alias: &str,
+    snap: &super::model::LinkFieldPath,
+    spec: P<Node>,
+) -> Result<(), CompileError> {
+    let rest_hops = snap.hops.get(1..).unwrap_or_default();
+    let mut hop_owners: Vec<(ObjectTypeName, String)> = Vec::new();
+    let mut cur_type = ctx
+        .readable
+        .get(target_alias)
+        .cloned()
+        .unwrap_or_else(|| resource.object_type.clone());
+    for hop in rest_hops {
+        hop_owners.push((cur_type.clone(), hop.0.clone()));
+        if let Some(next_type) = ctx
+            .registry
+            .object(&cur_type.0)
+            .and_then(|obj| obj.link(hop.as_str()))
+            .map(|link| link.target.clone())
+        {
+            cur_type = next_type;
+        }
+    }
+    let leaf_type = cur_type;
+    for (owner_type, hop_name) in &hop_owners {
+        let relinked = ctx.bound.iter().any(|lw| {
+            lw.alias != resource.name
+                && lw.link == *hop_name
+                && related_types(ctx.registry, &lw.object_type, owner_type)
+        }) || lowered.links.iter().any(|(target, _)| {
+            target.binding != resource.name
+                && target.property == *hop_name
+                && related_types(ctx.registry, &target.object_type, owner_type)
+        });
+        if relinked {
+            return Err(write_error(
+                spec,
+                format!(
+                    "snapshot property {}.{prop_name} cannot capture through link {:?} while the same action re-links it",
+                    resource.object_type.0, hop_name
+                ),
+            ));
+        }
+    }
+    let leaf_mutated = lowered.writes.iter().any(|(target, _)| {
+        target.binding != resource.name
+            && target.property == snap.property.0
+            && related_types(ctx.registry, &target.object_type, &leaf_type)
+    }) || lowered.moves.iter().any(|(mv, _)| {
+        mv.property == snap.property.0 && related_types(ctx.registry, &mv.object_type, &leaf_type)
+    }) || ctx.receipt.is_some_and(|rec| {
+        ctx.bindings
+            .iter()
+            .find(|b| b.name == rec.binding)
+            .is_some_and(|b| {
+                b.name != resource.name
+                    && related_types(ctx.registry, &b.object_type, &leaf_type)
+                    && (rec.digest_property == snap.property
+                        || rec
+                            .result_bindings
+                            .values()
+                            .any(|field| *field == snap.property.0))
+            })
+    });
+    if leaf_mutated {
+        return Err(write_error(
+            spec,
+            format!(
+                "snapshot property {}.{prop_name} cannot capture {}.{} in the same action that modifies it",
+                resource.object_type.0, leaf_type.0, snap.property.0
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn synthesize_snapshots(
+    ctx: &SnapshotContext<'_>,
+    lowered: &mut Lowered,
+    spec: P<Node>,
+) -> Result<(), CompileError> {
+    use norn_ir::v2::core::{Block, Let, Literal, Op, ReadPath};
+    use norn_ir::v2::idx::{Idx as _, IdxVec, ValueId};
+
+    let mut generated = Vec::new();
+    for resource in ctx.bindings {
+        if resource.mode != BindingMode::Produce {
+            continue;
+        }
+        let Some(decl) = ctx.registry.local_or_base_object(&resource.object_type.0) else {
+            continue;
+        };
+        for (prop_name, prop) in &decl.properties {
+            let Some(snap) = &prop.snapshot else {
+                continue;
+            };
+            let Some((first_hop, rest_hops)) = snap.hops.split_first() else {
+                continue;
+            };
+            if lowered.links.iter().any(|(target, _)| {
+                target.binding == resource.name && target.property == first_hop.0
+            }) {
+                return Err(write_error(
+                    spec,
+                    format!(
+                        "snapshot property {}.{prop_name} requires binding link {:?} directly to a pinned or consumed binding",
+                        resource.object_type.0, first_hop.0
+                    ),
+                ));
+            }
+            let linked = ctx
+                .bound
+                .iter()
+                .find(|lw| lw.alias == resource.name && lw.link == first_hop.0);
+            let op = if let Some(target_alias) = linked
+                .and_then(|lw| lw.target_binding.as_deref())
+                .filter(|alias| ctx.readable.contains_key(*alias))
+            {
+                check_snapshot_conflicts(
+                    ctx,
+                    lowered,
+                    resource,
+                    prop_name,
+                    target_alias,
+                    snap,
+                    spec,
+                )?;
+                Op::Read {
+                    path: ReadPath {
+                        alias: target_alias.to_owned(),
+                        hops: rest_hops.to_vec(),
+                        property: snap.property.clone(),
+                    },
+                }
+            } else if linked.is_none() && matches!(prop.ty, CoreType::Option { .. }) {
+                if let Some(first_link) = decl.link(first_hop.as_str())
+                    && ctx.bindings.iter().any(|other| {
+                        other.mode != BindingMode::Produce
+                            && related_types(ctx.registry, &other.object_type, &first_link.target)
+                    })
+                {
+                    return Err(write_error(
+                        spec,
+                        format!(
+                            "snapshot property {}.{prop_name} on optional link {:?} cannot be omitted while a {} binding is in scope; bind {:?} explicitly",
+                            resource.object_type.0, first_hop.0, first_link.target.0, first_hop.0
+                        ),
+                    ));
+                }
+                Op::Const {
+                    value: Literal::None,
+                }
+            } else {
+                return Err(write_error(
+                    spec,
+                    format!(
+                        "snapshot property {}.{prop_name} requires binding link {:?} to a pinned or consumed object when producing {}",
+                        resource.object_type.0, first_hop.0, resource.name
+                    ),
+                ));
+            };
+            let id = ValueId::from_raw(0);
+            let core = CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id,
+                        ty: prop.ty.clone(),
+                        op,
+                    }],
+                    result: id,
+                },
+            };
+            generated.push((
+                Target {
+                    binding: resource.name.clone(),
+                    object_type: resource.object_type.clone(),
+                    property: prop_name.clone(),
+                    ty: prop.ty.clone(),
+                    value: spec,
+                    link: None,
+                },
+                Pending {
+                    rule_id: format!("{}.write.{}.{prop_name}", ctx.action_id, resource.name),
+                    output: prop.ty.clone(),
+                    core,
+                },
+            ));
+        }
+    }
+    lowered.writes.extend(generated);
+    Ok(())
 }
 
 fn write_error(node: P<Node>, message: impl Into<String>) -> CompileError {

@@ -138,6 +138,14 @@ fn is_untyped_empty_list_for(range: &Abs, output: &CoreType) -> bool {
 }
 
 pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
+    within_mode(range, target, false)
+}
+
+pub(crate) fn within_read(range: &Abs, target: &Abs) -> bool {
+    within_mode(range, target, true)
+}
+
+fn within_mode(range: &Abs, target: &Abs, allow_upscale: bool) -> bool {
     match (range, target) {
         (Abs::Bool, Abs::Bool)
         | (Abs::Currency, Abs::Currency)
@@ -153,7 +161,21 @@ pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
                 hi: thi,
                 ..
             },
-        ) => scale == tscale && tlo <= lo && hi <= thi,
+        ) => {
+            if scale == tscale {
+                tlo <= lo && hi <= thi
+            } else if allow_upscale && scale < tscale {
+                norn_core::Dec::new(*lo, *scale)
+                    .and_then(|d| norn_core::persisted::rescale(d, *tscale))
+                    .zip(
+                        norn_core::Dec::new(*hi, *scale)
+                            .and_then(|d| norn_core::persisted::rescale(d, *tscale)),
+                    )
+                    .is_some_and(|(slo, shi)| *tlo <= slo.mantissa() && shi.mantissa() <= *thi)
+            } else {
+                false
+            }
+        }
         (Abs::Text { max_bytes }, Abs::Text { max_bytes: tmax }) => max_bytes <= tmax,
         (Abs::Enum(values), Abs::Enum(tvalues)) => values.is_subset(tvalues),
         (Abs::Enum(values), Abs::Text { max_bytes }) => values
@@ -166,7 +188,7 @@ pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
                 may_none: tnone,
                 inner: tinner,
             },
-        ) => (!may_none || *tnone) && within(inner, tinner),
+        ) => (!may_none || *tnone) && within_mode(inner, tinner, allow_upscale),
         (Abs::List { max_len: 0, elem }, Abs::List { .. })
             if matches!(elem.as_ref(), Abs::Json) =>
         {
@@ -178,13 +200,13 @@ pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
                 max_len: tlen,
                 elem: telem,
             },
-        ) => max_len <= tlen && within(elem, telem),
+        ) => max_len <= tlen && within_mode(elem, telem, allow_upscale),
         (Abs::Record(members), Abs::Record(tmembers)) => {
             members.keys().eq(tmembers.keys())
                 && members
                     .values()
                     .zip(tmembers.values())
-                    .all(|(member, tmember)| within(member, tmember))
+                    .all(|(member, tmember)| within_mode(member, tmember, allow_upscale))
         }
         _ => false,
     }

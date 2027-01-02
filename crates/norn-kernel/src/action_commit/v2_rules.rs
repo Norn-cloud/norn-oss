@@ -920,6 +920,7 @@ struct Walked {
     links: Vec<LinkKey>,
     visits: Vec<FactKey>,
     empty: Option<ObjectTypeName>,
+    unknown: bool,
 }
 
 impl<H: CellHost + ?Sized> View<'_, H> {
@@ -934,6 +935,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             }
             let holder = link_holder(self.host, self.policy, &at, &hop.0)?;
             let mut empty = None;
+            let mut unknown = false;
             if let Some(holder) = holder {
                 let mut linked = read_target(self.host, &holder, &hop.0, self.log)?;
                 if let Linked::To(next) = &linked
@@ -953,7 +955,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                             empty = Some(named.0);
                         }
                     }
-                    Linked::Unknown => {}
+                    Linked::Unknown => unknown = true,
                 }
             }
             return Ok(Walked {
@@ -961,6 +963,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 links,
                 visits,
                 empty,
+                unknown,
             });
         }
         Ok(Walked {
@@ -968,6 +971,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             links,
             visits,
             empty: None,
+            unknown: false,
         })
     }
 
@@ -1264,9 +1268,25 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
             };
-            let raw = match self.walk(start, path)?.end {
-                Some(key) => self.value(&key, path.property.as_str())?,
-                None => None,
+            let walked = self.walk(start, path)?;
+            if walked.unknown {
+                if law_coverage.is_some() {
+                    return Ok(None);
+                }
+                return Err(rule_refusal(rule, "core.read"));
+            }
+            let raw = if let Some(key) = walked.end {
+                self.value(&key, path.property.as_str())?
+            } else {
+                if walked.empty.is_none() {
+                    if law_coverage.is_some() {
+                        return Ok(None);
+                    }
+                    if ty.is_some() {
+                        return Err(rule_refusal(rule, "core.read"));
+                    }
+                }
+                None
             };
             let Some(raw) = raw else {
                 if let Some(coverage) = law_coverage
@@ -1532,4 +1552,163 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         refusals: joined(refusals, Vec::new()),
         refusal_sinks,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn unknown_or_required_empty_link_never_becomes_none() {
+    use crate::cell_host::{
+        CellCommit, CommitError, CommitReceipt, DueTimer, FactState, LinkMarkingsLookup, LinkState,
+        Observed, Performed,
+    };
+    use serde_json::json;
+
+    #[derive(Debug)]
+    struct E;
+
+    impl std::fmt::Display for E {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("mock host error")
+        }
+    }
+
+    impl std::error::Error for E {}
+
+    struct LinkModeHost {
+        unknown_links: bool,
+    }
+
+    impl CellHost for LinkModeHost {
+        type Event = ();
+        type Command = ();
+        type Input = ();
+        type Error = E;
+
+        fn load(&self, _: &FactKey) -> Result<FactState, E> {
+            Ok(FactState::default())
+        }
+
+        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> {
+            Ok(LinkState::default())
+        }
+
+        fn read_link_targets(
+            &self,
+            _: &FactKey,
+            _: &str,
+            _: usize,
+            _: u64,
+        ) -> Result<Option<Vec<LinkReadTarget>>, E> {
+            if self.unknown_links {
+                Ok(None)
+            } else {
+                Ok(Some(Vec::new()))
+            }
+        }
+
+        fn fact_property_markings(
+            &self,
+            _: &FactKey,
+            _: FactVersion,
+            _: Option<&[&str]>,
+        ) -> Result<Option<BTreeSet<String>>, E> {
+            Ok(Some(BTreeSet::new()))
+        }
+
+        fn link_markings(&self, _: &LinkKey) -> Result<LinkMarkingsLookup, E> {
+            Ok(LinkMarkingsLookup::Known(BTreeSet::new()))
+        }
+
+        fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> {
+            Err(CommitError::ObservationAuthorization)
+        }
+
+        fn perform(&mut self) -> Result<Option<Performed<()>>, E> {
+            Ok(None)
+        }
+
+        fn observe(&mut self) -> Result<Option<Observed<()>>, E> {
+            Ok(None)
+        }
+
+        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> {
+            Ok(None)
+        }
+    }
+
+    let payload: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.read_opt",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {"kind": "option", "inner": {"kind": "text", "maxBytes": 16}},
+        "slice": [{"name": "child", "objectType": "demo.Child", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {
+                        "id": 0,
+                        "ty": {"kind": "option", "inner": {"kind": "text", "maxBytes": 16}},
+                        "op": {"kind": "read", "path": {"alias": "child", "hops": ["parent"], "property": "code"}}
+                    }
+                ],
+                "result": 0
+            }
+        }
+    }))
+    .unwrap();
+    let env = CoreEnv {
+        aliases: BTreeMap::from([("child".to_owned(), ReadSource::Snapshot)]),
+        budget: FUEL_BUDGET,
+    };
+    let rule = prepare_rule(&payload, &env).unwrap();
+    let child_key = FactKey::new("demo.Child", "c1");
+    let child_type = ObjectTypeName("demo.Child".to_owned());
+
+    norn_testkit::finite::check_property([0_u8, 1, 2], |case| {
+        let mut policy = V2Policy::default();
+        policy.links.insert(
+            (child_type.clone(), "parent".to_owned()),
+            ObjectTypeName("demo.Parent".to_owned()),
+        );
+        if case != 2 {
+            policy
+                .optional_links
+                .insert((child_type.clone(), "parent".to_owned()));
+        }
+        let host = LinkModeHost {
+            unknown_links: case == 1,
+        };
+        let log = RefCell::new(BTreeMap::new());
+        let view = View {
+            host: &host,
+            policy: &policy,
+            aliases: BTreeMap::from([("child", &child_key)]),
+            types: BTreeMap::from([("child", &child_type)]),
+            pending: BTreeMap::new(),
+            links: &[],
+            log: &log,
+            today: Date::new(2027, 1, 1).unwrap(),
+        };
+        let result = view.evaluate(&rule, &BTreeMap::new());
+        match case {
+            0 => assert_eq!(
+                result.as_ref().ok(),
+                Some(&Value::None),
+                "case 0: {result:?}"
+            ),
+            _ => assert!(
+                matches!(
+                    result,
+                    Err(super::ActionRefusal::V2Domain { ref refusal, .. })
+                        if refusal.code == "core.read"
+                ),
+                "case {case} must fail closed with core.read: {result:?}"
+            ),
+        }
+    });
 }

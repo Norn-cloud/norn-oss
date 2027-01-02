@@ -698,7 +698,7 @@
       "/envelopes/0/payload/objectType/properties/1": null,
       "/envelopes/0/payload/objectType/implements": null,
       "/corePrograms/ops.tag_branch.refuse.bad_code/body/lets/0/ty/kind": "text",
-      "/corePrograms/ops.tag_branch.write.branch.region/body/lets/0/ty/kind": "text"
+      "/corePrograms/ops.tag_branch.write.branch.region/body/lets/0/ty/kind": "option"
     }
   },
   {
