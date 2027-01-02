@@ -6,6 +6,7 @@ pub mod codes {
     pub const SCOPE_MISSING: &str = "scope.missing";
     pub const SCOPE_DENIED: &str = "scope.denied";
     pub const AUTHZ_DENIED: &str = "authz.denied";
+    pub const UNAUTHENTICATED: &str = "auth.unauthenticated";
     pub const NO_ACTIVE_ACCESS: &str = "authz.no_active_access";
     pub const LAST_KEEPER: &str = "membership.last_keeper";
     pub const INSTALLER_WITHOUT_ACCESS: &str = "membership.installer_without_access";

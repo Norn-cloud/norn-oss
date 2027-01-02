@@ -765,8 +765,11 @@ impl Moving {
         );
         self.same_rows((from, &sql), (to, &sql))?;
         let (old, new) = (self.parts(from)?, self.parts(to)?);
-        if self.has_the_log() && old.len() != new.len() {
-            return Err(stopped("the new file has another number of tables"));
+        let added = |part: &&(String, String)| part.0 != "index" && !old.contains_key(*part);
+        if self.has_the_log()
+            && let Some((_, name)) = new.keys().find(added)
+        {
+            return Err(stopped(&format!("the new file adds {name}")));
         }
         for ((kind, name), sql) in &old {
             if new.get(&(kind.clone(), name.clone())) != Some(sql) {

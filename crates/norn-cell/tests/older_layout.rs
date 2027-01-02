@@ -305,6 +305,9 @@ fn with_the_log(desk: &mut Desk, storage: u32) -> Outcome<Charges> {
         engine.conn.execute_batch(OLDER_KEYED)?;
         engine.conn.execute_batch(OLDER_HASHES)?;
     }
+    engine
+        .conn
+        .execute_batch(r#"DROP INDEX "_norn_ledger/sign_ins_ended""#)?;
     stamped(&engine, storage)?;
     Ok(Charges { versions, receipts })
 }

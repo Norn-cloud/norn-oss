@@ -45,7 +45,7 @@ function calls(folder) {
       const call = line.match(/^(\d+\.\d+) (\w+)\((.*)\)\s+= (-?\d+).*<(\d+\.\d+)>$/)
       if (!call || Number(call[4]) < 0) continue
       const began = Number(call[1]) * 1000
-      found.push({ thread, name: call[2], text: call[3], began, ended: began + Number(call[5]) * 1000 })
+      found.push({ file: call[3].split(",")[0], name: call[2], text: call[3], began, ended: began + Number(call[5]) * 1000 })
     }
   return found.sort((a, b) => a.began - b.began)
 }
@@ -54,7 +54,7 @@ function split(folder, seen) {
   const parts = { beforeSync: [], diskSync: [], afterSync: [], syncs: [], syncedToFirstScreen: [], syncedToLastScreen: [] }
   for (const { began, first, last } of seen) {
     const asked = all.find((call) => call.ended >= began && call.text.includes("POST /v2/actions/inventory.count?"))
-    const replied = asked && all.find((call) => call.began > asked.ended && call.thread === asked.thread && call.text.includes("HTTP/1.1 200"))
+    const replied = asked && all.find((call) => call.began > asked.ended && call.file === asked.file && call.text.includes("HTTP/1.1 200"))
     assert.ok(replied, "the trace misses a write")
     const syncs = all.filter((call) => /^f(data)?sync$/.test(call.name) && call.began >= asked.ended && call.ended <= replied.began)
     assert.ok(syncs.length > 0, "a write was answered before its disk sync")
@@ -72,7 +72,7 @@ function serverTimes(folder, path) {
   const all = calls(folder)
   const asked = all.filter((call) => call.text.includes(path))
   return summary(
-    asked.map((ask) => all.find((call) => call.began > ask.ended && call.thread === ask.thread && call.text.includes("HTTP/1.1 200")).began - ask.ended),
+    asked.map((ask) => all.find((call) => call.began > ask.ended && call.file === ask.file && call.text.includes("HTTP/1.1 200")).began - ask.ended),
   )
 }
 async function start(scratch) {
@@ -81,7 +81,7 @@ async function start(scratch) {
   writeFileSync(scratch + "/inventory.ts", model)
   const trace = scratch + "/trace"
   mkdirSync(trace)
-  const watch = ["strace", "-f", "--seccomp-bpf", "-ff", "-ttt", "-T", "-s", "64", "-e", "trace=recvfrom,read,sendto,write,fdatasync,fsync", "-o", trace + "/t"]
+  const watch = ["strace", "-f", "--seccomp-bpf", "-ff", "-ttt", "-T", "-s", "64", "-e", "trace=recvfrom,read,sendto,write,writev,fdatasync,fsync", "-o", trace + "/t"]
   const child = Bun.spawn(
     [
       ...(traced ? watch : []),
