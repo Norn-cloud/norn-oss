@@ -2403,7 +2403,7 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [record, post_
         ..Options::default()
     };
 
-    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5, 6], |case| match case {
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5, 6, 7], |case| match case {
         0 => {
             let sub = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "imm_sub", version: "1.0.0", scope: ["org", "environment"], access: "imm_sub.ops" })
@@ -2415,14 +2415,17 @@ export const SubAudit = Norn.object(app, {
 export const edit = Norn.action(app, {
   id: "edit",
   pins: { ev: SubAudit },
-  decide: () => ({ write: { ev: { tag: "x" } } }),
+  decide: (_ctx) => ({ write: { ev: { tag: "x" } } }),
 })
 export const ops = Norn.access(app, { id: "ops", grants: { clerk: [edit] } })"#;
             let Outcome::Err { diagnostics } = compile_files(&[("/sub.ts", sub)], &base_opts)
             else {
                 panic!("editing subtype of inherited immutable object must fail");
             };
-            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+            assert!(
+                diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"),
+                "expected NORN-V2-WRITE, got: {diagnostics:?}"
+            );
         }
         1 => {
             let bad = r#"import { Norn, T } from "@norn/authoring/v2"
@@ -2438,7 +2441,10 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             else {
                 panic!("loosening inherited immutable: true to false must fail");
             };
-            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-EXTENDS"));
+            assert!(
+                diagnostics.iter().any(|d| d.code == "NORN-V2-EXTENDS"),
+                "expected NORN-V2-EXTENDS, got: {diagnostics:?}"
+            );
         }
         2 => {
             let bad = r#"import { Norn, T } from "@norn/authoring/v2"
@@ -2446,13 +2452,16 @@ export const app = Norn.domain({ namespace: "imm_sub", version: "1.0.0", scope: 
 export const edit_ccy = Norn.action(app, {
   id: "edit_ccy",
   pins: { v: "imm.Voucher" },
-  decide: () => ({ write: { v: { amount: 50 } } }),
+  decide: (_ctx) => ({ write: { v: { amount: 50 } } }),
 })
 export const ops = Norn.access(app, { id: "ops", grants: { clerk: [edit_ccy] } })"#;
             let Outcome::Err { diagnostics } = compile_files(&[("/co.ts", bad)], &base_opts) else {
                 panic!("writing reloaded createOnly field on existing object must fail");
             };
-            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+            assert!(
+                diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"),
+                "expected NORN-V2-WRITE, got: {diagnostics:?}"
+            );
         }
         3 => {
             let bad = r#"import { Norn, T } from "@norn/authoring/v2"
@@ -2506,7 +2515,7 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             };
             assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LIFECYCLE"));
         }
-        _ => {
+        6 => {
             let bad = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "bad", version: "1.0.0", scope: ["org", "environment"], access: "bad.ops" })
 export const Target = Norn.object(app, {
@@ -2532,7 +2541,29 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [relink] } })"
             else {
                 panic!("relinking an existing immutable object must fail");
             };
-            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+            assert!(
+                diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"),
+                "expected NORN-V2-WRITE, got: {diagnostics:?}"
+            );
+        }
+        _ => {
+            let sub = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "imm_sub", version: "1.0.0", scope: ["org", "environment"], access: "imm_sub.ops" })
+export const TightVoucher = Norn.object(app, {
+  name: "TightVoucher",
+  extends: "imm.Voucher",
+  createOnly: ["memo"],
+  properties: {},
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let sub_out = expect_ok(&[("/tight.ts", sub)], &base_opts);
+            let sub_docs = envelopes(&sub_out, &EnvelopeOptions::default()).unwrap();
+            let tight = find_artifact(&sub_docs, "imm_sub.TightVoucher.entity");
+            let props = tight["payload"]["objectType"]["properties"]
+                .as_array()
+                .unwrap();
+            let memo = props.iter().find(|p| p["id"] == "memo").unwrap();
+            assert_eq!(memo["immutableAfterCreate"], true);
         }
     });
 }
