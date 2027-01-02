@@ -295,6 +295,9 @@ fn with_hashes_as_text(desk: &mut Desk) -> Outcome<Charges> {
     let receipts = receipts.collect();
     engine.conn.execute_batch(OLDER_KEYED)?;
     engine.conn.execute_batch(OLDER_HASHES)?;
+    engine
+        .conn
+        .execute_batch(r#"DROP INDEX "_norn_ledger/sign_ins_ended""#)?;
     stamped(&engine, FIRST_LAYOUT_VERSION)?;
     Ok(Charges { versions, receipts })
 }
