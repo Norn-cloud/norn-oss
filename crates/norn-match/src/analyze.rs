@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use norn_ir::v2::idx::ArmId;
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport, MatchTable};
 
 use crate::MatchError;
-use crate::domain::{AtomSet, Matrix, arm_id};
+use crate::domain::{AtomSet, Matrix, SplitResult, arm_id};
 
 pub const MAX_MISSING_ROWS: usize = 16;
 
@@ -19,9 +17,30 @@ impl Budget {
         Self(steps)
     }
 
+    #[inline]
     pub(crate) fn charge(&mut self, cost: usize) -> Result<(), Exhausted> {
         let cost = u64::try_from(cost).unwrap_or(u64::MAX).max(1);
         self.0 = self.0.checked_sub(cost).ok_or(Exhausted)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn charge_raw(&mut self, cost: u64) -> Result<(), Exhausted> {
+        if cost == 0 {
+            return Ok(());
+        }
+        self.0 = self.0.checked_sub(cost).ok_or(Exhausted)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn charge_many(&mut self, times: u64, cost: usize) -> Result<(), Exhausted> {
+        if times == 0 {
+            return Ok(());
+        }
+        let step = u64::try_from(cost).unwrap_or(u64::MAX).max(1);
+        let total = times.checked_mul(step).ok_or(Exhausted)?;
+        self.0 = self.0.checked_sub(total).ok_or(Exhausted)?;
         Ok(())
     }
 }
@@ -31,44 +50,69 @@ pub(crate) fn classes(
     sets: &[&AtomSet],
     budget: &mut Budget,
 ) -> Result<Vec<AtomSet>, Exhausted> {
-    if sets.len() <= 64 {
-        let mut groups: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
-        for atom in context.atoms() {
-            budget.charge(sets.len())?;
-            let mut signature = 0_u64;
-            for (bit, set) in sets.iter().enumerate() {
-                if set.holds(atom)
-                    && let Ok(shift) = u32::try_from(bit)
-                {
-                    signature |= 1_u64.checked_shl(shift).unwrap_or(0);
+    budget.charge_many(context.atom_count(), sets.len())?;
+    let (Some(ctx_lo), Some(ctx_hi)) = (context.first(), context.last()) else {
+        return Ok(Vec::new());
+    };
+    if context.is_singleton() {
+        return Ok(vec![context.clone()]);
+    }
+    let mut parts: Vec<AtomSet> = Vec::with_capacity(8);
+    parts.push(context.clone());
+    let mut done = 0_usize;
+    let mut prev: Option<&AtomSet> = None;
+    for &set in sets {
+        if done >= parts.len() {
+            break;
+        }
+        if prev == Some(set) {
+            continue;
+        }
+        prev = Some(set);
+        let (Some(s_lo), Some(s_hi)) = (set.first(), set.last()) else {
+            continue;
+        };
+        if s_hi < ctx_lo || ctx_hi < s_lo {
+            continue;
+        }
+        if set.range_count() == 1 && s_lo <= ctx_lo && ctx_hi <= s_hi {
+            continue;
+        }
+        let end = parts.len();
+        let mut i = done;
+        while i < end {
+            let split = match parts.get(i) {
+                Some(part) => part.split_by(set),
+                None => break,
+            };
+            match split {
+                SplitResult::Disjoint | SplitResult::Subset => {}
+                SplitResult::Both(inside, outside) => {
+                    let inside_single = inside.is_singleton();
+                    if let Some(slot) = parts.get_mut(i) {
+                        *slot = inside;
+                    }
+                    if inside_single {
+                        parts.swap(i, done);
+                        done = done.saturating_add(1);
+                    }
+                    parts.push(outside);
                 }
             }
-            groups.entry(signature).or_default().push(atom);
+            i = i.saturating_add(1);
         }
-        let mut out: Vec<AtomSet> = groups.into_values().map(AtomSet::from_atoms).collect();
-        out.sort();
-        return Ok(out);
-    }
-
-    let words = sets.len().saturating_add(63).checked_div(64).unwrap_or(1);
-    let mut groups: BTreeMap<Vec<u64>, Vec<u32>> = BTreeMap::new();
-    for atom in context.atoms() {
-        budget.charge(sets.len())?;
-        let mut signature = vec![0_u64; words];
-        for (bit, set) in sets.iter().enumerate() {
-            if set.holds(atom) {
-                let word = bit.checked_div(64).unwrap_or(0);
-                let offset = u32::try_from(bit.checked_rem(64).unwrap_or(0)).unwrap_or(0);
-                if let Some(slot) = signature.get_mut(word) {
-                    *slot |= 1_u64.checked_shl(offset).unwrap_or(0);
-                }
+        let new_end = parts.len();
+        let mut k = end;
+        while k < new_end {
+            if parts.get(k).is_some_and(AtomSet::is_singleton) {
+                parts.swap(k, done);
+                done = done.saturating_add(1);
             }
+            k = k.saturating_add(1);
         }
-        groups.entry(signature).or_default().push(atom);
     }
-    let mut out: Vec<AtomSet> = groups.into_values().map(AtomSet::from_atoms).collect();
-    out.sort();
-    Ok(out)
+    parts.sort_unstable_by_key(AtomSet::first);
+    Ok(parts)
 }
 
 pub(crate) fn uncovered(
@@ -78,16 +122,27 @@ pub(crate) fn uncovered(
     budget: &mut Budget,
 ) -> Result<Vec<Vec<u32>>, Exhausted> {
     let mut out = Vec::new();
-    walk(rows, query, limit, budget, &mut Vec::new(), &mut out)?;
+    let mut prefix = Vec::with_capacity(query.len());
+    let mut heads = Vec::with_capacity(rows.len());
+    walk(
+        rows,
+        query,
+        limit,
+        budget,
+        &mut prefix,
+        &mut heads,
+        &mut out,
+    )?;
     Ok(out)
 }
 
-fn walk(
-    rows: &[&[AtomSet]],
+fn walk<'a>(
+    rows: &[&'a [AtomSet]],
     query: &[AtomSet],
     limit: usize,
     budget: &mut Budget,
     prefix: &mut Vec<u32>,
+    heads: &mut Vec<&'a AtomSet>,
     out: &mut Vec<Vec<u32>>,
 ) -> Result<(), Exhausted> {
     if out.len() >= limit {
@@ -101,7 +156,8 @@ fn walk(
         return Ok(());
     };
     if rows.is_empty() {
-        let mut row = prefix.clone();
+        let mut row = Vec::with_capacity(prefix.len().saturating_add(query.len()));
+        row.extend_from_slice(prefix);
         for set in query {
             let Some(atom) = set.first() else {
                 return Ok(());
@@ -111,20 +167,24 @@ fn walk(
         out.push(row);
         return Ok(());
     }
-    let heads: Vec<&AtomSet> = rows.iter().filter_map(|row| row.first()).collect();
-    for class in classes(head, &heads, budget)? {
+    heads.clear();
+    heads.extend(rows.iter().filter_map(|row| row.first()));
+    let split = classes(head, heads, budget)?;
+    let mut rest: Vec<&'a [AtomSet]> = Vec::with_capacity(rows.len());
+    for class in split {
         let Some(atom) = class.first() else {
             continue;
         };
-        let rest: Vec<&[AtomSet]> = rows
-            .iter()
-            .filter_map(|row| {
-                let (first, rest) = row.split_first()?;
-                first.holds(atom).then_some(rest)
-            })
-            .collect();
+        rest.clear();
+        for row in rows {
+            if let Some((first, tail_row)) = row.split_first()
+                && first.holds(atom)
+            {
+                rest.push(tail_row);
+            }
+        }
         prefix.push(atom);
-        walk(&rest, tail, limit, budget, prefix, out)?;
+        walk(&rest, tail, limit, budget, prefix, heads, out)?;
         prefix.pop();
         if out.len() >= limit {
             break;
@@ -162,13 +222,24 @@ pub(crate) fn unreachable(
     budget: &mut Budget,
 ) -> Result<Vec<ArmId>, Exhausted> {
     let mut out = Vec::new();
-    for (at, row) in matrix.rows.iter().enumerate() {
-        let below = match policy {
-            HitPolicyV3::Collect => 0,
-            HitPolicyV3::First | HitPolicyV3::Unique => at,
-        };
-        if uncovered(&unguarded(matrix, below), row, 1, budget)?.is_empty() {
-            out.push(arm_id(at));
+    match policy {
+        HitPolicyV3::Collect => {
+            for (at, row) in matrix.rows.iter().enumerate() {
+                if uncovered(&[], row, 1, budget)?.is_empty() {
+                    out.push(arm_id(at));
+                }
+            }
+        }
+        HitPolicyV3::First | HitPolicyV3::Unique => {
+            let mut prior: Vec<&[AtomSet]> = Vec::with_capacity(matrix.rows.len());
+            for (at, row) in matrix.rows.iter().enumerate() {
+                if uncovered(&prior, row, 1, budget)?.is_empty() {
+                    out.push(arm_id(at));
+                }
+                if !matrix.guarded.get(at).copied().unwrap_or(false) {
+                    prior.push(row.as_slice());
+                }
+            }
         }
     }
     Ok(out)

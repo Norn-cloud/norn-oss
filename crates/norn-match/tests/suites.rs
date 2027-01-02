@@ -19,11 +19,12 @@ mod cases {
     use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ParamId, ValueId};
     use norn_ir::v2::matching::{Arm, Exhaustiveness, HitPolicyV3, MatchTable, Pat};
     use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-    use norn_match::decimal::{format_units, to_units_exact};
+    use norn_match::decimal::{Round, format_units, rescale_exact, to_units, to_units_exact};
     use norn_match::lower_jdm::{CellReason, LowerError, lower_decision_table, lower_graph};
     use norn_match::{
-        DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
-        compile_match, eval_match, eval_match_all, step_match,
+        DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, MatchScrutinee,
+        Value, analyze_match, check_exhaustiveness, compile_match, eval_match, eval_match_all,
+        step_match,
     };
     use norn_testkit::hegel::{Hegel, generators as gs, tuples};
 
@@ -721,5 +722,910 @@ mod cases {
             t.outputs[1] = out(cid, fld);
             assert!(matches!(lt(&t, &ty), Err(E::InvalidOutput { .. })));
         }
+    }
+
+    fn drive_cursor(
+        cursor: &mut MatchCursor<'_>,
+        mut guard: impl FnMut(ArmId) -> bool,
+    ) -> Result<Option<ArmId>, MatchError> {
+        let mut answer = None;
+        loop {
+            match step_match(cursor, answer)? {
+                EvalStep::Guard(arm) => answer = Some(guard(arm)),
+                EvalStep::Selected(arm) => return Ok(Some(arm)),
+                EvalStep::NoMatch => return Ok(None),
+            }
+        }
+    }
+
+    #[test]
+    fn scrutinee_large_domains_ranges_and_decimal_paths_match_oracle() {
+        use HitPolicyV3::{Collect, First, Unique};
+        let wide_enums: Vec<String> = (0..10_usize).map(|i| format!("variant_{i:02}")).collect();
+        let wide_texts: Vec<String> = (0..10_usize)
+            .map(|i| format!("code_{i:02}_suffix"))
+            .collect();
+        let enum_col = CoreType::Enum {
+            values: wide_enums.iter().cloned().collect(),
+        };
+        let text_col = CoreType::Text { max_bytes: 16 };
+        let int_col_wide = CoreType::Int(irng(-50, 50));
+        let dec64_col = dec_col(2, "-1000.00", "1000.00");
+        let dec128_col = dec_col(2, "-100000000000000000000.00", "100000000000000000000.00");
+        let opt_col = CoreType::Option {
+            inner: Box::new(CoreType::Bool),
+        };
+        let cols = vec![
+            enum_col,
+            text_col,
+            int_col_wide,
+            dec64_col,
+            dec128_col,
+            opt_col,
+        ];
+        let big_base: i128 = 100_000_000_000_000_000_000;
+        let bit10 = || gs::integers::<u16>().min_value(0).max_value(1024);
+        let ir = || gs::integers::<i64>().min_value(-50).max_value(50);
+        let d64 = || gs::integers::<i64>().min_value(-100_000).max_value(100_000);
+        let d128 = || gs::integers::<i64>().min_value(-50).max_value(50);
+        let opt_g = || gs::integers::<u8>().min_value(0).max_value(4);
+        let arm_g = tuples!(
+            bit10(),
+            bit10(),
+            gs::optional(tuples!(ir(), ir())),
+            gs::optional(tuples!(d64(), d64())),
+            gs::optional(tuples!(d128(), d128())),
+            opt_g(),
+            gs::booleans()
+        );
+        let sample_g = tuples!(
+            gs::integers::<usize>().min_value(0).max_value(9),
+            gs::integers::<usize>().min_value(0).max_value(11),
+            ir(),
+            d64(),
+            gs::sampled_from(vec![2_u8, 3, 4]),
+            d128(),
+            gs::integers::<u8>().min_value(0).max_value(2)
+        );
+        Hegel::new(|tc| {
+            let raw_arms = tc.draw(gs::vecs(&arm_g).max_size(8));
+            let policy = tc.draw(gs::sampled_from(vec![First, Unique, Collect]));
+            let samples = tc.draw(gs::vecs(&sample_g).min_size(4).max_size(16));
+            let arms: Vec<Arm> = raw_arms
+                .iter()
+                .map(|&(eb, tb, irng_opt, d64_opt, d128_opt, o, g)| {
+                    let e_pat = if eb == 1024 {
+                        Pat::Wild
+                    } else {
+                        Pat::EnumIn {
+                            values: wide_enums
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| (eb >> i) & 1 != 0)
+                                .map(|(_, v)| v.clone())
+                                .collect(),
+                        }
+                    };
+                    let t_pat = if tb == 1024 {
+                        Pat::Wild
+                    } else {
+                        Pat::TextIn {
+                            values: wide_texts
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| (tb >> i) & 1 != 0)
+                                .map(|(_, v)| v.clone())
+                                .collect(),
+                        }
+                    };
+                    let i_pat = irng_opt.map_or(Pat::Wild, |(a, b)| Pat::IntRange(irng(a, b)));
+                    let d64_pat = d64_opt.map_or(Pat::Wild, |(a, b)| Pat::DecInterval {
+                        scale: 2,
+                        lo: format_units(i128::from(a), 2),
+                        hi: format_units(i128::from(b), 2),
+                    });
+                    let d128_pat = d128_opt.map_or(Pat::Wild, |(a, b)| Pat::DecInterval {
+                        scale: 2,
+                        lo: format_units(i128::from(a) * big_base, 2),
+                        hi: format_units(i128::from(b) * big_base, 2),
+                    });
+                    let o_pat = match o {
+                        0 => Pat::Wild,
+                        1 => Pat::None,
+                        2 => Pat::Some {
+                            inner: Box::new(Pat::Bool { value: false }),
+                        },
+                        3 => Pat::Some {
+                            inner: Box::new(Pat::Bool { value: true }),
+                        },
+                        _ => Pat::Some {
+                            inner: Box::new(Pat::Wild),
+                        },
+                    };
+                    arm(vec![e_pat, t_pat, i_pat, d64_pat, d128_pat, o_pat], g)
+                })
+                .collect();
+            let t = tbl(policy, cols.clone(), arms);
+            let report = analyze_match(&t, DEFAULT_BUDGET).unwrap();
+            if let Exhaustiveness::Missing { rows } = &report.exhaustiveness {
+                for row in rows {
+                    let rep: Vec<Value> = row.iter().map(replay).collect();
+                    let covered = t
+                        .arms
+                        .iter()
+                        .any(|a| a.guard.is_none() && arm_holds(a, &rep));
+                    assert!(!covered);
+                }
+            }
+            let dag = compile_match(&t, DEFAULT_MAX_NODES).unwrap();
+            for (case, &(ei, ti, iv, d64v, dsc, d128v, ov)) in samples.iter().enumerate() {
+                let text = if ti < wide_texts.len() {
+                    wide_texts[ti].clone()
+                } else {
+                    format!("fresh_{ti}")
+                };
+                let d128_units = i128::from(d128v) * big_base;
+                let vals = vec![
+                    Value::Enum(wide_enums[ei].clone()),
+                    Value::Text(text.clone()),
+                    Value::Int(iv),
+                    Value::Decimal(format_units(i128::from(d64v), 2)),
+                    Value::Decimal(format_units(d128_units, 2)),
+                    match ov {
+                        0 => Value::Absent,
+                        1 => Value::Present(Box::new(Value::Bool(false))),
+                        _ => Value::Present(Box::new(Value::Bool(true))),
+                    },
+                ];
+                let oracle_guard =
+                    |a: ArmId| !(usize::try_from(a.raw()).unwrap() + case).is_multiple_of(3);
+                let linear_all: Vec<ArmId> = t
+                    .arms
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, a)| {
+                        arm_holds(a, &vals) && (a.guard.is_none() || oracle_guard(id(*at)))
+                    })
+                    .map(|(at, _)| id(at))
+                    .collect();
+                let expected_all: Vec<ArmId> = if policy == Collect {
+                    linear_all
+                } else {
+                    linear_all.first().copied().into_iter().collect()
+                };
+                assert_eq!(
+                    eval_match_all(&dag, &vals, oracle_guard).unwrap(),
+                    expected_all
+                );
+                let mult = match dsc {
+                    3 => 10_i128,
+                    4 => 100_i128,
+                    _ => 1_i128,
+                };
+                let opt_inner_false = MatchScrutinee::Bool(false);
+                let opt_inner_true = MatchScrutinee::Bool(true);
+                let scruts = [
+                    MatchScrutinee::Enum(wide_enums[ei].as_str()),
+                    MatchScrutinee::Text(text.as_str()),
+                    MatchScrutinee::Int(iv),
+                    MatchScrutinee::Dec(i128::from(d64v) * mult, dsc),
+                    MatchScrutinee::Dec(d128_units * mult, dsc),
+                    match ov {
+                        0 => MatchScrutinee::Absent,
+                        1 => MatchScrutinee::Present(&opt_inner_false),
+                        _ => MatchScrutinee::Present(&opt_inner_true),
+                    },
+                ];
+                if policy == Collect {
+                    assert_eq!(
+                        eval_match(&dag, &vals, oracle_guard),
+                        Err(MatchError::CollectPolicy)
+                    );
+                    assert_eq!(
+                        MatchCursor::from_scrutinees(&dag, &scruts).err(),
+                        Some(MatchError::CollectPolicy)
+                    );
+                    let cands = dag
+                        .collect_candidates_from_atoms(|c, col| match c {
+                            0 => col.atom_of_enum(wide_enums[ei].as_str()),
+                            1 => col.atom_of_text(text.as_str()),
+                            2 => col.atom_of_int(iv),
+                            3 => col.atom_of_dec(i128::from(d64v) * mult, dsc),
+                            4 => col.atom_of_dec(d128_units * mult, dsc),
+                            5 => match ov {
+                                0 => col.atom_of_absent(),
+                                1 => col.opt_inner()?.atom_of_bool(false)?.checked_add(1),
+                                _ => col.opt_inner()?.atom_of_bool(true)?.checked_add(1),
+                            },
+                            _ => None,
+                        })
+                        .unwrap();
+                    let collected: Vec<ArmId> = cands
+                        .iter()
+                        .filter(|&&(a, g)| !g || oracle_guard(a))
+                        .map(|&(a, _)| a)
+                        .collect();
+                    assert_eq!(collected, expected_all);
+                } else {
+                    let expected_one = expected_all.first().copied();
+                    assert_eq!(eval_match(&dag, &vals, oracle_guard).unwrap(), expected_one);
+                    let mut c1 = MatchCursor::new(&dag, &vals).unwrap();
+                    assert_eq!(drive_cursor(&mut c1, oracle_guard).unwrap(), expected_one);
+                    let mut c2 = MatchCursor::from_scrutinees(&dag, &scruts).unwrap();
+                    assert_eq!(drive_cursor(&mut c2, oracle_guard).unwrap(), expected_one);
+                    let mut c3 = MatchCursor::from_atoms(&dag, |c, col| match c {
+                        0 => col.atom_of_enum(wide_enums[ei].as_str()),
+                        1 => col.atom_of_text(text.as_str()),
+                        2 => col.atom_of_int(iv),
+                        3 => col.atom_of_dec(i128::from(d64v) * mult, dsc),
+                        4 => col.atom_of_dec(d128_units * mult, dsc),
+                        5 => match ov {
+                            0 => col.atom_of_absent(),
+                            1 => col.opt_inner()?.atom_of_bool(false)?.checked_add(1),
+                            _ => col.opt_inner()?.atom_of_bool(true)?.checked_add(1),
+                        },
+                        _ => None,
+                    })
+                    .unwrap();
+                    assert_eq!(drive_cursor(&mut c3, oracle_guard).unwrap(), expected_one);
+                }
+            }
+            let bad_multi = vec![
+                Value::Enum(wide_enums[0].clone()),
+                Value::Text("this text exceeds sixteen bytes!".into()),
+                Value::Int(9999),
+                Value::Decimal(dec("0.00")),
+                Value::Decimal(dec("0.00")),
+                Value::Absent,
+            ];
+            assert_eq!(
+                eval_match_all(&dag, &bad_multi, |_| true),
+                Err(MatchError::BadValue { column: 1 })
+            );
+        })
+        .settings(norn_testkit::hegel_settings(48))
+        .run();
+
+        let dense_arms: Vec<Arm> = (0..270_i64)
+            .map(|i| arm(vec![Pat::IntRange(irng(i * 2, i * 2 + 1))], false))
+            .collect();
+        let dense_tbl = tbl(First, vec![CoreType::Int(irng(0, 539))], dense_arms);
+        let dense_dag = compile_match(&dense_tbl, DEFAULT_MAX_NODES).unwrap();
+        norn_testkit::finite::check_property(-2..=542_i64, |x| {
+            let want = if (0..=539).contains(&x) {
+                Ok(Some(id(usize::try_from(x / 2).unwrap())))
+            } else {
+                Err(MatchError::BadValue { column: 0 })
+            };
+            assert_eq!(eval_match(&dense_dag, &[Value::Int(x)], |_| true), want);
+        });
+        let mut oob_dense = MatchCursor::from_atoms(&dense_dag, |_, _| Some(9999)).unwrap();
+        assert_eq!(
+            step_match(&mut oob_dense, None),
+            Err(MatchError::BadValue { column: 0 })
+        );
+
+        let mut sparse_arms: Vec<Arm> = Vec::new();
+        for i in 0..270_i64 {
+            sparse_arms.push(arm(
+                vec![
+                    Pat::IntRange(irng(i * 2, i * 2 + 1)),
+                    Pat::Bool { value: i % 2 == 0 },
+                ],
+                false,
+            ));
+        }
+        let sparse_tbl = tbl(
+            First,
+            vec![CoreType::Int(irng(0, 539)), CoreType::Bool],
+            sparse_arms,
+        );
+        let sparse_dag = compile_match(&sparse_tbl, DEFAULT_MAX_NODES).unwrap();
+        let mut oob_bool =
+            MatchCursor::from_atoms(&sparse_dag, |c, _| Some(if c == 0 { 0 } else { 2 })).unwrap();
+        assert_eq!(
+            step_match(&mut oob_bool, None),
+            Err(MatchError::BadValue { column: 1 })
+        );
+
+        let mut wide_sparse_arms: Vec<Arm> = (0..265_i64)
+            .map(|i| {
+                arm(
+                    vec![
+                        Pat::IntRange(irng(i * 2, i * 2 + 1)),
+                        Pat::Bool { value: false },
+                    ],
+                    false,
+                )
+            })
+            .collect();
+        wide_sparse_arms.push(arm(
+            vec![Pat::IntRange(irng(0, 100)), Pat::Bool { value: true }],
+            false,
+        ));
+        wide_sparse_arms.push(arm(
+            vec![Pat::IntRange(irng(200, 300)), Pat::Bool { value: true }],
+            false,
+        ));
+        wide_sparse_arms.push(arm(
+            vec![Pat::IntRange(irng(400, 529)), Pat::Bool { value: true }],
+            false,
+        ));
+        let wide_sparse_tbl = tbl(
+            First,
+            vec![CoreType::Int(irng(0, 529)), CoreType::Bool],
+            wide_sparse_arms,
+        );
+        let wide_sparse_dag = compile_match(&wide_sparse_tbl, DEFAULT_MAX_NODES).unwrap();
+        norn_testkit::finite::check_property(0..=529_i64, |x| {
+            let want = if (0..=100).contains(&x) {
+                Some(id(265))
+            } else if (200..=300).contains(&x) {
+                Some(id(266))
+            } else if (400..=529).contains(&x) {
+                Some(id(267))
+            } else {
+                None
+            };
+            assert_eq!(
+                eval_match(
+                    &wide_sparse_dag,
+                    &[Value::Int(x), Value::Bool(true)],
+                    |_| true
+                )
+                .unwrap(),
+                want
+            );
+        });
+        let mut oob_ranges =
+            MatchCursor::from_atoms(&wide_sparse_dag, |c, _| Some(if c == 0 { 999 } else { 1 }))
+                .unwrap();
+        assert_eq!(
+            step_match(&mut oob_ranges, None),
+            Err(MatchError::BadValue { column: 0 })
+        );
+
+        norn_testkit::finite::check_property(
+            [
+                ("-1.5", 0_u8, Some(-2_i128), Some(-1_i128), None),
+                ("1.5", 0, Some(1), Some(2), None),
+                ("-2.0", 0, Some(-2), Some(-2), Some(-2)),
+                ("-0.00", 2, Some(0), Some(0), Some(0)),
+                (
+                    "0000000000000000000012.340",
+                    2,
+                    Some(1234),
+                    Some(1234),
+                    Some(1234),
+                ),
+                (
+                    "100000000000000000000.05",
+                    2,
+                    Some(10_000_000_000_000_000_000_005),
+                    Some(10_000_000_000_000_000_000_005),
+                    Some(10_000_000_000_000_000_000_005),
+                ),
+                (
+                    "-100000000000000000000.055",
+                    2,
+                    Some(-10_000_000_000_000_000_000_006),
+                    Some(-10_000_000_000_000_000_000_005),
+                    None,
+                ),
+                ("", 2, None, None, None),
+                ("-", 2, None, None, None),
+                (".5", 2, None, None, None),
+                ("5.", 2, None, None, None),
+                ("1.2.3", 2, None, None, None),
+                ("0", 40, None, None, None),
+                (
+                    "-170141183460469231731687303715884105728",
+                    0,
+                    None,
+                    None,
+                    None,
+                ),
+            ],
+            |(raw, sc, floor_w, ceil_w, exact_w)| {
+                assert_eq!(to_units(raw, sc, Round::Floor), floor_w, "{raw}");
+                assert_eq!(to_units(raw, sc, Round::Ceil), ceil_w, "{raw}");
+                assert_eq!(to_units_exact(raw, sc), exact_w, "{raw}");
+            },
+        );
+        norn_testkit::finite::check_property(
+            [
+                (123_400_i128, 4_u8, 2_u8, Some(1234_i128)),
+                (123_405, 4, 2, None),
+                (-123_400, 4, 2, Some(-1234)),
+                (
+                    10_000_000_000_000_000_000_500,
+                    4,
+                    2,
+                    Some(100_000_000_000_000_000_005),
+                ),
+                (10_000_000_000_000_000_000_501, 4, 2, None),
+                (1234, 2, 4, Some(123_400)),
+                (0, 10, 0, Some(0)),
+            ],
+            |(m, from_s, to_s, want)| {
+                assert_eq!(rescale_exact(m, from_s, to_s), want);
+            },
+        );
+    }
+
+    fn test_hash_bytes(bytes: &[u8]) -> usize {
+        let mut h: u64 = 0x9e37_79b9_7f4a_7c15 ^ u64::try_from(bytes.len()).unwrap_or(0);
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &arr in chunks {
+            h = (h ^ u64::from_le_bytes(arr)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        if !rem.is_empty() {
+            let len = rem.len();
+            let tail = if len >= 4 {
+                let lo = rem
+                    .get(..4)
+                    .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                    .map_or(0, u32::from_le_bytes);
+                let hi = rem
+                    .get(len.saturating_sub(4)..)
+                    .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                    .map_or(0, u32::from_le_bytes);
+                (u64::from(hi).wrapping_shl(32)) | u64::from(lo)
+            } else {
+                let b0 = rem.first().copied().unwrap_or(0);
+                let b1 = rem.get(len.wrapping_shr(1)).copied().unwrap_or(0);
+                let b2 = rem.last().copied().unwrap_or(0);
+                u64::from(b0) | (u64::from(b1).wrapping_shl(8)) | (u64::from(b2).wrapping_shl(16))
+            };
+            h = (h ^ tail).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        h ^= h.wrapping_shr(32);
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h.wrapping_shr(32);
+        usize::try_from(h & 0xffff_ffff).unwrap_or(0)
+    }
+
+    fn mine_ascii16_bucket(
+        mask: usize,
+        bucket: usize,
+        count: usize,
+        start_nonce: &mut u64,
+    ) -> Vec<String> {
+        let mut out = Vec::with_capacity(count);
+        while out.len() < count {
+            let n = *start_nonce;
+            *start_nonce = n.wrapping_add(1);
+            let candidate = format!("k{n:015}");
+            assert_eq!(candidate.len(), 16);
+            if (test_hash_bytes(candidate.as_bytes()) & mask) == bucket {
+                out.push(candidate);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn cursor_guard_false_then_bad_value_never_reenters_guard() {
+        use HitPolicyV3::First;
+
+        let branch2_tbl = tbl(
+            First,
+            vec![CoreType::Bool, CoreType::Bool],
+            vec![
+                arm(vec![Pat::Wild, Pat::Wild], true),
+                arm(vec![Pat::Wild, Pat::Bool { value: false }], false),
+                arm(vec![Pat::Wild, Pat::Bool { value: true }], false),
+            ],
+        );
+        let branch2_dag = compile_match(&branch2_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        let table_tbl = tbl(
+            First,
+            vec![CoreType::Bool, CoreType::Int(irng(0, 3))],
+            vec![
+                arm(vec![Pat::Wild, Pat::Wild], true),
+                arm(vec![Pat::Wild, Pat::IntRange(irng(0, 0))], false),
+                arm(vec![Pat::Wild, Pat::IntRange(irng(1, 1))], false),
+                arm(vec![Pat::Wild, Pat::IntRange(irng(2, 3))], false),
+            ],
+        );
+        let table_dag = compile_match(&table_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        let mut ranges_arms = vec![
+            arm(vec![Pat::Bool { value: false }, Pat::Wild], true),
+            arm(
+                vec![Pat::Bool { value: false }, Pat::IntRange(irng(0, 100))],
+                false,
+            ),
+            arm(
+                vec![Pat::Bool { value: false }, Pat::IntRange(irng(200, 300))],
+                false,
+            ),
+            arm(
+                vec![Pat::Bool { value: false }, Pat::IntRange(irng(400, 539))],
+                false,
+            ),
+        ];
+        for i in 0..270_i64 {
+            ranges_arms.push(arm(
+                vec![
+                    Pat::Bool { value: true },
+                    Pat::IntRange(irng(i * 2, i * 2 + 1)),
+                ],
+                false,
+            ));
+        }
+        let ranges_tbl = tbl(
+            First,
+            vec![CoreType::Bool, CoreType::Int(irng(0, 539))],
+            ranges_arms,
+        );
+        let ranges_dag = compile_match(&ranges_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        let chained_tbl = tbl(
+            First,
+            vec![CoreType::Bool, CoreType::Int(irng(0, 3))],
+            vec![
+                arm(vec![Pat::Wild, Pat::Wild], true),
+                arm(vec![Pat::Wild, Pat::Wild], true),
+                arm(vec![Pat::Wild, Pat::IntRange(irng(0, 0))], false),
+                arm(vec![Pat::Wild, Pat::IntRange(irng(1, 1))], false),
+                arm(vec![Pat::Wild, Pat::IntRange(irng(2, 3))], false),
+            ],
+        );
+        let chained_dag = compile_match(&chained_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        norn_testkit::finite::check_property(0..4_usize, |case| {
+            let (dag, bad_atom, second_guard) = match case {
+                0 => (&branch2_dag, 2_u32, false),
+                1 => (&table_dag, 99_u32, false),
+                2 => (&ranges_dag, 999_u32, false),
+                _ => (&chained_dag, 99_u32, true),
+            };
+            let mut cur =
+                MatchCursor::from_atoms(dag, |col, _| Some(if col == 0 { 0 } else { bad_atom }))
+                    .unwrap();
+            assert_eq!(step_match(&mut cur, None), Ok(EvalStep::Guard(id(0))));
+            if second_guard {
+                assert_eq!(
+                    step_match(&mut cur, Some(false)),
+                    Ok(EvalStep::Guard(id(1)))
+                );
+            }
+            assert_eq!(
+                step_match(&mut cur, Some(false)),
+                Err(MatchError::BadValue { column: 1 })
+            );
+            assert_eq!(
+                step_match(&mut cur, None),
+                Err(MatchError::BadValue { column: 1 })
+            );
+            assert_eq!(
+                step_match(&mut cur, None),
+                Err(MatchError::BadValue { column: 1 })
+            );
+            assert_eq!(
+                step_match(&mut cur, Some(true)),
+                Err(MatchError::GuardProtocol)
+            );
+
+            let mut ok_cur = MatchCursor::from_atoms(dag, |_, _| Some(0)).unwrap();
+            assert_eq!(step_match(&mut ok_cur, None), Ok(EvalStep::Guard(id(0))));
+            if second_guard {
+                assert_eq!(
+                    step_match(&mut ok_cur, Some(false)),
+                    Ok(EvalStep::Guard(id(1)))
+                );
+                assert_eq!(
+                    step_match(&mut ok_cur, Some(false)),
+                    Ok(EvalStep::Selected(id(2)))
+                );
+            } else {
+                assert_eq!(
+                    step_match(&mut ok_cur, Some(false)),
+                    Ok(EvalStep::Selected(id(1)))
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn classes_adversarial_bitplanes_and_parity_non_quadratic() {
+        use HitPolicyV3::First;
+        use std::collections::BTreeSet;
+
+        let bits = 11_u32;
+        let n = 1_usize << bits;
+        let names: Vec<String> = (0..n).map(|i| format!("v{i:04}")).collect();
+        let all_variants: BTreeSet<String> = names.iter().cloned().collect();
+
+        let make_set = |pred: &dyn Fn(usize) -> bool| -> BTreeSet<String> {
+            (0..n)
+                .filter(|&x| pred(x))
+                .map(|x| names[x].clone())
+                .collect()
+        };
+
+        let mut high_to_low_arms = Vec::new();
+        for bit in (1..bits).rev() {
+            let values = make_set(&|x| ((x >> bit) & 1) == 1);
+            high_to_low_arms.push(arm(vec![Pat::EnumIn { values }], false));
+        }
+        for shift in 0..8_usize {
+            let values = make_set(&|x| {
+                let pair = x >> 1;
+                pair > 0 && ((pair + shift) % 2 == 0) && pair != shift + 1
+            });
+            high_to_low_arms.push(arm(vec![Pat::EnumIn { values }], false));
+        }
+        let odd_values = make_set(&|x| (x & 1) == 1);
+        high_to_low_arms.push(arm(vec![Pat::EnumIn { values: odd_values }], false));
+
+        let mut low_to_high_arms = Vec::new();
+        for bit in 0..bits {
+            let values = make_set(&|x| ((x >> bit) & 1) == 1);
+            low_to_high_arms.push(arm(vec![Pat::EnumIn { values }], false));
+        }
+        for shift in 0..8_usize {
+            let values = make_set(&|x| {
+                let pair = x >> 1;
+                pair > 0 && ((pair + shift) % 2 == 1) && pair != shift + 2
+            });
+            low_to_high_arms.push(arm(vec![Pat::EnumIn { values }], false));
+        }
+
+        let high_tbl = tbl(
+            First,
+            vec![CoreType::Enum {
+                values: all_variants.clone(),
+            }],
+            high_to_low_arms,
+        );
+        let low_tbl = tbl(
+            First,
+            vec![CoreType::Enum {
+                values: all_variants,
+            }],
+            low_to_high_arms,
+        );
+
+        let want_missing = Exhaustiveness::Missing {
+            rows: vec![vec![Pat::EnumIn {
+                values: BTreeSet::from([names[0].clone()]),
+            }]],
+        };
+
+        assert_eq!(
+            check_exhaustiveness(&high_tbl, DEFAULT_BUDGET).unwrap(),
+            want_missing
+        );
+        let high_report = analyze_match(&high_tbl, DEFAULT_BUDGET).unwrap();
+        assert_eq!(high_report.exhaustiveness, want_missing);
+        assert_eq!(high_report.unreachable.len(), 8);
+
+        assert_eq!(
+            check_exhaustiveness(&low_tbl, DEFAULT_BUDGET).unwrap(),
+            want_missing
+        );
+        let low_report = analyze_match(&low_tbl, DEFAULT_BUDGET).unwrap();
+        assert_eq!(low_report.exhaustiveness, want_missing);
+        assert_eq!(low_report.unreachable.len(), 8);
+
+        let high_dag = compile_match(&high_tbl, DEFAULT_MAX_NODES).unwrap();
+        let low_dag = compile_match(&low_tbl, DEFAULT_MAX_NODES).unwrap();
+        norn_testkit::finite::check_property(0..n, |x| {
+            let v = [Value::Enum(names[x].clone())];
+            let want_high = high_tbl
+                .arms
+                .iter()
+                .enumerate()
+                .find_map(|(i, row)| arm_holds(row, &v).then_some(id(i)));
+            let want_low = low_tbl
+                .arms
+                .iter()
+                .enumerate()
+                .find_map(|(i, row)| arm_holds(row, &v).then_some(id(i)));
+            assert_eq!(eval_match(&high_dag, &v, |_| true).unwrap(), want_high);
+            assert_eq!(eval_match(&low_dag, &v, |_| true).unwrap(), want_low);
+        });
+    }
+
+    #[test]
+    fn string_table_adversarial_hash_collisions_fallback_to_binary_search() {
+        use HitPolicyV3::First;
+        use std::collections::BTreeSet;
+
+        let mut nonce = 0_u64;
+        let colliding_all = mine_ascii16_bucket(255, 0, 80, &mut nonce);
+        let members = colliding_all[..64].to_vec();
+        let colliding_misses = colliding_all[64..].to_vec();
+        let plain_misses: Vec<String> = (0..16_usize)
+            .map(|i| format!("miss_plain_{i:05}"))
+            .collect();
+
+        let sorted_members: Vec<String> = {
+            let set: BTreeSet<String> = members.iter().cloned().collect();
+            set.into_iter().collect()
+        };
+        assert_eq!(sorted_members.len(), 64);
+
+        let enum_arms: Vec<Arm> = sorted_members
+            .iter()
+            .map(|s| {
+                arm(
+                    vec![Pat::EnumIn {
+                        values: BTreeSet::from([s.clone()]),
+                    }],
+                    false,
+                )
+            })
+            .collect();
+        let enum_tbl = tbl(
+            First,
+            vec![CoreType::Enum {
+                values: sorted_members.iter().cloned().collect(),
+            }],
+            enum_arms,
+        );
+        let enum_report = analyze_match(&enum_tbl, DEFAULT_BUDGET).unwrap();
+        assert_eq!(enum_report.exhaustiveness, Exhaustiveness::Exhaustive);
+        assert_eq!(enum_report.unreachable, Vec::<ArmId>::new());
+        let enum_dag = compile_match(&enum_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        let mut text_arms: Vec<Arm> = sorted_members
+            .iter()
+            .map(|s| {
+                arm(
+                    vec![Pat::TextIn {
+                        values: BTreeSet::from([s.clone()]),
+                    }],
+                    false,
+                )
+            })
+            .collect();
+        text_arms.push(arm(vec![Pat::Wild], false));
+        let text_tbl = tbl(First, vec![CoreType::Text { max_bytes: 16 }], text_arms);
+        let text_report = analyze_match(&text_tbl, DEFAULT_BUDGET).unwrap();
+        assert_eq!(text_report.exhaustiveness, Exhaustiveness::Exhaustive);
+        assert_eq!(text_report.unreachable, Vec::<ArmId>::new());
+        let text_dag = compile_match(&text_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        let mut wide_variants: BTreeSet<String> = sorted_members[..40].iter().cloned().collect();
+        let long_variant = "z".repeat(65_536);
+        wide_variants.insert(long_variant);
+        let wide_sorted: Vec<String> = wide_variants.iter().cloned().collect();
+        let wide_arms: Vec<Arm> = wide_sorted
+            .iter()
+            .map(|s| {
+                arm(
+                    vec![Pat::EnumIn {
+                        values: BTreeSet::from([s.clone()]),
+                    }],
+                    false,
+                )
+            })
+            .collect();
+        let wide_tbl = tbl(
+            First,
+            vec![CoreType::Enum {
+                values: wide_variants,
+            }],
+            wide_arms,
+        );
+        let wide_dag = compile_match(&wide_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        let wrap_hi = mine_ascii16_bucket(127, 110, 18, &mut nonce);
+        let wrap_lo = mine_ascii16_bucket(127, 0, 18, &mut nonce);
+        let wrap_variants: BTreeSet<String> = wrap_hi.iter().chain(&wrap_lo).cloned().collect();
+        let wrap_sorted: Vec<String> = wrap_variants.iter().cloned().collect();
+        let wrap_arms: Vec<Arm> = wrap_sorted
+            .iter()
+            .map(|s| {
+                arm(
+                    vec![Pat::EnumIn {
+                        values: BTreeSet::from([s.clone()]),
+                    }],
+                    false,
+                )
+            })
+            .collect();
+        let wrap_tbl = tbl(
+            First,
+            vec![CoreType::Enum {
+                values: wrap_variants,
+            }],
+            wrap_arms,
+        );
+        let wrap_dag = compile_match(&wrap_tbl, DEFAULT_MAX_NODES).unwrap();
+
+        norn_testkit::finite::check_property(0..sorted_members.len(), |idx| {
+            let key = &sorted_members[idx];
+            let expected = Some(id(idx));
+            assert_eq!(
+                eval_match(&enum_dag, &[Value::Enum(key.clone())], |_| true).unwrap(),
+                expected
+            );
+            let mut c_scrut =
+                MatchCursor::from_scrutinees(&enum_dag, &[MatchScrutinee::Enum(key.as_str())])
+                    .unwrap();
+            assert_eq!(drive_cursor(&mut c_scrut, |_| true).unwrap(), expected);
+            let mut c_atom =
+                MatchCursor::from_atoms(&enum_dag, |_, col| col.atom_of_enum(key.as_str()))
+                    .unwrap();
+            assert_eq!(drive_cursor(&mut c_atom, |_| true).unwrap(), expected);
+
+            assert_eq!(
+                eval_match(&text_dag, &[Value::Text(key.clone())], |_| true).unwrap(),
+                expected
+            );
+            let mut t_scrut =
+                MatchCursor::from_scrutinees(&text_dag, &[MatchScrutinee::Text(key.as_str())])
+                    .unwrap();
+            assert_eq!(drive_cursor(&mut t_scrut, |_| true).unwrap(), expected);
+            let mut t_atom =
+                MatchCursor::from_atoms(&text_dag, |_, col| col.atom_of_text(key.as_str()))
+                    .unwrap();
+            assert_eq!(drive_cursor(&mut t_atom, |_| true).unwrap(), expected);
+        });
+
+        norn_testkit::finite::check_property(0..colliding_misses.len(), |idx| {
+            for miss in [&colliding_misses[idx], &plain_misses[idx]] {
+                assert_eq!(
+                    eval_match(&enum_dag, &[Value::Enum(miss.clone())], |_| true),
+                    Err(MatchError::BadValue { column: 0 })
+                );
+                assert_eq!(
+                    MatchCursor::from_scrutinees(&enum_dag, &[MatchScrutinee::Enum(miss.as_str())])
+                        .err(),
+                    Some(MatchError::BadValue { column: 0 })
+                );
+                assert_eq!(
+                    MatchCursor::from_atoms(&enum_dag, |_, col| col.atom_of_enum(miss.as_str()))
+                        .err(),
+                    Some(MatchError::BadValue { column: 0 })
+                );
+
+                assert_eq!(
+                    eval_match(&text_dag, &[Value::Text(miss.clone())], |_| true).unwrap(),
+                    Some(id(64))
+                );
+                let mut t_scrut =
+                    MatchCursor::from_scrutinees(&text_dag, &[MatchScrutinee::Text(miss.as_str())])
+                        .unwrap();
+                assert_eq!(drive_cursor(&mut t_scrut, |_| true).unwrap(), Some(id(64)));
+            }
+        });
+
+        norn_testkit::finite::check_property(0..wide_sorted.len(), |idx| {
+            let key = &wide_sorted[idx];
+            assert_eq!(
+                eval_match(&wide_dag, &[Value::Enum(key.clone())], |_| true).unwrap(),
+                Some(id(idx))
+            );
+        });
+        assert_eq!(
+            eval_match(
+                &wide_dag,
+                &[Value::Enum(colliding_misses[0].clone())],
+                |_| true
+            ),
+            Err(MatchError::BadValue { column: 0 })
+        );
+
+        norn_testkit::finite::check_property(0..wrap_sorted.len(), |idx| {
+            let key = &wrap_sorted[idx];
+            assert_eq!(
+                eval_match(&wrap_dag, &[Value::Enum(key.clone())], |_| true).unwrap(),
+                Some(id(idx))
+            );
+        });
+        assert_eq!(
+            eval_match(
+                &wrap_dag,
+                &[Value::Enum(colliding_misses[0].clone())],
+                |_| true
+            ),
+            Err(MatchError::BadValue { column: 0 })
+        );
     }
 }
