@@ -44,7 +44,7 @@ struct Group {
     examples: BTreeMap<String, Example>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Suite {
     cargo: Vec<String>,
@@ -171,6 +171,7 @@ type Changed = BTreeMap<String, String>;
 
 struct Comparison<'a, R> {
     retired: &'a Retirements,
+    groups: &'a BTreeMap<String, Group>,
     source: R,
     moving: BTreeSet<&'a str>,
     used: BTreeSet<String>,
@@ -231,17 +232,14 @@ impl<R: Fn(&str) -> Result<Option<String>, String>> Comparison<'_, R> {
             let name = format!("{group}/{key}");
             match new.suites.get(key) {
                 None => self.report(&name, "was removed"),
-                Some(now)
-                    if (&now.tests, &now.source) != (&suite.tests, &suite.source)
-                        && !self.moves(&name) =>
-                {
+                Some(now) if now != suite && !self.moves(&name) => {
                     self.report(&name, "now runs other tests although its source remains");
                 }
                 Some(_) => {}
             }
         }
         for (key, fault) in &old.faults {
-            self.fault(&format!("{group}/{key}"), (key, fault), old, new)?;
+            self.fault(group, (key, fault), old, new)?;
         }
         for (key, probe) in &old.probes {
             self.probe(&format!("{group}/{key}"), probe, new.probes.get(key))?;
@@ -268,18 +266,26 @@ impl<R: Fn(&str) -> Result<Option<String>, String>> Comparison<'_, R> {
                 .iter()
                 .map(|twin| (twin, new.accepted.as_ref())),
         );
+        let mut changed_file = false;
+        let mut changed_text = false;
         for (before, after) in pairs {
             match after {
                 None => self.report(name, "lost its compiling twin"),
-                Some(after)
-                    if after.path != before.path
-                        && !self.gone(&before.path)?
-                        && !self.moves(name) =>
-                {
-                    self.report(name, "changed its file although the old one remains");
+                Some(after) => {
+                    if after.path != before.path && !self.gone(&before.path)? {
+                        changed_file = true;
+                    }
+                    if after.text != before.text {
+                        changed_text = true;
+                    }
                 }
-                Some(_) => {}
             }
+        }
+        if changed_file && !self.moves(name) {
+            self.report(name, "changed its file although the old one remains");
+        }
+        if changed_text && !self.moves(name) {
+            self.report(name, "changed its text");
         }
         Ok(())
     }
@@ -307,16 +313,38 @@ impl<R: Fn(&str) -> Result<Option<String>, String>> Comparison<'_, R> {
         Ok(())
     }
 
+    fn repeats(&self, current: (&str, &str), changed: &Changed) -> Result<bool, String> {
+        for (group, listed) in self.groups {
+            for (key, fault) in &listed.faults {
+                if (group.as_str(), key.as_str()) == current {
+                    continue;
+                }
+                let same_files = fault
+                    .edits
+                    .iter()
+                    .all(|edit| changed.contains_key(&edit.path))
+                    && changed
+                        .keys()
+                        .all(|path| fault.edits.iter().any(|edit| &edit.path == path));
+                if same_files && self.changed(fault)?.as_ref() == Some(changed) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn fault(
         &mut self,
-        name: &str,
+        group: &str,
         (key, old): (&str, &Fault),
         before: &Group,
         head: &Group,
     ) -> Result<(), String> {
+        let name = format!("{group}/{key}");
         let Some(new) = head.faults.get(key) else {
             if !old.edits.iter().all(|edit| self.retired.path(&edit.path)) {
-                self.report(name, "was removed");
+                self.report(&name, "was removed");
             }
             return Ok(());
         };
@@ -329,32 +357,29 @@ impl<R: Fn(&str) -> Result<Option<String>, String>> Comparison<'_, R> {
                 Some(suite) => self.gone(&suite.source)?,
                 None => false,
             };
-            if !gone && !self.moves(name) {
-                self.report(name, "now expects another test or failure");
+            if !gone && !self.moves(&name) {
+                self.report(&name, "now expects another test or failure");
             }
         }
         if new.edits == old.edits {
             return Ok(());
         }
         if new.edits.len() > old.edits.len() {
-            self.report(name, "gained an edit");
+            self.report(&name, "gained an edit");
             return Ok(());
         }
         for edit in &old.edits {
-            if !new.edits.contains(edit) && self.apply(edit)?.is_some() && !self.moves(name) {
-                self.report(name, "has a new edit although the old one still applies");
+            if !new.edits.contains(edit) && self.apply(edit)?.is_some() && !self.moves(&name) {
+                self.report(&name, "has a new edit although the old one still applies");
                 return Ok(());
             }
         }
         let Some(changed) = self.changed(new)? else {
-            self.report(name, "has an edit that does not apply");
+            self.report(&name, "has an edit that does not apply");
             return Ok(());
         };
-        for (other, fault) in &head.faults {
-            if other != key && self.changed(fault)?.as_ref() == Some(&changed) {
-                self.report(name, "now repeats another fault");
-                break;
-            }
+        if self.repeats((group, key), &changed)? {
+            self.report(&name, "now repeats another fault");
         }
         Ok(())
     }
@@ -368,6 +393,7 @@ fn compare<'a>(
 ) -> Result<Vec<Violation>, String> {
     let mut comparison = Comparison {
         retired,
+        groups: &new.groups,
         source,
         moving: new
             .moves

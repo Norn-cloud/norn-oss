@@ -11,6 +11,7 @@ const OTHER_TEST: &str = "now expects another test or failure";
 const NOT_APPLIED: &str = "has an edit that does not apply";
 const OTHER_CODE: &str = "changed its error code";
 const OTHER_FILE: &str = "changed its file although the old one remains";
+const OTHER_TEXT: &str = "changed its text";
 const GAINED: &str = "gained an edit";
 const OTHER_EXAMPLE: &str = "now names another example";
 
@@ -70,6 +71,18 @@ fn found(old: &Manifest, group: &str, edit: Change<'_>) -> Result<Vec<String>, S
     problems(old, &new, &Retirements::default(), source)
 }
 
+fn with_move(mut manifest: Manifest, name: &str, control: String) -> Manifest {
+    manifest.moves.insert(
+        name.to_owned(),
+        Move {
+            approval: "#1".to_owned(),
+            reason: "Moved".to_owned(),
+            controls: vec![control],
+        },
+    );
+    manifest
+}
+
 #[test]
 fn every_group_suite_and_example_stays() -> Result<(), String> {
     let (_, old) = manifest()?;
@@ -93,7 +106,34 @@ fn every_group_suite_and_example_stays() -> Result<(), String> {
             )];
             assert_eq!(change(&|suite| suite.tests.push('x'))?, other);
             assert_eq!(change(&|suite| suite.source.push('x'))?, other);
-            assert_eq!(change(&|suite| suite.cargo.push("-q".to_owned()))?, NONE);
+            assert_eq!(change(&|suite| suite.cargo.push("-q".to_owned()))?, other);
+            assert_eq!(
+                change(&|suite| {
+                    if let Some(arg) = suite.cargo.get_mut(1) {
+                        arg.push_str("-other");
+                    }
+                })?,
+                other
+            );
+            assert_eq!(
+                change(&|suite| suite.cargo.push("--no-default-features".to_owned()))?,
+                other
+            );
+            let moved_cargo = edited(&old, group, &|listed| {
+                if let Some(suite) = listed.suites.get_mut(key) {
+                    if let Some(pos) = suite.cargo.iter().position(|arg| arg == "--features") {
+                        if let Some(val) = suite.cargo.get_mut(pos.saturating_add(1)) {
+                            val.push_str(",extra");
+                        }
+                    } else {
+                        suite.cargo.push("--features".to_owned());
+                        suite.cargo.push("extra".to_owned());
+                    }
+                }
+            })?;
+            assert_eq!(problems(&old, &moved_cargo, &none, source)?, other);
+            let moved_cargo = with_move(moved_cargo, "cargo", format!("{group}/{key}"));
+            assert_eq!(problems(&old, &moved_cargo, &none, source)?, NONE);
             let removed = found(&old, group, &|listed| drop(listed.suites.remove(key)))?;
             assert_eq!(removed, [format!("{group}/{key} {REMOVED}")]);
         }
@@ -149,10 +189,48 @@ fn every_probe_stays() -> Result<(), String> {
             assert_eq!(change(&|probe| probe.code.push('x'))?, other(OTHER_CODE));
             let renamed: &dyn Fn(&mut super::Probe) = &|probe| probe.refused.path.push('x');
             assert_eq!(change(renamed)?, other(OTHER_FILE));
-            assert_eq!(change(&|probe| probe.refused.text.push('x'))?, NONE);
+            let rewrite_refused: &dyn Fn(&mut super::Probe) = &|probe| probe.refused.text.push('x');
+            assert_eq!(change(rewrite_refused)?, other(OTHER_TEXT));
+            let moved_refused = with_move(
+                edited(&old, group, &|listed| {
+                    listed
+                        .probes
+                        .get_mut(key)
+                        .into_iter()
+                        .for_each(rewrite_refused);
+                })?,
+                "refused-text",
+                format!("{group}/{key}"),
+            );
+            assert_eq!(problems(&old, &moved_refused, &none, source)?, NONE);
             let twin = change(&|probe| probe.accepted = None)?;
             if probe.accepted.is_some() {
                 assert_eq!(twin, other("lost its compiling twin"));
+                let rewrite_accepted: &dyn Fn(&mut super::Probe) = &|probe| {
+                    if let Some(accepted) = probe.accepted.as_mut() {
+                        accepted.text.push('x');
+                    }
+                };
+                assert_eq!(change(rewrite_accepted)?, other(OTHER_TEXT));
+                assert_eq!(
+                    change(&|probe| {
+                        rewrite_refused(probe);
+                        rewrite_accepted(probe);
+                    })?,
+                    other(OTHER_TEXT)
+                );
+                let moved_accepted = with_move(
+                    edited(&old, group, &|listed| {
+                        listed
+                            .probes
+                            .get_mut(key)
+                            .into_iter()
+                            .for_each(rewrite_accepted);
+                    })?,
+                    "accepted-text",
+                    format!("{group}/{key}"),
+                );
+                assert_eq!(problems(&old, &moved_accepted, &none, source)?, NONE);
             } else {
                 assert_eq!(twin, NONE);
                 let added = change(&|probe| probe.accepted = Some(probe.refused.clone()))?;
@@ -172,6 +250,16 @@ fn every_probe_stays() -> Result<(), String> {
                 !problems(&old, &new, &none, without)?
                     .iter()
                     .any(|problem| problem.starts_with(&format!("{group}/{key} ")))
+            );
+            let moved_and_rewritten = edited(&old, group, &|listed| {
+                if let Some(probe) = listed.probes.get_mut(key) {
+                    renamed(probe);
+                    rewrite_refused(probe);
+                }
+            })?;
+            assert_eq!(
+                problems(&old, &moved_and_rewritten, &none, without)?,
+                other(OTHER_TEXT)
             );
             let removed = |listed: &mut Group| drop(listed.probes.remove(key));
             assert_eq!(
@@ -285,12 +373,28 @@ fn a_fault_follows_its_source() -> Result<(), String> {
                 problems(&old, &with("absent_expression()")?, &none, moved)?,
                 [format!("{name} {NOT_APPLIED}")]
             );
-            let mut repeated = follows;
+            let mut repeated = follows.clone();
             let faults = &mut repeated.groups.get_mut(group).ok_or("group")?.faults;
             let again = faults.get(key).ok_or("fault")?.clone();
-            faults.insert("again".to_owned(), again);
+            faults.insert("again".to_owned(), again.clone());
             assert_eq!(
                 problems(&old, &repeated, &none, moved)?,
+                [format!("{name} now repeats another fault")]
+            );
+            let other_group = old
+                .groups
+                .keys()
+                .find(|candidate| candidate.as_str() != group.as_str())
+                .ok_or("other group")?;
+            let mut cross_group = follows;
+            cross_group
+                .groups
+                .get_mut(other_group)
+                .ok_or("other group")?
+                .faults
+                .insert(key.clone(), again);
+            assert_eq!(
+                problems(&old, &cross_group, &none, moved)?,
                 [format!("{name} now repeats another fault")]
             );
         }
@@ -306,6 +410,7 @@ fn a_suite_and_its_expectations_move_only_with_their_source() -> Result<(), Stri
         for (key, suite) in &listed.suites {
             let new = edited(&old, group, &|listed| {
                 if let Some(suite) = listed.suites.get_mut(key) {
+                    suite.cargo.push("--no-default-features".to_owned());
                     suite.source.push('x');
                     suite.tests.push('x');
                 }
@@ -477,5 +582,53 @@ fn a_repeated_empty_or_unknown_entry_is_refused() -> Result<(), String> {
             .ok_or(kind)?;
         assert!(error.contains("duplicate"), "{kind}: {error}");
     }
+    Ok(())
+}
+
+#[test]
+fn cross_group_duplicates_are_refused_and_real_manifest_has_none() -> Result<(), String> {
+    let (_, old) = manifest()?;
+    let none = Retirements::default();
+    assert_eq!(problems(&old, &old, &none, source)?, NONE);
+
+    let comparison = super::Comparison {
+        retired: &none,
+        groups: &old.groups,
+        source,
+        moving: BTreeSet::new(),
+        used: BTreeSet::new(),
+        out: Vec::new(),
+    };
+    let mut seen: BTreeMap<super::Changed, String> = BTreeMap::new();
+    for (group, listed) in &old.groups {
+        for (key, fault) in &listed.faults {
+            let name = format!("{group}/{key}");
+            let changed = comparison
+                .changed(fault)?
+                .ok_or_else(|| format!("{name} did not apply"))?;
+            let previous = seen.insert(changed, name.clone());
+            assert_eq!(previous, None, "{name} duplicates {previous:?}");
+        }
+    }
+
+    let source_fault = old
+        .groups
+        .get("runtime")
+        .and_then(|group| group.faults.get("loop-confuse-left-binding"))
+        .ok_or("runtime fault")?
+        .clone();
+    let moved_dup = with_move(
+        edited(&old, "match_runtime", &|listed| {
+            if let Some(target) = listed.faults.get_mut("drop-default") {
+                target.edits = source_fault.edits.clone();
+            }
+        })?,
+        "retarget",
+        "match_runtime/drop-default".to_owned(),
+    );
+    assert_eq!(
+        problems(&old, &moved_dup, &none, source)?,
+        ["match_runtime/drop-default now repeats another fault"]
+    );
     Ok(())
 }
