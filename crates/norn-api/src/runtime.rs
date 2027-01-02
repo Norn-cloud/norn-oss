@@ -37,7 +37,7 @@ use crate::label_routes::{
     LABELS_PATH, LabelsOutcome, LabelsQuery, NornLabelsCatalog, get_labels, get_labels_conditional,
 };
 use crate::object_query::ObjectQueryParams;
-use crate::object_routes::{get_object_query, get_queried_object};
+use crate::object_routes::{QueryBounds, get_object_query_within, get_queried_object};
 use crate::pack_registry::{CompiledPack, global_pack_registry};
 use crate::policy::{LocalActor, PolicyEngine, PolicyObjectAccess, admitted_request, with_actor};
 use crate::privacy::{
@@ -938,17 +938,29 @@ impl<E: SqlEngine> CellRuntime<E> {
         object_type: &str,
         query: &ObjectQueryParams,
     ) -> Result<DisclosedObjectQueryPage, Refusal> {
+        self.query_objects_within(scope, actor, object_type, query, &QueryBounds::default())
+    }
+
+    #[doc(hidden)]
+    pub fn query_objects_within(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        object_type: &str,
+        query: &ObjectQueryParams,
+        bounds: &QueryBounds,
+    ) -> Result<DisclosedObjectQueryPage, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            get_object_query(
+            get_object_query_within(
                 &self.host.reads(),
-                scope,
-                actor_id,
+                (scope, actor_id),
                 object_type,
                 query,
                 &access,
+                bounds,
             )
         })
     }
