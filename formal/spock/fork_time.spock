@@ -1,0 +1,285 @@
+const BATCH: Bool;
+const MEMORY_ONLY: Bool;
+const STOP_AT_REFUSED: Bool;
+const RETRY_REFUSED: Bool;
+const WATCHED_SOURCES: Bool;
+const FOLLOW_WALL: Bool;
+const SEND_OUT: Bool;
+
+type Timer =
+    | Absent
+    | Waiting
+    | Tried
+    | Gone
+
+struct State {
+    now: Int,
+    kept: Int,
+    target: Int,
+    first: Timer,
+    second: Timer,
+    child: Timer,
+    refuses: Bool,
+    tries: Int,
+    last: Int,
+    ordered: Bool,
+    covered: Bool,
+    sent: Bool,
+    closed: Bool,
+    moved_unasked: Bool,
+    restarts: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            now: 0,
+            kept: 0,
+            target: 0,
+            first: Waiting,
+            second: Waiting,
+            child: Absent,
+            refuses: false,
+            tries: 0,
+            last: 0,
+            ordered: true,
+            covered: true,
+            sent: false,
+            closed: false,
+            moved_unasked: false,
+            restarts: 0,
+        }
+    }
+
+    action rules_refuse_the_first(self) -> State {
+        require self.first == Waiting && !self.refuses && self.target == 0;
+        Self {
+            ..self,
+            refuses: true,
+        }
+    }
+
+    action aim(self) -> State {
+        require self.target == 0 && self.now < 4;
+        Self {
+            ..self,
+            target: 4,
+            closed: false,
+        }
+    }
+
+    fn at(self, due: Int) -> Int {
+        let to = if BATCH { self.target } else { due };
+        if to > self.now { to } else { self.now }
+    }
+
+    fn advanced(self, due: Int) -> State {
+        let now = self.at(due);
+        Self {
+            ..self,
+            now: now,
+            kept: if MEMORY_ONLY { self.kept } else { now },
+            ordered: self.ordered && due >= self.last && now == due,
+            last: due,
+            covered: self.covered && !WATCHED_SOURCES,
+            sent: self.sent || SEND_OUT,
+        }
+    }
+
+    action run_first(self) -> State {
+        require self.target > 0 && self.first == Waiting && !self.refuses;
+        let next = self.advanced(1);
+        Self {
+            ..next,
+            first: Gone,
+            child: Waiting,
+        }
+    }
+
+    action refuse_first(self) -> State {
+        require self.target > 0 && self.refuses && self.tries < 3;
+        require self.first == Waiting || (RETRY_REFUSED && self.first == Tried);
+        let next = self.advanced(1);
+        Self {
+            ..next,
+            first: Tried,
+            tries: self.tries + 1,
+            covered: self.covered,
+            sent: self.sent,
+        }
+    }
+
+    action run_child(self) -> State {
+        require self.target > 0 && self.child == Waiting;
+        require self.first != Waiting;
+        let next = self.advanced(2);
+        Self {
+            ..next,
+            child: Gone,
+        }
+    }
+
+    action run_second(self) -> State {
+        require self.target > 0 && self.second == Waiting;
+        require self.first != Waiting && (self.child != Waiting || BATCH);
+        require !(STOP_AT_REFUSED && self.first == Tried);
+        let next = self.advanced(3);
+        Self {
+            ..next,
+            second: Gone,
+        }
+    }
+
+    action finish(self) -> State {
+        require self.target > 0;
+        require self.first != Waiting && self.child != Waiting && self.second != Waiting;
+        Self {
+            ..self,
+            now: self.target,
+            kept: if MEMORY_ONLY { self.kept } else { self.target },
+            target: 0,
+            closed: true,
+        }
+    }
+
+    action restart(self) -> State {
+        require self.restarts < 1;
+        Self {
+            ..self,
+            now: self.kept,
+            restarts: self.restarts + 1,
+        }
+    }
+
+    action wall_clock_moves(self) -> State {
+        require FOLLOW_WALL && self.now < 4 && !self.moved_unasked;
+        Self {
+            ..self,
+            now: self.now + 1,
+            kept: self.now + 1,
+            moved_unasked: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.rules_refuse_the_first(),
+            self.aim(),
+            self.run_first(),
+            self.refuse_first(),
+            self.run_child(),
+            self.run_second(),
+            self.finish(),
+            self.restart(),
+            self.wall_clock_moves(),
+        }
+    }
+
+    fn each_timer_runs_at_its_own_time_in_order(self) -> Bool {
+        self.ordered
+    }
+
+    fn a_refused_timer_is_tried_once(self) -> Bool {
+        self.tries <= 1
+    }
+
+    fn what_a_timer_writes_comes_from_every_source(self) -> Bool {
+        self.covered
+    }
+
+    fn nothing_leaves_the_fork(self) -> Bool {
+        !self.sent
+    }
+
+    fn only_a_request_moves_time(self) -> Bool {
+        !self.moved_unasked
+    }
+
+    fn done_means_nothing_due_is_untried(self) -> Bool {
+        self.closed ==> (self.first != Waiting && self.child != Waiting && self.second != Waiting)
+    }
+
+    fn time_never_goes_back(self, next: State) -> Bool {
+        next.now >= self.now
+    }
+
+    fn an_advance_finishes() -> Temporal {
+        leads_to(fn(s: State) { s.target > 0 }, fn(s: State) { s.target == 0 })
+    }
+}
+
+model fork_time {
+    const BATCH = false;
+    const MEMORY_ONLY = false;
+    const STOP_AT_REFUSED = false;
+    const RETRY_REFUSED = false;
+    const WATCHED_SOURCES = false;
+    const FOLLOW_WALL = false;
+    const SEND_OUT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::each_timer_runs_at_its_own_time_in_order,
+        State::a_refused_timer_is_tried_once,
+        State::what_a_timer_writes_comes_from_every_source,
+        State::nothing_leaves_the_fork,
+        State::only_a_request_moves_time,
+        State::done_means_nothing_due_is_untried,
+    ];
+    step_properties = [State::time_never_goes_back];
+    deadlock = false;
+}
+
+model advance_finishes {
+    ..fork_time;
+    fairness = [
+        weakly_fair(State::run_first),
+        weakly_fair(State::refuse_first),
+        weakly_fair(State::run_child),
+        weakly_fair(State::run_second),
+        weakly_fair(State::finish),
+    ];
+    properties = [State::an_advance_finishes];
+}
+
+model every_due_timer_at_once {
+    ..fork_time;
+    const BATCH = true;
+    expect = invariant(State::each_timer_runs_at_its_own_time_in_order);
+}
+
+model time_only_in_memory {
+    ..fork_time;
+    const MEMORY_ONLY = true;
+    expect = step_property(State::time_never_goes_back);
+}
+
+model stops_at_a_refused_timer {
+    ..advance_finishes;
+    const STOP_AT_REFUSED = true;
+    expect = property(State::an_advance_finishes);
+}
+
+model tries_a_refused_timer_again {
+    ..fork_time;
+    const RETRY_REFUSED = true;
+    expect = invariant(State::a_refused_timer_is_tried_once);
+}
+
+model only_watched_sources {
+    ..fork_time;
+    const WATCHED_SOURCES = true;
+    expect = invariant(State::what_a_timer_writes_comes_from_every_source);
+}
+
+model follows_the_wall_clock {
+    ..fork_time;
+    const FOLLOW_WALL = true;
+    expect = invariant(State::only_a_request_moves_time);
+}
+
+model sends_from_a_fork {
+    ..fork_time;
+    const SEND_OUT = true;
+    expect = invariant(State::nothing_leaves_the_fork);
+}

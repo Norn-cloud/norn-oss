@@ -282,6 +282,40 @@ exists only in the fork can be read by people with that same full access.
 An action that posts to a quantity ledger needs the same full read access in a
 fork, and so does reading what it writes.
 
+### Move a fork's time
+
+A fork has its own clock. It starts at the time the fork was first opened and
+moves only when someone asks, never with the real clock.
+
+Send `POST /v1/cell/clock:advance` with `{"toMs"}` to the fork. Timers that come
+due on the way run one at a time, in order, each at its own time. A timer's
+write may set the next one. Repeat the same request until the answer says
+`"done": true`. Without `toMs` the request only reads the clock.
+
+- Nothing leaves the fork: no message is sent and no alarm is set.
+- A timer that posts to a quantity ledger, or that the fork's own rules refuse,
+  is counted under `notRun` and tried once for each target time.
+- Time never goes back. To stop early, send the fork's present time. The furthest
+  time is ten years after the start. To go back, make a new fork.
+- You need the right to change definitions in main and full read access, as for
+  changing definitions in a fork. Only people with that same access can read what
+  a timer wrote.
+
+### Move tested definitions to a newer fork
+
+A fork never takes in main's later records. To test against main as it is now,
+make a new fork and send it `POST /v1/cell/definitions:rebase` with
+`{"from": OLD_WORLD}`. The new fork installs the old fork's definitions in one
+step. It copies no records.
+
+- The new fork must start at the same point of main or a later one, and its
+  definitions must not have been changed yet. Each fork can do this once.
+- Asking again returns the same answer, even after the old fork is discarded.
+- If the new definitions loosen a law, the answer names it. Send it again with
+  `approvedLawChanges`, as for `definitions:apply`.
+- Everyone who changed the definitions in the old fork still counts as their
+  author and cannot approve their promotion.
+
 ### Promote a fork's definitions
 
 Promotion copies definitions to main. Records stay in the fork.
