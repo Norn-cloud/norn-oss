@@ -168,30 +168,11 @@ fn value_has_any_key(value: &JsonValue, targets: &[&str]) -> bool {
     }
 }
 
-pub(crate) fn decode_entity_root_from_value(
-    map: &BTreeMap<String, JsonValue>,
-    value: Value,
-) -> Result<EntityRoot, serde_json::Error> {
-    if map.contains_key("objectType") {
-        serde_json::from_value(value).map(EntityRoot::V2)
-    } else if map.contains_key("interface") {
-        serde_json::from_value(value).map(EntityRoot::V2Interface)
-    } else if map.contains_key("objectTypeExtension") {
-        serde_json::from_value(value).map(EntityRoot::V2Extension)
-    } else if map.contains_key("propertyTypes") {
-        serde_json::from_value(value).map(EntityRoot::V2PropertyTypes)
-    } else if map.contains_key("markings") {
-        serde_json::from_value(value).map(EntityRoot::V2Markings)
-    } else {
-        serde_json::from_value(value)
-    }
-}
-
 pub(crate) fn decode_entity_root_serde(
     map: &BTreeMap<String, JsonValue>,
 ) -> Result<EntityRoot, serde_json::Error> {
     let value = object_to_serde(map);
-    if let Ok(root) = decode_entity_root_from_value(map, value) {
+    if let Ok(root) = EntityRoot::from_json(value) {
         return Ok(root);
     }
     serde_json::from_value(object_to_serde(map))
@@ -201,7 +182,7 @@ pub(crate) fn decode_entity_root_ir(
     map: &BTreeMap<String, JsonValue>,
 ) -> Result<EntityRoot, String> {
     if let Some(value) = object_to_serde_finite(map)
-        && let Ok(root) = decode_entity_root_from_value(map, value)
+        && let Ok(root) = EntityRoot::from_json(value)
     {
         return Ok(root);
     }
@@ -211,15 +192,10 @@ pub(crate) fn decode_entity_root_ir(
 pub(crate) fn decode_policy_root_ir(
     map: &BTreeMap<String, JsonValue>,
 ) -> Result<PolicyRoot, String> {
-    if let Some(value) = object_to_serde_finite(map) {
-        let decoded = if map.contains_key("accessVersion") {
-            serde_json::from_value(value).map(PolicyRoot::Access)
-        } else {
-            serde_json::from_value(value)
-        };
-        if let Ok(root) = decoded {
-            return Ok(root);
-        }
+    if let Some(value) = object_to_serde_finite(map)
+        && let Ok(root) = PolicyRoot::from_json(value)
+    {
+        return Ok(root);
     }
     JsonValue::Object(map.clone()).decode::<PolicyRoot>()
 }

@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Date, Dec, Value};
+use norn_ir::Keyed as _;
 use norn_ir::{RefusalReason, RuntimeValue};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject};
@@ -109,7 +110,7 @@ fn filter(values: &JsonObject, fields: &[String]) -> Option<JsonObject> {
             let value = values.get(field).filter(|value| !value.is_null())?;
             Some((field.clone(), value.clone()))
         })
-        .collect()
+        .all_keyed()
 }
 
 fn post(row: &Bound, pending: &BTreeMap<FactKey, JsonObject>) -> JsonObject {
@@ -282,7 +283,7 @@ fn conflict<X>(
         values: fields
             .iter()
             .filter_map(|field| Some((field.clone(), values.get(field)?.clone())))
-            .collect(),
+            .keyed(),
         pin: None,
     });
     super::super::ActionRefusal::V2Domain {

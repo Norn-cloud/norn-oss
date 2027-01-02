@@ -5,6 +5,7 @@ use super::{
 };
 use crate::host::{DevHost, Reads};
 use crate::privacy::MarkingCatalog;
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue;
 use norn_kernel::action_commit::v2_exec::SavedInputPolicy;
 use serde::{Deserialize, Serialize};
@@ -505,7 +506,7 @@ impl Entry {
         changes.earlier = changed
             .into_iter()
             .filter_map(|(name, version)| Some((name, version?)))
-            .collect();
+            .keyed();
         Some(changes)
     }
 }

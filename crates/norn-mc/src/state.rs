@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, eval};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::{ClaimRef, ClaimState};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::{ObjectTypeName, PropertyId};
@@ -450,7 +451,7 @@ pub(crate) fn fresh(
         .fields
         .iter()
         .map(|(property, spec)| (property.clone(), spec.initial.clone()))
-        .collect();
+        .keyed();
     if let Some(overrides) = overrides {
         fields.extend(
             overrides

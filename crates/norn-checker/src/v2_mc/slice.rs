@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ObjectTypeName, PropertyId};
 
@@ -44,7 +45,7 @@ impl Influence {
                 .bindings
                 .iter()
                 .map(|binding| (&binding.name, &binding.object_type))
-                .collect();
+                .keyed();
             for binding in &act.bindings {
                 let key = Dependency::Present(binding.object_type.clone());
                 if binding.mode != BindingMode::Produce

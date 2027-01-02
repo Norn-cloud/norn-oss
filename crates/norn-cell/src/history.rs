@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
@@ -137,7 +138,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     .iter()
                     .filter_map(|name| record.values.get_key_value(name))
                     .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
+                    .keyed(),
             ),
         };
         if hash_json(&snapshot)? != commitment {
@@ -547,7 +548,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let saved = header.fields.iter().flatten();
         let live = saved
             .filter_map(|name| record.values.get_key_value(name))
-            .collect::<BTreeMap<_, _>>();
+            .keyed();
         Ok(self.snapshot_hash_under(world, record, &header.model_hash, live)? == header.hash)
     }
 

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue as Value;
 
 use crate::engine::{SqlEngine, SqlRow, params};
@@ -337,7 +338,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .values
             .iter()
             .filter(|(name, _)| !shape.added.contains_key(*name))
-            .collect();
+            .keyed();
         let live = self.snapshot_hash_under(world, record, model_hash, prior)?;
         let Some(live) = commitment(&live) else {
             return Ok(false);

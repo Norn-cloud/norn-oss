@@ -16,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::JsonValue;
+use crate::keyed::Keyed as _;
 
 pub use norn_canonical::hex;
 
@@ -718,7 +719,7 @@ impl RuntimeValue {
                 entries
                     .iter()
                     .map(|(key, item)| Ok((key.clone(), Self::from_ir(item)?)))
-                    .collect::<Result<_, RuntimeValueError>>()?,
+                    .try_keyed::<_, _, RuntimeValueError>()?,
             ),
         })
     }

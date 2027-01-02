@@ -176,7 +176,8 @@ the file with a core dump from the same build.
 
 For a source build, run `cargo build --locked --release --bins`
 inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
-and loads the VFS flags from its own `.cargo/config.toml`.
+and loads the VFS flags from its own `.cargo/config.toml`. On x86-64 Linux the
+programs need glibc 2.36 or newer to start.
 
 ## Run a signed cell
 

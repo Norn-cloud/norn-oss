@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::temporal::{resolve_next_local_day_start_millis, validate_timezone};
+use norn_ir::Keyed as _;
 use norn_ir::v2::connector_function::duration_millis;
 use norn_ir::v2::core::{Block, Literal, Op};
 use norn_ir::v2::idx::{IdxVec, TableId, ValueId};
@@ -358,7 +359,7 @@ fn check_target_arguments(
             at(entry, "/key/link/link").as_str()?;
             Some((name, from))
         })
-        .collect();
+        .keyed();
     let mut resolved = BTreeSet::new();
     for entry in array(at(target_action, "/contract/bindings")) {
         let (Some(name), Some(target_type)) = (

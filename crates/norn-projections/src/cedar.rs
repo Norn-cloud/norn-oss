@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 mod actions;
 use actions::{render_actions, v2_action_resource_kinds};
 
+use norn_ir::Keyed as _;
 use norn_ir::{
     ActionRoot, Link, Multiplicity, ObjectTypeDef, ObjectTypeName, Property, PropertyConstraints,
     PropertyType, PropertyTypeDef,
@@ -437,7 +438,7 @@ fn project_inverse_attributes(
     let interfaces_by_name: BTreeMap<&str, &norn_ir::InterfaceDef> = interfaces
         .iter()
         .map(|definition| (definition.name.as_str(), definition))
-        .collect();
+        .keyed();
     let contract_owners: BTreeMap<&str, BTreeSet<&str>> = interfaces_by_name
         .iter()
         .map(|(&name, definition)| {

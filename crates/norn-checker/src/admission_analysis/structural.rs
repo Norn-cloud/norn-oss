@@ -6,6 +6,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::{ConceptRole, EntityRootV2, InterfaceName};
 use serde_json::{Value, json};
 
@@ -220,7 +221,7 @@ impl Index {
                     item.reason.trim().to_owned(),
                 )
             })
-            .collect();
+            .keyed();
         let entry = Object {
             entity,
             refined,

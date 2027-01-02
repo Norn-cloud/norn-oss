@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use norn_ir::Keyed as _;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
@@ -96,7 +97,7 @@ pub(crate) fn read_pin_unvalidated_state<E: SqlEngine>(
             let r = SqlRow(v);
             Ok((r.get(0)?, r.get(1)?))
         })
-        .collect::<Result<_, CellError>>()?;
+        .try_keyed::<_, _, CellError>()?;
     ForkPin::from_meta(map)
 }
 

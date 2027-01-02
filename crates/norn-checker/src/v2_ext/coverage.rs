@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::entity_v2::object::ObjectTypeName;
 use norn_ir::v2::closure::Watermark;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
@@ -102,7 +103,7 @@ pub(super) fn check(
                         ObjectTypeName(s.object_type.as_str().to_owned()),
                     )
                 })
-                .collect();
+                .keyed();
             let mut types: BTreeSet<_> = aliases.values().cloned().collect();
             rule.program.each_op(&mut |op| {
                 let (super::Op::Read { path } | super::Op::Exists { path }) = op else {

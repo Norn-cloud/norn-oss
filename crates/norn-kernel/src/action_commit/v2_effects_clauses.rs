@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{CoreEnv, Dec, Value};
+use norn_ir::Keyed as _;
 use norn_ir::function::{FactPin, Fencing, FreshnessMode, RelevantStateToken};
 use norn_ir::v2::connector_function::{
     CONNECTOR_COMMAND_PAYLOAD_TYPE, ConnectorFunctionSpec, PinnedConnectorFunctionBinding,
@@ -512,7 +513,7 @@ impl Planned<'_> {
         let ids: JsonObject = bound
             .iter()
             .map(|row| (row.name.clone(), RuntimeValue::String(row.key.key.clone())))
-            .collect();
+            .keyed();
         for (timer, schedule) in &self.timers {
             effects.push(stage_timer(
                 timer,

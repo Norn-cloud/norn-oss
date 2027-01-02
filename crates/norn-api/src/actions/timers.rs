@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::timer_hold::{HoldPauses, TimerFailure, TimerHold, TimerOutlook};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
@@ -1031,7 +1032,7 @@ fn build_timer_call<'a, E: SqlEngine>(
                 .get(&binding.name)
                 .map(|value| (binding.name.clone(), value.clone()))
         })
-        .collect();
+        .keyed();
     let input = RuntimeObject::from([("ids".to_owned(), RuntimeValue::Object(bound_ids))]);
     let digest = norn_ir::canonical::domain_hash_hex(
         b"norn.action.timer/v1\0",

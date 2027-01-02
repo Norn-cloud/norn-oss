@@ -686,7 +686,7 @@ pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
         return Decoded::NotV2;
     }
     let value = crate::ir_json::object_to_serde(&payload.0);
-    let root = crate::ir_json::decode_entity_root_from_value(&payload.0, value);
+    let root = norn_ir::EntityRoot::from_json(value);
     root.map_or(Decoded::Invalid, |root| Decoded::Root(Box::new(root)))
 }
 

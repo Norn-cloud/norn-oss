@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::access::{AccessCondition, ResourceOperand, SeparationOfDutiesDecl};
 use norn_ir::{ActionEffectProgram, ActionRoot, Lifecycle};
 
@@ -133,7 +134,7 @@ pub(super) fn analyze_prior_approvals(
         .iter()
         .filter(|a| !BTreeSet::contains(ambiguous, a.action_id.as_str()))
         .map(|a| (a.action_id.as_str(), a))
-        .collect();
+        .keyed();
     let ctx = PriorApprovalCtx {
         set,
         ambiguous,
@@ -321,7 +322,7 @@ fn verify_single_object(
     )?;
 
     let tr_by_id: BTreeMap<&str, &norn_ir::Transition> =
-        lc.transitions.iter().map(|t| (t.id.as_str(), t)).collect();
+        lc.transitions.iter().map(|t| (t.id.as_str(), t)).keyed();
     for tr_id in cont_transitions {
         let Some(&tr) = tr_by_id.get(tr_id.as_str()) else {
             return Err(unproven(format!(

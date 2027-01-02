@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use norn_checker::v2_ext::value_flows::{MarkedPlace, ReachedFields, ValueFlows};
+use norn_ir::Keyed as _;
 use norn_ir::{ArtifactEnvelope, MarkingId};
 
 use super::HostStore;
@@ -108,19 +109,19 @@ fn marked_places(model: &Model, object_type: &str) -> Result<Marked, CellError> 
     let stated = model.definition_markings(object_type)?.into_iter();
     Ok(stated
         .map(|(place, markings)| marked_place(object_type, &place, markings))
-        .collect())
+        .keyed())
 }
 
 fn applied_places(model: &Model, object_type: &str) -> Result<Marked, CellError> {
     let stated = model.definition_markings(object_type)?.into_iter();
     let mut applied = stated
         .map(|(place, markings)| (place, markings.into_iter().collect()))
-        .collect::<BTreeMap<String, BTreeSet<String>>>();
+        .keyed();
     model.close_computed_markings(object_type, &mut applied)?;
     Ok(applied
         .into_iter()
         .map(|(place, markings)| marked_place(object_type, &place, markings))
-        .collect())
+        .keyed())
 }
 
 fn marked_place(

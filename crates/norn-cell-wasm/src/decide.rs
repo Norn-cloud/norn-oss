@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use norn_core::{Abs, EvalExit, ValidatedInputs, Value, eval};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{BinOp, Literal, Op, ReadPath};
 use norn_ir::v2::label::LabelSet;
@@ -54,7 +55,7 @@ pub fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> Runtim
     let ids = ids
         .into_iter()
         .map(|(name, id)| (name, RuntimeValue::String(id)))
-        .collect();
+        .keyed();
     RuntimeObject::from([
         ("ids".to_owned(), RuntimeValue::Object(ids)),
         ("input".to_owned(), RuntimeValue::Object(input)),

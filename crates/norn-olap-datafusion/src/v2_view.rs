@@ -12,6 +12,7 @@ use norn_core::{
     AdmittedCore, CoreEnv, Date, Dec, EvalExit, EvalScratch, ValidatedInputs, Value, admit_core,
     eval_with_scratch,
 };
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeObject;
 use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::object::PropertyId;
@@ -563,7 +564,7 @@ fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
             .slice
             .iter()
             .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
-            .collect(),
+            .keyed(),
         budget: norn_core::fuel::V2_VIEW_FUEL,
     };
     let core = admit_core(core, &env).map_err(|error| refused(format!("{error:?}")))?;

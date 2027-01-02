@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{ObjectTypeName, RuntimeObject};
 use norn_kernel::{
@@ -271,7 +272,7 @@ fn cleared(
                 .get(property)
                 .is_some_and(|marked| marked.is_subset(clearance))
         })
-        .collect()
+        .keyed()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

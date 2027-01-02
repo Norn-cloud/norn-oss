@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use norn_cell::Model;
+use norn_ir::Keyed as _;
 use norn_ir::access::{AccessIr, AccessRule};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, InterfaceDef, ObjectTypeDef};
@@ -389,7 +390,7 @@ fn compile_policy_artifact(
         let rules = access.rules.iter().filter(|rule| rule.actions.contains(id));
         Some((id.clone(), named_fields(rules)?))
     });
-    let fields: BTreeMap<_, _> = fields.collect();
+    let fields: BTreeMap<_, _> = fields.keyed();
     for rule in &mut access.rules {
         rule.all_of.retain(|condition| !condition.reads_row());
     }
@@ -424,7 +425,7 @@ fn project_scalar_attributes(
             )
         })
         .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
+        .keyed()
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ mod structural;
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use norn_ir::Keyed as _;
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, PropertyTypeName};
 use serde_json::{Value, json};
 
@@ -232,7 +233,7 @@ pub fn scope_reports(
         ];
     }
     let views = ScopedViews::new(artifacts, base, registry);
-    let representatives: BTreeMap<_, _> = roots.iter().map(|a| (scope_key(&a.scope), a)).collect();
+    let representatives: BTreeMap<_, _> = roots.iter().map(|a| (scope_key(&a.scope), a)).keyed();
     let all: Vec<_> = base.iter().chain(artifacts).collect();
     let mut setting_dates = crate::setting_dates::findings(&all);
     representatives

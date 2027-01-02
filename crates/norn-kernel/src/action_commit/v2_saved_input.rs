@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::{Block, CoreProgram, Op, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, ObjectTypeName, RuntimeValue, SliceKey};
@@ -438,7 +439,7 @@ fn copied_inputs(program: &CoreProgram) -> BTreeSet<String> {
         .lets
         .iter()
         .map(|binding| (binding.id, &binding.op))
-        .collect();
+        .keyed();
     let mut names = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut pending = vec![program.body.result];
