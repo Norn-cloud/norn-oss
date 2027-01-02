@@ -21,6 +21,15 @@ const BUCKET_BYTES: usize = 1_024;
 const UNMARKED: usize = 4_096;
 pub const AMOUNT_BYTES: usize = 40;
 const LARGEST_AMOUNT: u128 = 10_u128.pow(33);
+const NULL_BYTES: usize = 4;
+const TRUE_BYTES: usize = 4;
+const FALSE_BYTES: usize = 5;
+const STRING_FRAME_BYTES: usize = 2;
+const CONTAINER_FRAME_BYTES: usize = 2;
+const ARRAY_ITEM_BYTES: usize = 1;
+const OBJECT_ENTRY_BYTES: usize = 4;
+const MARKING_FIELD_BYTES: usize = 4;
+const MARKING_ID_BYTES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TallyPlan {
@@ -125,7 +134,7 @@ fn amount(value: Option<&RuntimeValue>, scale: Option<u8>) -> Result<Option<i128
     let Some(value) = value.filter(|value| **value != RuntimeValue::Null) else {
         return Ok(None);
     };
-    if text_bytes(value) > AMOUNT_BYTES {
+    if value_bytes(value, AMOUNT_BYTES).is_none() {
         return Err(());
     }
     match scale {
@@ -140,14 +149,82 @@ fn amount(value: Option<&RuntimeValue>, scale: Option<u8>) -> Result<Option<i128
     .ok_or(())
 }
 
-fn text_bytes(value: &RuntimeValue) -> usize {
-    match value {
-        RuntimeValue::String(text) => text.len(),
-        RuntimeValue::Array(values) => values.iter().map(text_bytes).sum(),
-        RuntimeValue::Object(values) => values.values().map(text_bytes).sum(),
-        RuntimeValue::Number(number) => number.to_string().len(),
-        RuntimeValue::Null | RuntimeValue::Bool(_) => 0,
+fn add_bytes(total: usize, extra: usize, limit: usize) -> Option<usize> {
+    total.checked_add(extra).filter(|next| *next <= limit)
+}
+
+fn add_value_bytes<'a>(
+    mut total: usize,
+    root: &'a RuntimeValue,
+    limit: usize,
+    stack: &mut Vec<&'a RuntimeValue>,
+) -> Option<usize> {
+    let mut current = root;
+    loop {
+        match current {
+            RuntimeValue::Null => {
+                total = add_bytes(total, NULL_BYTES, limit)?;
+            }
+            RuntimeValue::Bool(flag) => {
+                let bytes = if *flag { TRUE_BYTES } else { FALSE_BYTES };
+                total = add_bytes(total, bytes, limit)?;
+            }
+            RuntimeValue::Number(number) => {
+                let mut buf = [0_u8; AMOUNT_BYTES];
+                let bytes = number.format_to_buf(&mut buf).len();
+                total = add_bytes(total, bytes, limit)?;
+            }
+            RuntimeValue::String(text) => {
+                total = add_bytes(total, STRING_FRAME_BYTES, limit)?;
+                total = add_bytes(total, text.len(), limit)?;
+            }
+            RuntimeValue::Array(values) => {
+                let items = values.len().checked_mul(ARRAY_ITEM_BYTES)?;
+                total = add_bytes(total, CONTAINER_FRAME_BYTES, limit)?;
+                total = add_bytes(total, items, limit)?;
+                stack.extend(values);
+            }
+            RuntimeValue::Object(entries) => {
+                let slots = entries.len().checked_mul(OBJECT_ENTRY_BYTES)?;
+                total = add_bytes(total, CONTAINER_FRAME_BYTES, limit)?;
+                total = add_bytes(total, slots, limit)?;
+                for (key, value) in entries {
+                    total = add_bytes(total, key.len(), limit)?;
+                    stack.push(value);
+                }
+            }
+        }
+        let Some(next) = stack.pop() else {
+            return Some(total);
+        };
+        current = next;
     }
+}
+
+fn value_bytes(value: &RuntimeValue, limit: usize) -> Option<usize> {
+    let mut stack = Vec::new();
+    add_value_bytes(0, value, limit, &mut stack)
+}
+
+fn bucket_bytes(bucket: &Bucket, limit: usize) -> Option<usize> {
+    let value_slots = bucket.values.len().checked_mul(OBJECT_ENTRY_BYTES)?;
+    let marking_slots = bucket.markings.len().checked_mul(MARKING_FIELD_BYTES)?;
+    let mut total = add_bytes(0, value_slots, limit)?;
+    total = add_bytes(total, marking_slots, limit)?;
+    let mut stack = Vec::new();
+    for (key, value) in &bucket.values {
+        total = add_bytes(total, key.len(), limit)?;
+        total = add_value_bytes(total, value, limit, &mut stack)?;
+    }
+    for (property, ids) in &bucket.markings {
+        total = add_bytes(total, property.len(), limit)?;
+        let id_slots = ids.len().checked_mul(MARKING_ID_BYTES)?;
+        total = add_bytes(total, id_slots, limit)?;
+        for id in ids {
+            total = add_bytes(total, id.len(), limit)?;
+        }
+    }
+    Some(total)
 }
 
 impl TallyPlan {
@@ -236,17 +313,18 @@ impl Lists {
 
 impl Buckets {
     fn find(&self, place: &Place) -> Option<usize> {
+        bucket_bytes(&place.bucket, BUCKET_BYTES)?;
         self.places.get(&place.bucket).copied()
     }
 
     fn takes(&self, place: &Place) -> bool {
-        self.find(place).is_some()
-            || (self.places.len() < BUCKETS_PER_GROUP
-                && place.bucket.values.values().map(text_bytes).sum::<usize>() <= BUCKET_BYTES)
+        bucket_bytes(&place.bucket, BUCKET_BYTES).is_some()
+            && (self.places.len() < BUCKETS_PER_GROUP || self.places.contains_key(&place.bucket))
     }
 
     fn opened(&mut self, place: &Place) -> Option<usize> {
-        if let Some(at) = self.find(place) {
+        bucket_bytes(&place.bucket, BUCKET_BYTES)?;
+        if let Some(&at) = self.places.get(&place.bucket) {
             return Some(at);
         }
         let at = if let Some(at) = self.free.pop() {
@@ -899,16 +977,97 @@ impl<E: SqlEngine> HostStore<E> {
 
 #[cfg(test)]
 mod tests {
+    use norn_ir::Decimal;
+
     use super::*;
     use crate::hegel_support::{TestCase, assert_hegel, draw};
 
-    fn a_tally_holds_no_more_than_its_room(tc: &TestCase) {
-        let plan = TallyPlan {
+    fn test_plan() -> TallyPlan {
+        TallyPlan {
             object_type: "desk.Paper".to_owned(),
             keys: BTreeSet::from(["code".to_owned()]),
             sums: BTreeMap::from([("hours".to_owned(), None)]),
             marked: BTreeSet::new(),
-        };
+        }
+    }
+
+    fn empty_buckets(plan: &TallyPlan) -> Buckets {
+        Buckets {
+            places: HashMap::new(),
+            shown: Vec::new(),
+            free: Vec::new(),
+            lists: Lists::new(plan),
+        }
+    }
+
+    fn place_with(
+        plan: &TallyPlan,
+        values: RuntimeObject,
+        markings: BTreeMap<String, Vec<String>>,
+    ) -> Place {
+        Place {
+            group: RecordGroup {
+                object_type: plan.object_type.clone(),
+                scope: "main".to_owned(),
+                markings: BTreeSet::new(),
+            },
+            bucket: Arc::new(Bucket {
+                values,
+                markings,
+                unreadable: false,
+            }),
+            amounts: BTreeMap::from([("hours".to_owned(), Some(1))]),
+        }
+    }
+
+    fn nested_value(depth: usize, kind: u8, leaf: RuntimeValue) -> RuntimeValue {
+        let mut current = leaf;
+        for step in 0..depth {
+            let as_object = match kind {
+                0 => false,
+                1 => true,
+                _ => step.is_multiple_of(2),
+            };
+            current = if as_object {
+                let mut entries = RuntimeObject::new();
+                entries.insert(String::new(), current);
+                RuntimeValue::Object(entries)
+            } else {
+                RuntimeValue::Array(vec![current])
+            };
+        }
+        current
+    }
+
+    fn drain_place(place: Place) {
+        if let Ok(bucket) = Arc::try_unwrap(place.bucket) {
+            let mut stack = bucket.values.into_values().collect::<Vec<_>>();
+            while let Some(node) = stack.pop() {
+                match node {
+                    RuntimeValue::Array(items) => stack.extend(items),
+                    RuntimeValue::Object(entries) => stack.extend(entries.into_values()),
+                    RuntimeValue::Null
+                    | RuntimeValue::Bool(_)
+                    | RuntimeValue::Number(_)
+                    | RuntimeValue::String(_) => {}
+                }
+            }
+        }
+    }
+
+    fn oracle_scalar_bytes(value: &RuntimeValue) -> Option<usize> {
+        match value {
+            RuntimeValue::Null => Some(NULL_BYTES),
+            RuntimeValue::Bool(true) => Some(TRUE_BYTES),
+            RuntimeValue::Bool(false) => Some(FALSE_BYTES),
+            RuntimeValue::Number(number) => Some(number.canonical().len()),
+            RuntimeValue::String(text) => Some(STRING_FRAME_BYTES.saturating_add(text.len())),
+            RuntimeValue::Array(_) | RuntimeValue::Object(_) => None,
+        }
+    }
+
+    fn a_tally_holds_no_more_than_its_room(tc: &TestCase) {
+        let plan = test_plan();
         let mut kept = Kept::within(draw(tc, 1..200_usize));
         let mut stored = Vec::<Place>::new();
         for _ in 0..draw(tc, 1..12_usize) {
@@ -952,8 +1111,361 @@ mod tests {
         }
     }
 
+    fn assert_bucket_refused(buckets: &mut Buckets, place: &Place) {
+        assert!(bucket_bytes(&place.bucket, BUCKET_BYTES).is_none());
+        assert!(buckets.find(place).is_none());
+        assert!(!buckets.takes(place));
+        assert!(!buckets.write(None, Some(place)));
+        assert!(!buckets.write(Some(place), None));
+    }
+
+    fn assert_kept_refuses_in_populated_group(plan: &TallyPlan, resident: &Place, place: &Place) {
+        let mut kept = Kept::within(BUCKETS_PER_GROUP);
+        assert!(kept.write(plan, None, Some(resident)));
+        assert!(!kept.write(plan, Some(place), None));
+        assert!(kept.write(plan, Some(place), Some(place)));
+        assert!(
+            kept.groups()
+                .all(|(_, group_buckets)| group_buckets.is_none())
+        );
+
+        let mut kept_insert = Kept::within(BUCKETS_PER_GROUP);
+        assert!(kept_insert.write(plan, None, Some(resident)));
+        assert!(kept_insert.write(plan, None, Some(place)));
+        assert!(
+            kept_insert
+                .groups()
+                .all(|(_, group_buckets)| group_buckets.is_none())
+        );
+    }
+
+    fn assert_oversized_values(
+        tc: &TestCase,
+        plan: &TallyPlan,
+        resident: &Place,
+        buckets: &mut Buckets,
+        extra: usize,
+    ) {
+        let elem = match draw(tc, 0..3_u8) {
+            0 => RuntimeValue::Null,
+            1 => RuntimeValue::Bool(true),
+            _ => RuntimeValue::Bool(false),
+        };
+        let array_len = match draw(tc, 0..3_u8) {
+            0 => draw(tc, 220..500_usize),
+            1 => BUCKET_BYTES.saturating_add(extra),
+            _ => 100_000_usize,
+        };
+        let wide_array = place_with(
+            plan,
+            RuntimeObject::from([(
+                "code".to_owned(),
+                RuntimeValue::Array(vec![elem; array_len]),
+            )]),
+            BTreeMap::new(),
+        );
+        assert_bucket_refused(buckets, &wide_array);
+        assert_kept_refuses_in_populated_group(plan, resident, &wide_array);
+
+        let nested_key = "a".repeat(BUCKET_BYTES.saturating_add(extra));
+        let nested_big_key = place_with(
+            plan,
+            RuntimeObject::from([(
+                "code".to_owned(),
+                RuntimeValue::Object(RuntimeObject::from([(nested_key, RuntimeValue::Null)])),
+            )]),
+            BTreeMap::new(),
+        );
+        assert_bucket_refused(buckets, &nested_big_key);
+
+        let entry_count = draw(tc, 150..350_usize);
+        let many_entries = (0..entry_count)
+            .map(|index| (format!("k{index}"), RuntimeValue::Null))
+            .collect::<RuntimeObject>();
+        let wide_object = place_with(
+            plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::Object(many_entries))]),
+            BTreeMap::new(),
+        );
+        assert_bucket_refused(buckets, &wide_object);
+
+        let prop_big_key = place_with(
+            plan,
+            RuntimeObject::from([(
+                "p".repeat(BUCKET_BYTES.saturating_add(extra)),
+                RuntimeValue::Null,
+            )]),
+            BTreeMap::new(),
+        );
+        assert_bucket_refused(buckets, &prop_big_key);
+    }
+
+    fn assert_oversized_markings(
+        tc: &TestCase,
+        plan: &TallyPlan,
+        buckets: &mut Buckets,
+        extra: usize,
+    ) {
+        let long_marking_id = place_with(
+            plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::from("ok"))]),
+            BTreeMap::from([(
+                "code".to_owned(),
+                vec!["m".repeat(BUCKET_BYTES.saturating_add(extra))],
+            )]),
+        );
+        assert_bucket_refused(buckets, &long_marking_id);
+
+        let long_marking_prop = place_with(
+            plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::from("ok"))]),
+            BTreeMap::from([(
+                "p".repeat(BUCKET_BYTES.saturating_add(extra)),
+                vec!["m".to_owned()],
+            )]),
+        );
+        assert_bucket_refused(buckets, &long_marking_prop);
+
+        let marking_count = draw(tc, 350..600_usize);
+        let marking_text = if draw(tc, 0..2_u8) == 0 {
+            String::new()
+        } else {
+            "m".to_owned()
+        };
+        let many_markings = place_with(
+            plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::from("ok"))]),
+            BTreeMap::from([("code".to_owned(), vec![marking_text; marking_count])]),
+        );
+        assert_bucket_refused(buckets, &many_markings);
+
+        let half = BUCKET_BYTES.saturating_div(2).saturating_add(64);
+        let combined = place_with(
+            plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::String("v".repeat(half)))]),
+            BTreeMap::from([("code".to_owned(), vec!["m".repeat(half)])]),
+        );
+        assert_bucket_refused(buckets, &combined);
+    }
+
+    fn buckets_refuse_oversized_entries(tc: &TestCase) {
+        let plan = test_plan();
+        let mut buckets = empty_buckets(&plan);
+        let resident = place_with(
+            &plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::from("ok"))]),
+            BTreeMap::new(),
+        );
+        assert!(buckets.takes(&resident));
+        assert!(buckets.write(None, Some(&resident)));
+        assert!(buckets.takes(&resident));
+
+        let extra = draw(tc, 1..256_usize);
+        assert_oversized_values(tc, &plan, &resident, &mut buckets, extra);
+        assert_oversized_markings(tc, &plan, &mut buckets, extra);
+
+        for index in 1..BUCKETS_PER_GROUP {
+            let fill = place_with(
+                &plan,
+                RuntimeObject::from([(
+                    "code".to_owned(),
+                    RuntimeValue::String(format!("f{index}")),
+                )]),
+                BTreeMap::new(),
+            );
+            assert!(buckets.takes(&fill));
+            assert!(buckets.write(None, Some(&fill)));
+        }
+        assert!(buckets.takes(&resident));
+        let overflow = place_with(
+            &plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::from("extra"))]),
+            BTreeMap::new(),
+        );
+        assert!(!buckets.takes(&overflow));
+        let oversized_at_full = place_with(
+            &plan,
+            RuntimeObject::from([(
+                "code".to_owned(),
+                RuntimeValue::Array(vec![RuntimeValue::Null; 250]),
+            )]),
+            BTreeMap::new(),
+        );
+        assert_bucket_refused(&mut buckets, &oversized_at_full);
+    }
+
+    fn deeply_nested_values_are_refused(tc: &TestCase) {
+        let plan = test_plan();
+        let mut buckets = empty_buckets(&plan);
+        let resident = place_with(
+            &plan,
+            RuntimeObject::from([("code".to_owned(), RuntimeValue::from("ok"))]),
+            BTreeMap::new(),
+        );
+        assert!(buckets.write(None, Some(&resident)));
+
+        let depth = draw(tc, 8_000..10_000_usize);
+        let kind = draw(tc, 0..3_u8);
+        let leaf = match draw(tc, 0..4_u8) {
+            0 => RuntimeValue::Null,
+            1 => RuntimeValue::Bool(draw(tc, 0..2_u8) == 0),
+            2 => RuntimeValue::from(draw(tc, -100_i64..=100_i64)),
+            _ => RuntimeValue::from("x"),
+        };
+        let nested = nested_value(depth, kind, leaf);
+        assert!(value_bytes(&nested, BUCKET_BYTES).is_none());
+        assert!(value_bytes(&nested, AMOUNT_BYTES).is_none());
+        assert!(amount(Some(&nested), None).is_err());
+        assert!(amount(Some(&nested), Some(2)).is_err());
+
+        let place = place_with(
+            &plan,
+            RuntimeObject::from([("code".to_owned(), nested)]),
+            BTreeMap::new(),
+        );
+        assert_bucket_refused(&mut buckets, &place);
+        assert_kept_refuses_in_populated_group(&plan, &resident, &place);
+        drain_place(place);
+    }
+
+    fn assert_scalar_amounts(tc: &TestCase) {
+        assert_eq!(amount(None, None), Ok(None));
+        assert_eq!(amount(None, Some(2)), Ok(None));
+        assert_eq!(amount(Some(&RuntimeValue::Null), None), Ok(None));
+        assert_eq!(amount(Some(&RuntimeValue::Null), Some(2)), Ok(None));
+
+        let integer = draw(tc, i64::MIN..=i64::MAX);
+        assert_eq!(
+            amount(Some(&RuntimeValue::from(integer)), None),
+            Ok(Some(i128::from(integer)))
+        );
+
+        let negative = draw(tc, 0..2_u8) == 0;
+        let whole = draw(tc, 0..1_000_000_000_u64);
+        let frac = draw(tc, 0..100_u32);
+        let scale = draw(tc, 2..=6_u8);
+        let prefix = if negative && (whole > 0 || frac > 0) {
+            "-"
+        } else {
+            ""
+        };
+        let text = format!("{prefix}{whole}.{frac:02}");
+        let cents = i128::from(whole)
+            .saturating_mul(100)
+            .saturating_add(i128::from(frac));
+        let signed = if negative {
+            cents.saturating_neg()
+        } else {
+            cents
+        };
+        let expected_amount =
+            signed.saturating_mul(10_i128.pow(u32::from(scale.saturating_sub(2))));
+        let parsed = Decimal::parse(&text);
+        assert!(parsed.is_ok());
+        if let Ok(decimal) = parsed {
+            assert_eq!(
+                amount(Some(&RuntimeValue::Number(decimal)), Some(scale)),
+                Ok(Some(expected_amount))
+            );
+        }
+
+        assert!(amount(Some(&RuntimeValue::Bool(draw(tc, 0..2_u8) == 0)), None).is_err());
+        assert!(
+            amount(
+                Some(&RuntimeValue::String(
+                    "x".repeat(AMOUNT_BYTES.saturating_add(1)),
+                )),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            amount(
+                Some(&RuntimeValue::Array(vec![
+                    RuntimeValue::Null;
+                    AMOUNT_BYTES.saturating_add(1)
+                ])),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            amount(
+                Some(&RuntimeValue::Object(RuntimeObject::from([(
+                    "k".repeat(AMOUNT_BYTES.saturating_add(1)),
+                    RuntimeValue::Null,
+                )]))),
+                Some(2),
+            )
+            .is_err()
+        );
+    }
+
+    fn scalar_buckets_and_amounts_follow_oracle(tc: &TestCase) {
+        let plan = test_plan();
+        let mut buckets = empty_buckets(&plan);
+        let mut values = RuntimeObject::new();
+        let mut expected = 0_usize;
+        let field_count = draw(tc, 0..5_usize);
+        for index in 0..field_count {
+            let key = format!("k{index}");
+            let value = match draw(tc, 0..4_u8) {
+                0 => RuntimeValue::Null,
+                1 => RuntimeValue::Bool(draw(tc, 0..2_u8) == 0),
+                2 => RuntimeValue::from(draw(tc, i64::MIN..=i64::MAX)),
+                _ => RuntimeValue::String("s".repeat(draw(tc, 0..24_usize))),
+            };
+            let scalar = oracle_scalar_bytes(&value);
+            assert!(scalar.is_some());
+            expected = expected
+                .saturating_add(OBJECT_ENTRY_BYTES)
+                .saturating_add(key.len())
+                .saturating_add(scalar.unwrap_or_default());
+            values.insert(key, value);
+        }
+        let mut markings = BTreeMap::new();
+        let marking_fields = draw(tc, 0..4_usize);
+        for index in 0..marking_fields {
+            let property = format!("m{index}");
+            let id_count = draw(tc, 0..4_usize);
+            let ids = (0..id_count)
+                .map(|item| format!("id-{item}-{}", "x".repeat(draw(tc, 0..10_usize))))
+                .collect::<Vec<_>>();
+            expected = expected
+                .saturating_add(MARKING_FIELD_BYTES)
+                .saturating_add(property.len())
+                .saturating_add(ids.len().saturating_mul(MARKING_ID_BYTES));
+            for id in &ids {
+                expected = expected.saturating_add(id.len());
+            }
+            markings.insert(property, ids);
+        }
+        let place = place_with(&plan, values, markings);
+        assert!(expected <= BUCKET_BYTES);
+        assert_eq!(bucket_bytes(&place.bucket, BUCKET_BYTES), Some(expected));
+        assert!(buckets.takes(&place));
+        assert!(buckets.write(None, Some(&place)));
+        assert!(buckets.takes(&place));
+        assert_scalar_amounts(tc);
+    }
+
     #[test]
     fn a_tally_never_holds_more_than_its_room() {
         assert_hegel(48, |tc| a_tally_holds_no_more_than_its_room(&tc));
+    }
+
+    #[test]
+    fn buckets_refuse_oversized_values_and_markings() {
+        assert_hegel(48, |tc| buckets_refuse_oversized_entries(&tc));
+    }
+
+    #[test]
+    fn deeply_nested_values_refuse_without_stack_overflow() {
+        assert_hegel(16, |tc| deeply_nested_values_are_refused(&tc));
+    }
+
+    #[test]
+    fn scalar_buckets_and_amounts_match_oracle() {
+        assert_hegel(64, |tc| scalar_buckets_and_amounts_follow_oracle(&tc));
     }
 }
