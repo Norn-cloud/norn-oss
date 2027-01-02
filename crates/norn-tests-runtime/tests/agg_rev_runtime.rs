@@ -638,7 +638,7 @@ export const post ="#,
         &json!({ "currency": "USD" }),
     )?;
     assert!(opened.is_ok(), "{small} {opened:?}");
-    for (event, fits) in [("e1", true), ("e2", false)] {
+    for (event, fits) in [("e1", !small), ("e2", false)] {
         let posted = h.run_action(
             "vault.post.action",
             event,
@@ -650,7 +650,7 @@ export const post ="#,
         let held = some(held.values, "bucket")?;
         assert_eq!(
             held.get("active_count"),
-            Some(&RuntimeValue::from(1_i64)),
+            Some(&RuntimeValue::from(i64::from(!small))),
             "small {small} {event}"
         );
     }

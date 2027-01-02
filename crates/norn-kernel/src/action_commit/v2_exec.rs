@@ -1194,7 +1194,7 @@ where
         }
         for row_key in &touched_rows {
             if let Some(after_vals) = pending.get(row_key) {
-                for row in bound.iter().filter(|b| policy.may_be_one(&b.key, row_key)) {
+                for row in bound.iter().filter(|b| b.key == *row_key) {
                     gate.judged(row);
                     gate.check(
                         &row.name,
@@ -1205,10 +1205,7 @@ where
             }
         }
         let mut framed = framed;
-        framed.retain(|(key, _)| {
-            let mut touched = touched_rows.iter();
-            !touched.any(|row| policy.may_be_one(row, key))
-        });
+        framed.retain(|(key, _)| !touched_rows.contains(key));
         policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
