@@ -464,40 +464,40 @@ export const desk = Norn.access(d, { id: "desk", roles: ["clerk"] })
       {
         name: "through_snapshot_marked_currency_and_optional_exists",
         checkFoundation: true,
-        norn: `domain sales version 1.0.0
+        norn: `domain folio version 1.0.0
   scoped_by org, environment
-  access sales.desk
+  access folio.desk
 
 refusals
   | missing_reviewer as precondition
 
-object Customer [core.Process]
+object Profile [core.Process]
   name as Text up to 64 bytes, non_blank
   currency as EGP | USD
-  unit_price as 0.01 to 10000.00 in currency, restricted to sales.pricing
+  unit_price as 0.01 to 10000.00 in currency, restricted to folio.pricing
 
 object Reviewer [core.Process]
   name as Text up to 64 bytes, non_blank
 
 object Order [core.Process]
-  link customer to Customer (one)
+  link profile to Profile (one)
   link reviewer to Reviewer (optional)
-  customer_name as through customer.name
-  snap_currency as snapshot customer.currency
-  snap_price as snapshot customer.unit_price, restricted to sales.audit
+  profile_name as through profile.name
+  snap_currency as snapshot profile.currency
+  snap_price as snapshot profile.unit_price, restricted to folio.audit
   reviewer_name as snapshot reviewer.name
-  multi_marked as Text up to 32 bytes, restricted to sales.m1, restricted to sales.m2
+  multi_marked as Text up to 32 bytes, restricted to folio.m1, restricted to folio.m2
 
 object OrderLine [core.Process]
   link order to Order (one)
-  cust_name_via_order as through order.customer.name
-  snap_cust_name as snapshot order.customer.name
+  prof_name_via_order as through order.profile.name
+  snap_prof_name as snapshot order.profile.name
 
 action create_order
-  pins cust as Customer
+  pins prof as Profile
   creates order as Order
   set
-    | order.customer = cust
+    | order.profile = prof
     | order.multi_marked = "ok"
 
 action create_line
@@ -516,18 +516,18 @@ action check_reviewer
 permissions desk
   role clerk
     | can run all
-    | can reveal sales.pricing, sales.audit, sales.m1, sales.m2
+    | can reveal folio.pricing, folio.audit, folio.m1, folio.m2
 `,
         ts: `import { E, Norn, T, marking } from "@norn/authoring/v2"
-export const d = Norn.domain({ namespace: "sales", version: "1.0.0", scope: ["org", "environment"], access: "sales.desk" })
+export const d = Norn.domain({ namespace: "folio", version: "1.0.0", scope: ["org", "environment"], access: "folio.desk" })
 export const missing_reviewer = Norn.refusal(d, { code: "missing_reviewer", status: "precondition" })
-export const Customer = Norn.object(d, {
-  name: "Customer",
+export const Profile = Norn.object(d, {
+  name: "Profile",
   implements: ["core.Process"],
   properties: {
     name: T.text({ maxBytes: 64, nonBlank: true }),
     currency: T.enum(["EGP", "USD"]),
-    unit_price: marking("sales.pricing", T.decimal({ scale: 2, lo: "0.01", hi: "10000.00", currencySource: { property: "currency" } })),
+    unit_price: marking("folio.pricing", T.decimal({ scale: 2, lo: "0.01", hi: "10000.00", currencySource: { property: "currency" } })),
   },
 })
 export const Reviewer = Norn.object(d, {
@@ -541,14 +541,14 @@ export const Order = Norn.object(d, {
   name: "Order",
   implements: ["core.Process"],
   properties: {
-    customer_name: T.through("customer", "name"),
-    snap_currency: T.snapshot("customer", "currency"),
-    snap_price: marking("sales.audit", T.snapshot("customer", "unit_price")),
+    profile_name: T.through("profile", "name"),
+    snap_currency: T.snapshot("profile", "currency"),
+    snap_price: marking("folio.audit", T.snapshot("profile", "unit_price")),
     reviewer_name: T.snapshot("reviewer", "name"),
-    multi_marked: marking("sales.m1", marking("sales.m2", T.text({ maxBytes: 32 }))),
+    multi_marked: marking("folio.m1", marking("folio.m2", T.text({ maxBytes: 32 }))),
   },
   links: {
-    customer: T.link(Customer, "one"),
+    profile: T.link(Profile, "one"),
     reviewer: T.link(Reviewer, "optional"),
   },
 })
@@ -556,8 +556,8 @@ export const OrderLine = Norn.object(d, {
   name: "OrderLine",
   implements: ["core.Process"],
   properties: {
-    cust_name_via_order: T.through(["order", "customer"], "name"),
-    snap_cust_name: T.snapshot(["order", "customer"], "name"),
+    prof_name_via_order: T.through(["order", "profile"], "name"),
+    snap_prof_name: T.snapshot(["order", "profile"], "name"),
   },
   links: {
     order: T.link(Order, "one"),
@@ -565,11 +565,11 @@ export const OrderLine = Norn.object(d, {
 })
 export const create_order = Norn.action(d, {
   id: "create_order",
-  pins: { cust: Customer },
+  pins: { prof: Profile },
   produces: { order: Order },
   decide: (ctx) => ({
     refuse: [],
-    write: { order: { customer: ctx.cust, multi_marked: "ok" } },
+    write: { order: { profile: ctx.prof, multi_marked: "ok" } },
   }),
 })
 export const create_line = Norn.action(d, {
@@ -593,7 +593,7 @@ export const check_reviewer = Norn.action(d, {
 export const desk = Norn.access(d, {
   id: "desk",
   roles: ["clerk"],
-  reveal: { clerk: ["sales.pricing", "sales.audit", "sales.m1", "sales.m2"] },
+  reveal: { clerk: ["folio.pricing", "folio.audit", "folio.m1", "folio.m2"] },
 })
 `,
       },
@@ -768,37 +768,37 @@ object AuditEntry [core.Process]
   immutable
   entry_id as Text up to 32 bytes, non_blank
 
-object Invoice [core.Process]
+object Voucher [core.Process]
   number as Text up to 32 bytes, non_blank, create_only
   memo as Text up to 128 bytes
   states starts at draft
-    | draft -> posted by post_invoice
-    | draft -> voided by void_invoice
+    | draft -> posted by post_voucher
+    | draft -> voided by void_voucher
     | immutable voided, posted
 
-action create_invoice
-  creates inv as Invoice
+action create_voucher
+  creates vch as Voucher
   takes
     | number as Text up to 32 bytes
     | memo as Text up to 128 bytes
   set
-    | inv.number = input.number
-    | inv.memo = input.memo
-    | inv.status = draft
+    | vch.number = input.number
+    | vch.memo = input.memo
+    | vch.status = draft
 
-action post_invoice
-  pins inv as Invoice
+action post_voucher
+  pins vch as Voucher
   requires
-    | inv.status is draft else not_draft
+    | vch.status is draft else not_draft
   set
-    | inv.status = posted
+    | vch.status = posted
 
-action void_invoice
-  pins inv as Invoice
+action void_voucher
+  pins vch as Voucher
   requires
-    | inv.status is draft else not_draft
+    | vch.status is draft else not_draft
   set
-    | inv.status = voided
+    | vch.status = voided
 
 permissions desk
   role clerk
@@ -814,8 +814,8 @@ export const AuditEntry = Norn.object(d, {
     entry_id: T.text({ maxBytes: 32, nonBlank: true }),
   },
 })
-export const Invoice = Norn.object(d, {
-  name: "Invoice",
+export const Voucher = Norn.object(d, {
+  name: "Voucher",
   implements: ["core.Process"],
   properties: {
     number: T.text({ maxBytes: 32, nonBlank: true }),
@@ -824,31 +824,31 @@ export const Invoice = Norn.object(d, {
   createOnly: ["number"],
   lifecycle: { states: ["draft", "posted", "voided"], initial: "draft", immutable: ["voided", "posted"] },
 })
-export const create_invoice = Norn.action(d, {
-  id: "create_invoice",
-  produces: { inv: Invoice },
+export const create_voucher = Norn.action(d, {
+  id: "create_voucher",
+  produces: { vch: Voucher },
   input: { number: T.text({ maxBytes: 32 }), memo: T.text({ maxBytes: 128 }) },
   decide: (ctx) => ({
     refuse: [],
-    write: { inv: { number: ctx.input.number, memo: ctx.input.memo, status: "draft" } },
+    write: { vch: { number: ctx.input.number, memo: ctx.input.memo, status: "draft" } },
   }),
 })
-export const post_invoice = Norn.action(d, {
-  id: "post_invoice",
-  pins: { inv: Invoice },
+export const post_voucher = Norn.action(d, {
+  id: "post_voucher",
+  pins: { vch: Voucher },
   refusal: [not_draft],
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(ctx.inv.status !== "draft", not_draft)],
-    write: { inv: { status: "posted" } },
+    refuse: [Norn.refuseIf(ctx.vch.status !== "draft", not_draft)],
+    write: { vch: { status: "posted" } },
   }),
 })
-export const void_invoice = Norn.action(d, {
-  id: "void_invoice",
-  pins: { inv: Invoice },
+export const void_voucher = Norn.action(d, {
+  id: "void_voucher",
+  pins: { vch: Voucher },
   refusal: [not_draft],
   decide: (ctx) => ({
-    refuse: [Norn.refuseIf(ctx.inv.status !== "draft", not_draft)],
-    write: { inv: { status: "voided" } },
+    refuse: [Norn.refuseIf(ctx.vch.status !== "draft", not_draft)],
+    write: { vch: { status: "voided" } },
   }),
 })
 export const desk = Norn.access(d, { id: "desk", roles: ["clerk"] })
