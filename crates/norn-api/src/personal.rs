@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::subject_keys::{SubjectKeyRow, SubjectKeyState};
 use norn_cell::{DataKey, KeyName, Sealed};
@@ -21,6 +22,12 @@ pub struct Ask {
     pub name: KeyName,
     pub wrapped: Option<String>,
     pub opened: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asks {
+    pub setup: bool,
+    pub keys: Vec<Ask>,
 }
 
 #[derive(Debug)]
@@ -43,9 +50,9 @@ pub struct Shown {
 
 #[derive(Default)]
 pub(crate) struct Turn {
-    pub(crate) home: String,
+    pub(crate) checked: bool,
     pub(crate) fetched: Vec<Fetched>,
-    pub(crate) asks: Vec<Ask>,
+    pub(crate) asks: Asks,
     shown: BTreeMap<String, Shown>,
 }
 
@@ -70,14 +77,14 @@ impl Drop for WasDirect {
     }
 }
 
-#[doc = "`pub fn in_turn<T>(home: &str, fetched: Vec<Fetched>, act: impl FnOnce() -> T) -> (T, Vec<Ask>, Vec<Shown>)`"]
+#[doc = "`pub fn in_turn<T>(checked: bool, fetched: Vec<Fetched>, act: impl FnOnce() -> T) -> (T, Asks, Vec<Shown>)`"]
 pub fn in_turn<T>(
-    home: &str,
+    checked: bool,
     fetched: Vec<Fetched>,
     act: impl FnOnce() -> T,
-) -> (T, Vec<Ask>, Vec<Shown>) {
+) -> (T, Asks, Vec<Shown>) {
     let _before = Before(TURN.replace(Some(Turn {
-        home: home.to_owned(),
+        checked,
         fetched,
         ..Turn::default()
     })));
@@ -97,6 +104,35 @@ pub(crate) fn is_direct() -> bool {
 pub(crate) fn directly<T>(act: impl FnOnce() -> T) -> T {
     let _was = WasDirect(DIRECT.replace(true));
     act()
+}
+
+pub(crate) fn not_here() -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "personal.not_here",
+        "personal text cannot be saved here",
+        "a signed-in person saves it in the live cell by calling the action directly",
+    )
+}
+
+pub(crate) fn key_needed() -> Refusal {
+    let mut refusal = Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        KEY_NEEDED,
+        "the key for this person's text was not ready",
+        "send the same call again",
+    );
+    refusal.retryable = true;
+    refusal
+}
+
+pub(crate) fn setup_needed() -> Refusal {
+    turn(|turn| {
+        turn.map_or_else(not_here, |turn| {
+            turn.asks.setup = true;
+            key_needed()
+        })
+    })
 }
 
 fn withheld(state: SubjectKeyState, checked: bool, now: u64) -> (&'static str, Option<u64>) {
@@ -220,14 +256,14 @@ pub(crate) fn shown_in_view(
 }
 
 impl<E: SqlEngine> CellRuntime<E> {
-    #[doc = "`pub fn in_personal_turn<T>(&self, home: &str, fetched: Vec<Fetched>, act: impl FnOnce(&Self) -> T) -> Result<(T, Vec<Ask>, Vec<Shown>), Refusal>`\n\n# Errors\n\n`Result<(T, Vec<Ask>, Vec<Shown>), Refusal>`"]
+    #[doc = "`pub fn in_personal_turn<T>(&self, checked: bool, fetched: Vec<Fetched>, act: impl FnOnce(&Self) -> T) -> Result<(T, Asks, Vec<Shown>), Refusal>`\n\n# Errors\n\n`Result<(T, Asks, Vec<Shown>), Refusal>`"]
     pub fn in_personal_turn<T>(
         &self,
-        home: &str,
+        checked: bool,
         fetched: Vec<Fetched>,
         act: impl FnOnce(&Self) -> T,
-    ) -> Result<(T, Vec<Ask>, Vec<Shown>), Refusal> {
-        let (answer, asks, mut shown) = in_turn(home, fetched, || act(self));
+    ) -> Result<(T, Asks, Vec<Shown>), Refusal> {
+        let (answer, asks, mut shown) = in_turn(checked, fetched, || act(self));
         if !shown.is_empty() {
             let cell = self.host().cell()?;
             let reader = cell.owner().read();

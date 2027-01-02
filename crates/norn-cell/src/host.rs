@@ -1115,6 +1115,15 @@ where
             .move_subject_key((&self.scope, self.now.as_millis()), event, held)
     }
 
+    #[doc = "`pub fn keep_personal_service(&mut self, service: &PersonalService) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
+    pub fn keep_personal_service(
+        &mut self,
+        service: &crate::subject_keys::PersonalService,
+    ) -> Result<CommitOutcome, CellError> {
+        self.store
+            .keep_personal_service((&self.scope, self.now.as_millis()), service)
+    }
+
     fn normalize_commit_values(
         &self,
         commit: &mut CellCommit<E, C, I>,

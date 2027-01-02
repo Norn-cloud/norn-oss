@@ -43,6 +43,36 @@ pub fn post_quantum_tls_config() -> ureq::tls::TlsConfig {
         .build()
 }
 
+pub(crate) fn private_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'static>>, String> {
+    let roots = ureq::tls::parse_pem(pem)
+        .filter_map(|item| match item {
+            Ok(ureq::tls::PemItem::Certificate(root)) => Some(Ok(root)),
+            Ok(_other) => None,
+            Err(error) => Some(Err(error.to_string())),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if roots.is_empty() {
+        return Err("the file holds no certificate".to_owned());
+    }
+    Ok(roots)
+}
+
+pub(crate) fn tls_config_trusting(
+    roots: Option<Vec<ureq::tls::Certificate<'static>>>,
+) -> ureq::tls::TlsConfig {
+    let config = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        );
+    match roots {
+        Some(roots) => config
+            .root_certs(ureq::tls::RootCerts::from(roots.into_iter()))
+            .build(),
+        None => config.build(),
+    }
+}
+
 #[must_use]
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))

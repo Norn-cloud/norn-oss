@@ -30,6 +30,8 @@ pub mod http_server;
 pub mod http_wire;
 pub mod intelligence_routes;
 pub mod kernel_set;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod key_service;
 pub mod label_routes;
 pub mod live;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
@@ -43,6 +45,7 @@ pub mod objects;
 pub mod openapi;
 pub mod pack_registry;
 pub mod personal;
+pub mod personal_erase;
 pub mod policy;
 pub mod principal;
 pub mod privacy;

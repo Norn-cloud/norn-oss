@@ -86,8 +86,9 @@ verus! {
     r is None ==> !fits(contents(parts@)),
 ))]
 #[allow(
+    clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "each byte of the size is taken on its own"
+    reason = "the size is checked first, then each of its bytes is taken on its own"
 )]
 pub(crate) fn bind(parts: &[&[u8]]) -> Option<Vec<u8>> {
     let mut bytes: Vec<u8> = Vec::new();
@@ -105,9 +106,7 @@ pub(crate) fn bind(parts: &[&[u8]]) -> Option<Vec<u8>> {
         decreases parts@.len() - at,
     ))]
     while at < parts.len() {
-        let Some(part) = parts.get(at) else {
-            return None;
-        };
+        let part = parts.get(at)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(contents(parts@)[at as int] == part@);

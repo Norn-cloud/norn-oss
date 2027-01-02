@@ -35,6 +35,7 @@ pub struct Slot {
     live: Weak<Live>,
     pub(crate) unasked: bool,
     pub(crate) refusing: bool,
+    pub(crate) keys_checked: u64,
 }
 
 const _: () = assert!(std::mem::size_of::<Slot>() < 4096);
@@ -201,6 +202,7 @@ impl CellThread {
             live: Weak::new(),
             unasked: false,
             refusing: false,
+            keys_checked: 0,
         };
         let begun = Instant::now();
         let clock = Arc::new(move || begun.elapsed());
