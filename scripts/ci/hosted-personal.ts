@@ -299,11 +299,11 @@ const erasesMany = (d: Desk, told: Told) => Effect.gen(function* () {
   yield* d.ok("records without personal text are erased at once", asked.every(one => one.status === 200), asked[0])
 })
 
-const allStand = (d: Desk, word: string) =>
+const allStand = (d: Desk, word: string, after = 0) =>
   until(`everyone to be ${word}`, Effect.flatMap(
     Effect.forEach(CROWD, id => stands(d, id), { concurrency: 8 }),
     all => {
-      const other = all.find(one => one.state !== word)
+      const other = all.find(one => one.state !== word || (one.recoverableUntilMs ?? 0) <= after)
       return other ? Effect.fail(refused(JSON.stringify(other))) : Effect.succeed(true)
     },
   ), 90).pipe(Effect.andThen(d.ok(`all ${CROWD.length} others are ${word} too`, true)))
@@ -415,7 +415,8 @@ function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effe
     const doubted = yield* person(d, "a")
     yield* d.ok("and nothing is called erased until it is done", !shows("erased")(doubted.story), doubted)
     const second = yield* ends(d, ended, "destroyed", first)
-    yield* allStand(d, "destroyed")
+    yield* allStand(d, "destroyed", first)
+    yield* Effect.sleep(5000)
     const late = yield* act(d, "rewrite", "a", { story: "after" })
     yield* d.ok("an erased person takes no text", codeOf(late) === "personal.destroyed", late)
     const edited = yield* act(d, "annotate", "a", { note: told.control })

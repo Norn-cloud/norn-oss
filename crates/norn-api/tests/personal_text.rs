@@ -118,7 +118,10 @@ fn about(step: &str, more: &Value) -> HttpRequest {
 fn code(answer: &(u16, Value)) -> (u16, &str) {
     (
         answer.0,
-        part(&answer.1, "/code").as_str().unwrap_or_default(),
+        ["/code", "/refusal/code"]
+            .into_iter()
+            .find_map(|at| part(&answer.1, at).as_str())
+            .unwrap_or_default(),
     )
 }
 
