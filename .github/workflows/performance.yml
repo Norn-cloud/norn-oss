@@ -45,7 +45,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - run: cargo test --locked -p norn-cell --lib search::
+      - run: "cargo test --locked -p norn-cell --lib search::"
       - name: Planted fault
         run: |
           set -euo pipefail
