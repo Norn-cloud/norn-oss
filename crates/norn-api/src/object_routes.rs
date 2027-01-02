@@ -885,7 +885,7 @@ fn continued(text: Option<&str>, bound: Bound) -> Result<Option<Cursor>, Refusal
 #[doc = " `query.cursor_invalid`), a commit since the cursor (409"]
 #[doc = " `object.snapshot_moved`), a residual sort over more matches than one scan"]
 #[doc = " (413), or a host failure."]
-#[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, crate::object_query::SeenParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a residual sort would order more than 50,000 matching rows in one scan; a query without a sort streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and a page is never returned in part. `object.snapshot_unavailable`: the engine cannot pin one snapshot for the read; the shipped engines do not return it.", body = Refusal)))]
+#[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, crate::object_query::SeenParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a residual sort would order more than 50,000 rows in one scan, or more than 10,000 matching rows when the query has a filter; a query without a sort streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and a page is never returned in part. `object.snapshot_unavailable`: the engine cannot pin one snapshot for the read; the shipped engines do not return it.", body = Refusal)))]
 pub fn get_object_query<E: SqlEngine>(
     host: &Reads<'_, E>,
     scope: &ScopeQuery,
@@ -939,8 +939,9 @@ pub fn get_object_query_within<E: SqlEngine>(
     {
         return Ok(page);
     }
-    if full
-        && query.filter.is_empty()
+    let unfiltered = full && query.filter.is_empty();
+    if unfiltered
+        && cursor.is_none()
         && let TotalState::Counted(kept) = kept_total_within(
             host,
             access,
@@ -982,7 +983,11 @@ pub fn get_object_query_within<E: SqlEngine>(
     let limits = (
         from,
         want,
-        if full { bounds.sorted } else { bounds.scanned },
+        if unfiltered {
+            bounds.sorted
+        } else {
+            bounds.scanned
+        },
         !pending,
     );
     let scan = scan_listed_where(

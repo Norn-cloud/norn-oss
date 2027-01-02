@@ -162,6 +162,7 @@ impl Shelf {
         self.runtime.shrink_memory();
         self.asked.borrow_mut().clear();
         let without_a_scan = QueryBounds {
+            scanned: 0,
             sorted: 0,
             ..QueryBounds::default()
         };
@@ -172,15 +173,10 @@ impl Shelf {
             " LIMIT 1 OFFSET "
         };
         let tried = |(sql, ..): &Statement| sql.contains(ITEM) && sql.contains(marker);
-        let by_id = |(sql, ..): &Statement| {
-            sql.starts_with(r#"SELECT "_id" FROM "o:shelf.Item""#)
-                && sql.contains(r#""_type" IN (SELECT value FROM json_each(?2))"#)
-                && !sql.contains("_scope")
-        };
         let asked = self.asked.borrow();
         Ok(told.iter().all(|(page, _)| page.is_ok())
             && asked.iter().any(tried)
-            && !asked.iter().any(by_id))
+            && !reads_every_record(&asked))
     }
 
     fn same_as_the_scan(&self, tools: Tools, paging: &Paging) -> Result<(), Failure> {
@@ -229,12 +225,25 @@ impl Shelf {
                 };
                 let listed = first_page.get("records").and_then(Value::as_array);
                 let listed = listed.map_or(0, Vec::len);
-                let within = |sorted| move |_| QueryBounds { sorted, ..scan() };
+                let within = |most| {
+                    move |_| QueryBounds {
+                        scanned: most,
+                        sorted: most,
+                        ..scan()
+                    }
+                };
+                self.runtime.shrink_memory();
+                self.asked.borrow_mut().clear();
                 assert_eq!(self.answers(role, &asked, within(listed))?, first);
+                assert!(reads_every_record(&self.asked.take()), "{role} {asked:?}");
                 if let Some(fewer) = listed.checked_sub(1) {
+                    self.runtime.shrink_memory();
                     let over = self.answers(role, &asked, within(fewer))?;
                     let over = over.into_iter().map(|(page, _)| page).collect::<Vec<_>>();
                     assert_eq!(over, [Err(TOO_LARGE.to_owned())], "{role} {asked:?}");
+                    let known = tools == Tools::Shown && asked.filter.is_none();
+                    let read = reads_every_record(&self.asked.take());
+                    assert!(!(known && read), "{role} {asked:?}");
                 }
             }
         }
@@ -285,6 +294,14 @@ fn without_cursor((page, noted): Answer) -> Answer {
     (page, noted)
 }
 
+fn reads_every_record(asked: &[Statement]) -> bool {
+    asked.iter().any(|(sql, ..)| {
+        sql.starts_with(r#"SELECT "_id" FROM "o:shelf.Item""#)
+            && sql.contains(r#""_type" IN (SELECT value FROM json_each(?2))"#)
+            && !sql.contains("_scope")
+    })
+}
+
 fn sizes(asked: &[Statement]) -> Vec<(&str, usize)> {
     asked
         .iter()
@@ -292,7 +309,7 @@ fn sizes(asked: &[Statement]) -> Vec<(&str, usize)> {
         .collect()
 }
 
-fn no_marked_value_is_read(
+fn no_marked_label_is_read(
     path: &Path,
     items: &[Item],
     compared: &[Statement],
@@ -377,7 +394,7 @@ fn hidden_records_stay_unseen(
     }
     assert_eq!(shelf.ways()?, none.ways()?);
     assert!(tools != Tools::Shown || !compared.is_empty());
-    no_marked_value_is_read(&directory.join("same.sqlite"), items, &compared)
+    no_marked_label_is_read(&directory.join("same.sqlite"), items, &compared)
 }
 
 fn narrow(paging: &Paging) -> Paging {
