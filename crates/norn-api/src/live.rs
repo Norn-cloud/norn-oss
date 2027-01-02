@@ -664,6 +664,7 @@ impl LiveReads {
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
                 && latest.tail.is_marked() == answer.tail.is_marked()
+                && latest.keep == answer.keep
             {
                 return Some((Arc::clone(latest), read));
             }
@@ -769,13 +770,27 @@ struct Behind {
     told: bool,
 }
 
+enum Sent {
+    Resumed(Arc<Answer>),
+    Delivered(Arc<Answer>),
+}
+
 struct Subscription {
-    sent: Option<Arc<Answer>>,
+    sent: Option<Sent>,
     seen: u64,
     covers: Option<u64>,
     read_at: u64,
     behind: Option<Behind>,
     line: Pinned,
+}
+
+impl Subscription {
+    const fn delivered(&self) -> bool {
+        match self.sent {
+            Some(Sent::Delivered(_)) => true,
+            Some(Sent::Resumed(_)) | None => false,
+        }
+    }
 }
 
 pub struct LiveSession {
@@ -1043,7 +1058,7 @@ impl LiveSession {
 
     fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
         let own = reads.last_write_of(self.access.actor.as_ref(), cell);
-        let unseen = |held: &Subscription| held.covers < Some(own) || held.sent.is_none();
+        let unseen = |held: &Subscription| held.covers < Some(own) || !held.delivered();
         let mut out = self.refresh_where(reads, cell, unseen);
         if closes(&out) {
             return out;
@@ -1100,12 +1115,16 @@ impl LiveSession {
         };
         let seen = reads.epoch();
         let line = reads.line(question, cell.now_ms());
-        let sent = request.since.filter(|_| self.changes).and_then(|digest| {
-            line.since(&digest).or_else(|| {
-                let (now, _) = reads.answer(&line, cell, Ask::Now)?;
-                Some(now).filter(|now| now.digest == digest)
+        let sent = request
+            .since
+            .filter(|_| self.changes)
+            .and_then(|digest| {
+                line.since(&digest).or_else(|| {
+                    let (now, _) = reads.answer(&line, cell, Ask::Now)?;
+                    Some(now).filter(|now| now.digest == digest)
+                })
             })
-        });
+            .map(Sent::Resumed);
         let mut subscription = Subscription {
             line,
             sent,
@@ -1114,15 +1133,7 @@ impl LiveSession {
             read_at: 0,
             behind: None,
         };
-        let resumed = subscription.sent.is_some();
-        let mut out = self.update((reads, cell), &id, &mut subscription, Ask::Now);
-        if resumed
-            && subscription.behind.is_none()
-            && out.is_empty()
-            && let Some(held) = &subscription.sent
-        {
-            out.push(Outgoing::Message(held.unchanged(&id)));
-        }
+        let out = self.update((reads, cell), &id, &mut subscription, Ask::Now);
         self.subscriptions.insert(id, subscription);
         out
     }
@@ -1150,18 +1161,23 @@ impl LiveSession {
         if answer.ended {
             return vec![ENDED];
         }
-        let sent = subscription.sent.replace(Arc::clone(&answer));
+        let sent = subscription
+            .sent
+            .replace(Sent::Delivered(Arc::clone(&answer)));
         let ops = match &sent {
-            Some(held) if held.digest == answer.digest => {
+            Some(Sent::Delivered(held)) if held.digest == answer.digest => {
                 if !told && (!self.changes || held.keep == answer.keep) {
                     return Vec::new();
                 }
                 Some(answer.unchanged(id))
             }
-            Some(held) if self.changes => reads
+            Some(Sent::Resumed(held)) if self.changes && held.digest == answer.digest => {
+                Some(answer.unchanged(id))
+            }
+            Some(Sent::Delivered(held) | Sent::Resumed(held)) if self.changes => reads
                 .difference(held, &answer)
                 .map(|ops| answer.change(id, &held.digest, ops)),
-            Some(_) | None => None,
+            Some(Sent::Delivered(_) | Sent::Resumed(_)) | None => None,
         };
         vec![Outgoing::Message(
             ops.unwrap_or_else(|| answer.snapshot(id, self.changes)),
@@ -1425,5 +1441,604 @@ impl LiveSession {
             out.extend(self.refresh(reads, cell));
         }
         out
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod laws {
+    use std::cell::RefCell;
+
+    use hegel::generators as gs;
+    use serde_json::{Value, json};
+
+    use super::{
+        CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, MAX_SKIPPED_COMMITS, MOVED_RETRIES,
+        Outgoing, Question, Reply, Rules, SHARED_FOR_MS, SNAPSHOTS_PROTOCOL, TELL_BEHIND_AFTER_MS,
+        Written,
+    };
+    use crate::policy::LocalActor;
+    use crate::refusal::Refusal;
+
+    const SUB_PATH: &str = "/v1/objects/demo.Row?limit=50";
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Warmth {
+        Cold,
+        UnmarkedOnly,
+        DowngradedWithHistory,
+        DowngradedOnly,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum WaitMode {
+        Immediate,
+        TransientBeforeTell,
+        ProlongedAfterTell,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Recovery {
+        RefreshBehind,
+        RefreshLikely,
+        Refresh,
+        RefreshOldest,
+        Pulse,
+        CatchUp,
+    }
+
+    struct ResumeWorld {
+        seq: u64,
+        now_ms: u64,
+        edits: u64,
+        marked: bool,
+        moves: usize,
+    }
+
+    struct ResumeCell(RefCell<ResumeWorld>);
+
+    impl ResumeCell {
+        fn new(edits: u64, marked: bool) -> Self {
+            Self(RefCell::new(ResumeWorld {
+                seq: 1,
+                now_ms: 100,
+                edits,
+                marked,
+                moves: 0,
+            }))
+        }
+
+        fn advance(&self, ms: u64, bump_seq: bool) {
+            let mut world = self.0.borrow_mut();
+            world.now_ms = world.now_ms.saturating_add(ms);
+            if bump_seq {
+                world.seq = world.seq.saturating_add(1);
+            }
+        }
+
+        fn set_moves(&self, moves: usize) {
+            self.0.borrow_mut().moves = moves;
+        }
+
+        fn update_state(&self, edits: u64, marked: bool) {
+            let mut world = self.0.borrow_mut();
+            world.edits = edits;
+            world.marked = marked;
+            world.seq = world.seq.saturating_add(1);
+        }
+    }
+
+    impl LiveCell for ResumeCell {
+        fn now_ms(&self) -> u64 {
+            self.0.borrow().now_ms
+        }
+
+        fn head(&self) -> u64 {
+            self.0.borrow().seq
+        }
+
+        fn rules(&self) -> Rules {
+            Rules {
+                cell: "demo".to_owned(),
+                policy: None,
+                model: Some(1),
+            }
+        }
+
+        fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+            let written = (after..through)
+                .map(|at| {
+                    (
+                        at.saturating_add(1),
+                        Written {
+                            kinds: ["demo.Row".to_owned()].into(),
+                            key: "r0".to_owned(),
+                        },
+                    )
+                })
+                .collect();
+            Some(written)
+        }
+
+        fn ask(&self, _question: &Question) -> Reply {
+            let mut world = self.0.borrow_mut();
+            if let Some(left) = world.moves.checked_sub(1) {
+                world.moves = left;
+                world.seq = world.seq.saturating_add(1);
+                return Reply {
+                    status: 409,
+                    body: json!({ "code": "object.snapshot_moved" }).to_string(),
+                    marked: false,
+                };
+            }
+            let edits = world.edits;
+            let marked = world.marked;
+            drop(world);
+            let body = json!({
+                "total": 1,
+                "records": [{
+                    "id": "r0",
+                    "version": edits,
+                    "values": { "label": format!("v{edits}") }
+                }]
+            })
+            .to_string();
+            Reply {
+                status: 200,
+                body,
+                marked,
+            }
+        }
+
+        fn admits(&self, _actor: Option<&LocalActor>) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn revocation_epoch(&self, _person: &str) -> Option<u64> {
+            Some(0)
+        }
+
+        fn newest_end_of_sign_ins(&self) -> Option<u64> {
+            Some(0)
+        }
+    }
+
+    fn open_session(protocol: &str, cell: &dyn LiveCell) -> LiveSession {
+        let actor = LocalActor::new("ana", vec![]);
+        let admitted = LiveSession::admitted(Some(protocol), Some(actor), cell);
+        assert!(admitted.is_ok(), "session admission failed");
+        admitted.unwrap_or_else(|_| LiveSession::opening(Some(protocol), None))
+    }
+
+    fn messages(out: Vec<Outgoing>) -> Vec<Value> {
+        let mut parsed = Vec::new();
+        for outgoing in out {
+            let text = match outgoing {
+                Outgoing::Message(text) => Some(text),
+                Outgoing::Renew { .. } | Outgoing::Close { .. } => None,
+            };
+            assert!(text.is_some(), "unexpected non-message outgoing frame");
+            if let Some(text) = text {
+                let value = serde_json::from_str::<Value>(&text.to_string());
+                assert!(value.is_ok(), "non-json live message: {text}");
+                if let Ok(value) = value {
+                    parsed.push(value);
+                }
+            }
+        }
+        parsed
+    }
+
+    fn data_frames(frames: &[Value]) -> Vec<&Value> {
+        frames
+            .iter()
+            .filter(|frame| frame.get("digest").and_then(Value::as_str).is_some())
+            .collect()
+    }
+
+    fn has_type(frames: &[Value], kind: &str) -> bool {
+        frames
+            .iter()
+            .any(|frame| frame.get("type").and_then(Value::as_str) == Some(kind))
+    }
+
+    fn subscribe_msg(since: Option<&str>) -> String {
+        match since {
+            Some(digest) => json!({
+                "type": "subscribe",
+                "id": "s",
+                "path": SUB_PATH,
+                "since": digest,
+            })
+            .to_string(),
+            None => json!({
+                "type": "subscribe",
+                "id": "s",
+                "path": SUB_PATH,
+            })
+            .to_string(),
+        }
+    }
+
+    fn prepare_reads(
+        cell: &ResumeCell,
+        warmth: Warmth,
+        final_edits: u64,
+        target_marked: bool,
+    ) -> (LiveReads, String) {
+        let seed_reads = LiveReads::default();
+        let mut initial = open_session(CHANGES_PROTOCOL, cell);
+        let initial_frames = messages(initial.receive(&seed_reads, cell, &subscribe_msg(None)));
+        let initial_data = data_frames(&initial_frames);
+        assert_eq!(initial_data.len(), 1);
+        let cached_digest = initial_data
+            .first()
+            .and_then(|frame| frame.get("digest"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        assert!(cached_digest.is_some());
+        let cached_digest = cached_digest.unwrap_or_default();
+        assert_eq!(
+            initial_data
+                .first()
+                .and_then(|frame| frame.get("keep"))
+                .and_then(Value::as_str),
+            Some("device")
+        );
+        cell.update_state(final_edits, target_marked);
+        seed_reads.committed(cell, None);
+        let reads = match warmth {
+            Warmth::Cold => LiveReads::default(),
+            Warmth::UnmarkedOnly => seed_reads,
+            Warmth::DowngradedWithHistory => {
+                let _ = initial.refresh(&seed_reads, cell);
+                cell.advance(SHARED_FOR_MS, true);
+                seed_reads.committed(cell, None);
+                seed_reads
+            }
+            Warmth::DowngradedOnly => {
+                let fresh_reads = LiveReads::default();
+                let mut primer = open_session(CHANGES_PROTOCOL, cell);
+                let _ = primer.receive(&fresh_reads, cell, &subscribe_msg(None));
+                cell.advance(SHARED_FOR_MS, true);
+                fresh_reads.committed(cell, None);
+                fresh_reads
+            }
+        };
+        (reads, cached_digest)
+    }
+
+    fn recover(
+        session: &mut LiveSession,
+        reads: &LiveReads,
+        cell: &ResumeCell,
+        recovery: Recovery,
+    ) -> Vec<Value> {
+        match recovery {
+            Recovery::RefreshBehind => messages(session.refresh_behind(reads, cell)),
+            Recovery::Refresh => messages(session.refresh(reads, cell)),
+            Recovery::Pulse => messages(session.pulse(reads, cell)),
+            Recovery::CatchUp => {
+                let ask = json!({ "type": "catchUp", "id": "c" }).to_string();
+                messages(session.receive(reads, cell, &ask))
+            }
+            Recovery::RefreshLikely => {
+                for _ in 0..MAX_SKIPPED_COMMITS {
+                    reads.counted();
+                }
+                messages(session.refresh_likely(reads, cell))
+            }
+            Recovery::RefreshOldest => {
+                for _ in 0..MAX_SKIPPED_COMMITS {
+                    reads.counted();
+                }
+                messages(session.refresh_oldest(reads, cell))
+            }
+        }
+    }
+
+    fn assert_delivered_frame(
+        frames: &[Value],
+        cached_digest: &str,
+        expected_keep: &str,
+        body_changed: bool,
+        warmth: Warmth,
+        wait_mode: WaitMode,
+    ) {
+        let data = data_frames(frames);
+        assert_eq!(data.len(), 1, "expected exactly one data frame: {frames:?}");
+        let Some(frame) = data.first() else {
+            return;
+        };
+        assert_eq!(
+            frame.get("keep").and_then(Value::as_str),
+            Some(expected_keep),
+            "retention policy mismatch: {frame}"
+        );
+        let digest = frame.get("digest").and_then(Value::as_str);
+        if body_changed {
+            assert_ne!(digest, Some(cached_digest), "digest should change: {frame}");
+        } else {
+            assert_eq!(digest, Some(cached_digest), "digest should match: {frame}");
+            let cold_behind = warmth == Warmth::Cold && wait_mode != WaitMode::Immediate;
+            if cold_behind {
+                assert_eq!(
+                    frame.get("type").and_then(Value::as_str),
+                    Some("snapshot"),
+                    "cold behind recovery must send snapshot: {frame}"
+                );
+            } else {
+                assert_eq!(
+                    frame.get("type").and_then(Value::as_str),
+                    Some("change"),
+                    "warm resume with same digest must send change: {frame}"
+                );
+                assert_eq!(
+                    frame.get("from").and_then(Value::as_str),
+                    Some(cached_digest),
+                    "change must anchor on cached digest: {frame}"
+                );
+                assert_eq!(
+                    frame.get("ops"),
+                    Some(&json!([])),
+                    "same-digest resume must carry empty ops: {frame}"
+                );
+            }
+        }
+    }
+
+    fn assert_post_delivery(
+        session: &mut LiveSession,
+        reads: &LiveReads,
+        cell: &ResumeCell,
+        final_edits: u64,
+        target_marked: bool,
+    ) {
+        assert_eq!(
+            data_frames(&messages(session.refresh(reads, cell))),
+            Vec::<&Value>::new()
+        );
+        assert_eq!(
+            data_frames(&messages(session.refresh_likely(reads, cell))),
+            Vec::<&Value>::new()
+        );
+        let pulse_frames = messages(session.pulse(reads, cell));
+        assert_eq!(data_frames(&pulse_frames), Vec::<&Value>::new());
+        assert!(has_type(&pulse_frames, "current"));
+
+        let flipped_marked = !target_marked;
+        let flipped_keep = if flipped_marked { "memory" } else { "device" };
+        cell.update_state(final_edits, flipped_marked);
+        reads.committed(cell, None);
+        let flipped = messages(session.refresh(reads, cell));
+        let flipped_data = data_frames(&flipped);
+        assert_eq!(flipped_data.len(), 1);
+        assert_eq!(
+            flipped_data
+                .first()
+                .and_then(|frame| frame.get("keep"))
+                .and_then(Value::as_str),
+            Some(flipped_keep)
+        );
+        assert_eq!(
+            flipped_data.first().and_then(|frame| frame.get("ops")),
+            Some(&json!([]))
+        );
+        assert_eq!(
+            data_frames(&messages(session.refresh(reads, cell))),
+            Vec::<&Value>::new()
+        );
+    }
+
+    #[hegel::test(crate::hegel_cases(200))]
+    fn resume_delivers_retention_downgrade_across_immediate_transient_and_told_behind(
+        tc: hegel::TestCase,
+    ) {
+        let initial_edits = tc.draw(crate::ints(1_u64, 50));
+        let body_changed = tc.draw(crate::ints(0_u8, 3)) == 0;
+        let target_marked = tc.draw(crate::ints(0_u8, 3)) != 0;
+        let warmth = match tc.draw(crate::ints(0_u8, 3)) {
+            0 => Warmth::Cold,
+            1 => Warmth::UnmarkedOnly,
+            2 => Warmth::DowngradedWithHistory,
+            _ => Warmth::DowngradedOnly,
+        };
+        let wait_mode = match tc.draw(crate::ints(0_u8, 2)) {
+            0 => WaitMode::Immediate,
+            1 => WaitMode::TransientBeforeTell,
+            _ => WaitMode::ProlongedAfterTell,
+        };
+        let recovery = match tc.draw(crate::ints(0_u8, 5)) {
+            0 => Recovery::RefreshBehind,
+            1 => Recovery::RefreshLikely,
+            2 => Recovery::Refresh,
+            3 => Recovery::RefreshOldest,
+            4 => Recovery::Pulse,
+            _ => Recovery::CatchUp,
+        };
+        let early_delta = tc.draw(crate::ints(0_u64, TELL_BEHIND_AFTER_MS.saturating_sub(1)));
+        let late_delta = tc.draw(crate::ints(
+            TELL_BEHIND_AFTER_MS,
+            TELL_BEHIND_AFTER_MS.saturating_mul(3),
+        ));
+        let final_edits = initial_edits.saturating_add(u64::from(body_changed));
+        let expected_keep = if target_marked { "memory" } else { "device" };
+
+        let cell = ResumeCell::new(initial_edits, false);
+        let (reads, cached_digest) = prepare_reads(&cell, warmth, final_edits, target_marked);
+        let initial_moves = match wait_mode {
+            WaitMode::Immediate => 0,
+            WaitMode::TransientBeforeTell => MOVED_RETRIES.saturating_mul(2).saturating_add(4),
+            WaitMode::ProlongedAfterTell => MOVED_RETRIES.saturating_mul(4).saturating_add(8),
+        };
+        cell.set_moves(initial_moves);
+
+        let mut session = open_session(CHANGES_PROTOCOL, &cell);
+        let open_frames =
+            messages(session.receive(&reads, &cell, &subscribe_msg(Some(&cached_digest))));
+        let delivery_frames = match wait_mode {
+            WaitMode::Immediate => {
+                assert!(!session.behind());
+                assert!(!has_type(&open_frames, "behind"));
+                open_frames
+            }
+            WaitMode::TransientBeforeTell => {
+                assert!(session.behind());
+                assert_eq!(data_frames(&open_frames), Vec::<&Value>::new());
+                assert!(!has_type(&open_frames, "behind"));
+                cell.advance(early_delta, false);
+                cell.set_moves(0);
+                let recovered = recover(&mut session, &reads, &cell, recovery);
+                assert!(!session.behind());
+                assert!(!has_type(&recovered, "behind"));
+                recovered
+            }
+            WaitMode::ProlongedAfterTell => {
+                assert!(session.behind());
+                assert_eq!(data_frames(&open_frames), Vec::<&Value>::new());
+                cell.advance(late_delta, false);
+                let waiting = if tc.draw(gs::booleans()) {
+                    messages(session.refresh_behind(&reads, &cell))
+                } else {
+                    messages(session.pulse(&reads, &cell))
+                };
+                assert!(session.behind());
+                assert!(has_type(&waiting, "behind"));
+                assert_eq!(data_frames(&waiting), Vec::<&Value>::new());
+                assert!(!has_type(&waiting, "current"));
+                cell.set_moves(0);
+                let recovered = recover(&mut session, &reads, &cell, recovery);
+                assert!(!session.behind());
+                recovered
+            }
+        };
+
+        assert_delivered_frame(
+            &delivery_frames,
+            &cached_digest,
+            expected_keep,
+            body_changed,
+            warmth,
+            wait_mode,
+        );
+        if recovery == Recovery::Pulse && wait_mode != WaitMode::Immediate {
+            assert!(has_type(&delivery_frames, "current"));
+        }
+        if recovery == Recovery::CatchUp && wait_mode != WaitMode::Immediate {
+            assert!(has_type(&delivery_frames, "caughtUp"));
+        }
+        assert_post_delivery(&mut session, &reads, &cell, final_edits, target_marked);
+    }
+
+    #[hegel::test(crate::hegel_cases(100))]
+    fn resume_unchanged_device_preserves_protocol_and_v1_isolation(tc: hegel::TestCase) {
+        let edits = tc.draw(crate::ints(1_u64, 50));
+        let transient_behind = tc.draw(gs::booleans());
+        let early_delta = tc.draw(crate::ints(0_u64, TELL_BEHIND_AFTER_MS.saturating_sub(1)));
+
+        let cell = ResumeCell::new(edits, false);
+        let reads = LiveReads::default();
+        let mut first = open_session(CHANGES_PROTOCOL, &cell);
+        let first_frames = messages(first.receive(&reads, &cell, &subscribe_msg(None)));
+        let cached_digest = data_frames(&first_frames)
+            .first()
+            .and_then(|frame| frame.get("digest"))
+            .and_then(Value::as_str)
+            .map_or_else(String::new, str::to_owned);
+        assert_ne!(cached_digest, "");
+
+        cell.advance(SHARED_FOR_MS, true);
+        reads.committed(&cell, None);
+        if transient_behind {
+            cell.set_moves(MOVED_RETRIES.saturating_add(2));
+        }
+
+        let mut resumed = open_session(CHANGES_PROTOCOL, &cell);
+        let open_frames =
+            messages(resumed.receive(&reads, &cell, &subscribe_msg(Some(&cached_digest))));
+        assert!(has_type(&open_frames, "access"));
+        let delivered = if transient_behind {
+            assert!(resumed.behind());
+            assert_eq!(data_frames(&open_frames), Vec::<&Value>::new());
+            cell.advance(early_delta, false);
+            cell.set_moves(0);
+            messages(resumed.refresh_behind(&reads, &cell))
+        } else {
+            assert!(!resumed.behind());
+            open_frames
+        };
+        let delivered_data = data_frames(&delivered);
+        assert_eq!(delivered_data.len(), 1);
+        assert_eq!(
+            delivered_data
+                .first()
+                .and_then(|frame| frame.get("type"))
+                .and_then(Value::as_str),
+            Some("change")
+        );
+        assert_eq!(
+            delivered_data
+                .first()
+                .and_then(|frame| frame.get("from"))
+                .and_then(Value::as_str),
+            Some(cached_digest.as_str())
+        );
+        assert_eq!(
+            delivered_data
+                .first()
+                .and_then(|frame| frame.get("digest"))
+                .and_then(Value::as_str),
+            Some(cached_digest.as_str())
+        );
+        assert_eq!(
+            delivered_data
+                .first()
+                .and_then(|frame| frame.get("keep"))
+                .and_then(Value::as_str),
+            Some("device")
+        );
+        assert_eq!(
+            delivered_data.first().and_then(|frame| frame.get("ops")),
+            Some(&json!([]))
+        );
+
+        assert_eq!(
+            messages(resumed.refresh(&reads, &cell)),
+            Vec::<Value>::new()
+        );
+        assert_eq!(
+            messages(resumed.refresh_likely(&reads, &cell)),
+            Vec::<Value>::new()
+        );
+        assert_eq!(
+            messages(resumed.refresh_behind(&reads, &cell)),
+            Vec::<Value>::new()
+        );
+        assert_eq!(
+            messages(resumed.refresh_oldest(&reads, &cell)),
+            Vec::<Value>::new()
+        );
+        let pulse = messages(resumed.pulse(&reads, &cell));
+        assert_eq!(pulse.len(), 1);
+        assert!(has_type(&pulse, "current"));
+
+        let mut v1 = open_session(SNAPSHOTS_PROTOCOL, &cell);
+        let v1_open = messages(v1.receive(&reads, &cell, &subscribe_msg(Some(&cached_digest))));
+        assert_eq!(v1_open.len(), 1);
+        assert_eq!(
+            v1_open
+                .first()
+                .and_then(|frame| frame.get("type"))
+                .and_then(Value::as_str),
+            Some("snapshot")
+        );
+        assert!(
+            v1_open
+                .first()
+                .and_then(|frame| frame.get("keep"))
+                .is_none()
+        );
+        cell.update_state(edits, true);
+        reads.committed(&cell, None);
+        assert_eq!(messages(v1.refresh(&reads, &cell)), Vec::<Value>::new());
     }
 }
