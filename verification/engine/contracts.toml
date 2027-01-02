@@ -384,6 +384,7 @@ sources = [
     "crates/norn-cell/src/store/held_texts.rs",
     "crates/norn-cell/src/store/marking_changes.rs",
     "crates/norn-cell/src/system.rs",
+    "crates/norn-cell/src/transparency.rs",
     "crates/norn-cell/src/write.rs",
 ]
 units = [
@@ -401,7 +402,7 @@ units = [
     "spock:prove:tallies",
     "spock:traces",
 ]
-gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, and recovery correspondence"
+gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the content of the kept receipt peaks, and recovery correspondence"
 
 [layers.durable.callers]
 "crates/norn-cell-rivet/src/fork_core.rs#advance" = ["crates/norn-cell-rivet/src/fork_registry.rs::next"]
@@ -1340,6 +1341,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-cell/src/transparency.rs::kept -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell-rivet/src/actor.rs::dispatch_on_slot -> tracing::warn!"]
 layer = "delivery"

@@ -45,13 +45,12 @@ macro_rules! hash_text {
 
 pub(crate) const JOINED_HASH: &str = hash_text!("fv");
 
-pub(crate) const DDL: [&str; 7] = [
+pub(crate) const DDL: [&str; 6] = [
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_name" ("name" BLOB NOT NULL, "subject" INTEGER NOT NULL, PRIMARY KEY ("name", "subject")) WITHOUT ROWID"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_root" ("id" INTEGER NOT NULL PRIMARY KEY, "name" TEXT NOT NULL UNIQUE)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_kind" ("id" INTEGER NOT NULL PRIMARY KEY, "object_type" TEXT NOT NULL, "lineage" TEXT NOT NULL, "model" TEXT NOT NULL, "scope" TEXT NOT NULL, "fields" TEXT NOT NULL, UNIQUE ("object_type", "lineage", "model", "scope", "fields"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_row" ("row" INTEGER NOT NULL PRIMARY KEY, "subject" INTEGER NOT NULL, "version" INTEGER NOT NULL, "kind" INTEGER NOT NULL, "root" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "place" INTEGER, "charge" INTEGER NOT NULL, "hash" BLOB NOT NULL, "rest" TEXT)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_saved_row/version" ON "_norn_saved_row" ("subject", "version")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_saved_row/commit" ON "_norn_saved_row" ("subject", "commit_seq")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_saved_row/root" ON "_norn_saved_row" ("root", "commit_seq", "subject")"#,
 ];
 

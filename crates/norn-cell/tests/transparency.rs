@@ -79,4 +79,27 @@ fn check_proofs(id: &str) {
     let reopened = open();
     assert_eq!(reopened.transparency_checkpoint().expect("reopen cp"), new);
     assert!(reopened.transparency_inclusion(0).expect("q").is_some());
+    drop(reopened);
+
+    for (key, damage) in [
+        ("none", "x''"),
+        ("short", "zeroblob(31)"),
+        ("text", "'peaks'"),
+        ("other", "zeroblob(length(peaks))"),
+    ] {
+        let raw = rusqlite::Connection::open(&path).expect("raw");
+        let sql = format!("UPDATE _norn_clock SET peaks = {damage}");
+        assert_eq!(raw.execute(&sql, []).expect("damage"), 1);
+        drop(raw);
+        let mut store = open();
+        store.commit(&batch(key)).expect("a save after damage");
+        let now = store.transparency_checkpoint().expect("cp");
+        let commits = now.num_leaves();
+        let kept = crate::transparency::kept(&store.conn, commits).expect("peaks");
+        assert!(kept.is_some_and(|kept| kept.root_digest() == now.as_bytes()));
+        assert!(store.checked_history().expect("history").is_some(), "{key}");
+        let proof = store.transparency_consistency(new.num_leaves());
+        let proof = proof.expect("q").expect("cons");
+        assert!(now.verify_consistency(&new, &proof).is_ok(), "{key}");
+    }
 }
