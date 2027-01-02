@@ -426,6 +426,21 @@ pub fn serialize_json_verbatim<T: Serialize + ?Sized>(
 pub fn canonical_json_exact_of<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<Vec<u8>, CanonicalJsonError> {
+    if let Some(bytes) = direct::stream_exact_to_vec(value) {
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            canonical_json_exact_of_text(value).as_deref(),
+            Ok(bytes.as_slice()),
+            "the direct exact encoding differs from the text path"
+        );
+        return Ok(bytes);
+    }
+    canonical_json_exact_of_text(value)
+}
+
+fn canonical_json_exact_of_text<T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<Vec<u8>, CanonicalJsonError> {
     let bytes = serialize_json_verbatim(value)?;
     let tree = parse_json_tokens(&bytes)?;
     let mut output = String::with_capacity(bytes.len());
@@ -1693,7 +1708,10 @@ mod direct_equivalence {
     use serde::ser::SerializeMap as _;
     use serde_json::Value;
 
-    use super::{canonical_json_of, canonical_json_of_text, direct, domain_hash_hex};
+    use super::{
+        canonical_json_exact_of, canonical_json_exact_of_text, canonical_json_of,
+        canonical_json_of_text, direct, domain_hash_hex,
+    };
 
     fn agrees<T: Serialize + ?Sized>(value: &T) -> bool {
         let text = canonical_json_of_text(value);
@@ -1708,6 +1726,20 @@ mod direct_equivalence {
 
     fn accepted<T: Serialize + ?Sized>(value: &T) -> bool {
         direct::stream_to_vec(value).is_some()
+    }
+
+    fn exact_agrees<T: Serialize + ?Sized>(value: &T) -> bool {
+        let text = canonical_json_exact_of_text(value);
+        let public = canonical_json_exact_of(value);
+        if let Some(bytes) = direct::stream_exact_to_vec(value) {
+            text.as_deref() == Ok(bytes.as_slice()) && public.as_deref() == Ok(bytes.as_slice())
+        } else {
+            public == text
+        }
+    }
+
+    fn exact_accepted<T: Serialize + ?Sized>(value: &T) -> bool {
+        direct::stream_exact_to_vec(value).is_some()
     }
 
     #[derive(Serialize)]
@@ -1917,6 +1949,200 @@ mod direct_equivalence {
         })
         .settings(norn_testkit::hegel_settings(2_000))
         .run();
+    }
+
+    #[derive(Serialize)]
+    struct DepthChain {
+        z_level: usize,
+        a_next: Option<Box<DepthChain>>,
+    }
+
+    #[derive(Serialize)]
+    struct MixedContainer {
+        z_empty_map: BTreeMap<String, u8>,
+        m_empty_arr: Vec<u8>,
+        k_items: Vec<Vec<Kind>>,
+        g_pair: (BTreeMap<String, u8>, BTreeMap<String, u8>),
+        c_raw: Box<serde_json::value::RawValue>,
+        a_child: Option<Box<MixedContainer>>,
+    }
+
+    #[derive(Serialize)]
+    struct RawHolder {
+        z_id: u64,
+        a_raw: Box<serde_json::value::RawValue>,
+    }
+
+    #[derive(Serialize)]
+    struct DeepDuplicate {
+        z_level: usize,
+        a_inner: DeepDuplicateInner,
+    }
+
+    #[derive(Serialize)]
+    enum DeepDuplicateInner {
+        Next(Box<DeepDuplicate>),
+        Dup(Repeated),
+    }
+
+    fn build_chain(depth: usize) -> DepthChain {
+        let mut node = DepthChain {
+            z_level: depth,
+            a_next: None,
+        };
+        for level in (1..depth).rev() {
+            node = DepthChain {
+                z_level: level,
+                a_next: Some(Box::new(node)),
+            };
+        }
+        node
+    }
+
+    fn build_mixed(depth: usize) -> MixedContainer {
+        let mut first_map = BTreeMap::new();
+        first_map.insert("b".to_owned(), 2);
+        first_map.insert("a".to_owned(), 1);
+        let mut second_map = BTreeMap::new();
+        second_map.insert("d".to_owned(), 4);
+        second_map.insert("c".to_owned(), 3);
+        let raw = serde_json::value::RawValue::from_string("1.50e+2".to_owned()).unwrap();
+        let child = if depth > 1 {
+            Some(Box::new(build_mixed(depth.saturating_sub(1))))
+        } else {
+            None
+        };
+        MixedContainer {
+            z_empty_map: BTreeMap::new(),
+            m_empty_arr: Vec::new(),
+            k_items: vec![
+                vec![
+                    Kind::Unit,
+                    Kind::Newtype("e\u{301}".to_owned()),
+                    Kind::Tuple(7, true),
+                    Kind::Struct { at: 99 },
+                ],
+                vec![Kind::Struct { at: 1 }, Kind::Unit],
+            ],
+            g_pair: (first_map, second_map),
+            c_raw: raw,
+            a_child: child,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn exact_direct_path_agrees_with_text_path() {
+        let non_nfc: BTreeMap<&str, u8> = [("\u{e9}", 1), ("e\u{301}", 2)].into_iter().collect();
+        assert!(exact_accepted(&non_nfc) && exact_agrees(&non_nfc));
+        assert!(canonical_json_of(&non_nfc).is_err());
+        assert_eq!(
+            canonical_json_exact_of(&non_nfc).unwrap(),
+            "{\"e\u{301}\":2,\"\u{e9}\":1}".as_bytes()
+        );
+        for ch in ['\u{212B}', '\u{2126}', 'a', '\n', '"'] {
+            assert!(exact_accepted(&ch) && exact_agrees(&ch));
+        }
+        for flt in [
+            0.0_f64,
+            -0.0_f64,
+            1.0_f64,
+            1e20_f64,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(exact_accepted(&flt) && exact_agrees(&flt));
+        }
+        assert!(direct::stream_exact_to_vec(&Repeated).is_none());
+        assert!(canonical_json_exact_of(&Repeated).is_err());
+
+        Hegel::new(|tc| {
+            let count = tc.draw(gs::integers::<u8>().max_value(3));
+            let record = Record {
+                commit_seq: tc.draw(gs::integers::<u64>()),
+                name: tc.draw(gs::optional(strings())),
+                skipped: tc.draw(gs::optional(gs::integers::<u8>())),
+                tags: tc.draw(gs::vecs(gs::characters()).max_size(3)),
+                kind: kind(&tc),
+                nested: (0..count).map(|at| (format!("k{at}"), kind(&tc))).collect(),
+                unit: (),
+                signed: tc.draw(gs::integers::<i128>()),
+                ratio: f64::from_bits(tc.draw(gs::integers::<u64>())),
+                small: f32::from_bits(tc.draw(gs::integers::<u32>())),
+            };
+            assert!(exact_accepted(&record) && exact_agrees(&record));
+            let value = tc.draw(json_values());
+            assert!(exact_agrees(&value));
+            let exponent = tc.draw(gs::integers::<i8>().min_value(-20).max_value(20));
+            let literal = format!("  -{}.00E{exponent:+} ", record.commit_seq);
+            let raw_num = serde_json::value::RawValue::from_string(literal).unwrap();
+            assert!(exact_accepted(&raw_num) && exact_agrees(&raw_num));
+            let raw_str =
+                serde_json::value::RawValue::from_string("\"a\\u0062e\\u0301\"".to_owned())
+                    .unwrap();
+            assert!(exact_accepted(&raw_str) && exact_agrees(&raw_str));
+        })
+        .settings(norn_testkit::hegel_settings(512))
+        .run();
+    }
+
+    #[test]
+    fn arena_nested_maps_and_raw_value_declines_agree() {
+        crate::check_property(1_usize..=70, |depth| {
+            let chain = build_chain(depth);
+            assert_eq!(accepted(&chain), depth <= 64);
+            assert_eq!(exact_accepted(&chain), depth <= 64);
+            assert!(agrees(&chain));
+            assert!(exact_agrees(&chain));
+        });
+
+        crate::check_property(1_usize..=12, |depth| {
+            let mixed = build_mixed(depth);
+            assert!(accepted(&mixed) && agrees(&mixed));
+            assert!(exact_accepted(&mixed) && exact_agrees(&mixed));
+        });
+
+        let mut dup = DeepDuplicate {
+            z_level: 0,
+            a_inner: DeepDuplicateInner::Dup(Repeated),
+        };
+        for level in 1_usize..=16 {
+            dup = DeepDuplicate {
+                z_level: level,
+                a_inner: DeepDuplicateInner::Next(Box::new(dup)),
+            };
+        }
+        assert!(direct::stream_to_vec(&dup).is_none());
+        assert!(direct::stream_exact_to_vec(&dup).is_none());
+        assert!(matches!(
+            canonical_json_of(&dup),
+            Err(super::CanonicalJsonError::DuplicateKey { .. })
+        ));
+        assert!(matches!(
+            canonical_json_exact_of(&dup),
+            Err(super::CanonicalJsonError::DuplicateKey { .. })
+        ));
+
+        crate::check_property(
+            [
+                "{\"b\":1,\"a\":2}",
+                "  \n\t {\"b\":1,\"a\":2}",
+                "[1,2,3]",
+                "\r\n [{\"z\":1,\"a\":2}]",
+            ],
+            |raw_text| {
+                let raw = serde_json::value::RawValue::from_string(raw_text.to_owned()).unwrap();
+                let holder = RawHolder {
+                    z_id: 42,
+                    a_raw: raw,
+                };
+                assert!(direct::stream_to_vec(&holder).is_none());
+                assert!(direct::stream_exact_to_vec(&holder).is_none());
+                assert!(agrees(&holder));
+                assert!(exact_agrees(&holder));
+            },
+        );
     }
 }
 

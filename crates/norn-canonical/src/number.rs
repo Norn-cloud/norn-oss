@@ -20,6 +20,14 @@ impl JsonNumber {
                 value: literal.to_owned(),
                 offset: 0,
             })?;
+        if is_integer_literal {
+            if let Ok(integer) = literal.parse::<u64>() {
+                return Ok(Self::from_non_negative(integer));
+            }
+            if let Ok(integer) = literal.parse::<i64>() {
+                return Ok(Self::from_negative(integer));
+            }
+        }
         let value = serde_json::from_str::<f64>(literal)
             .ok()
             .filter(|value| value.is_finite())
@@ -27,23 +35,6 @@ impl JsonNumber {
                 value: literal.to_owned(),
                 offset: 0,
             })?;
-        if is_integer_literal {
-            if let Ok(integer) = literal.parse::<u64>() {
-                return Ok(Self {
-                    kind: JsonNumberKind::NonNegativeInteger(integer),
-                    value,
-                });
-            }
-            if let Ok(integer) = literal.parse::<i64>() {
-                if integer == 0 {
-                    return Ok(Self::from_non_negative(0));
-                }
-                return Ok(Self {
-                    kind: JsonNumberKind::NegativeInteger(integer),
-                    value,
-                });
-            }
-        }
         Ok(Self::from_float(value))
     }
 
@@ -141,30 +132,49 @@ fn serde_json_keeps_literals() -> bool {
     })
 }
 
+const F64_EXP_BIAS: u64 = 1023;
+const F64_SIGN_BIT: u64 = 0x8000_0000_0000_0000;
+const F64_MANTISSA_BITS: u32 = 52;
+const F64_MANTISSA_MASK: u64 = 0x000F_FFFF_FFFF_FFFF;
+
+#[inline]
+fn u64_to_f64_bits(value: u64) -> u64 {
+    if value == 0 {
+        return 0;
+    }
+    let msb = 63_u32.saturating_sub(value.leading_zeros());
+    let biased_exp = F64_EXP_BIAS.saturating_add(u64::from(msb));
+    if msb <= F64_MANTISSA_BITS {
+        let shift = F64_MANTISSA_BITS.saturating_sub(msb);
+        let mantissa = value.wrapping_shl(shift) & F64_MANTISSA_MASK;
+        return biased_exp.wrapping_shl(F64_MANTISSA_BITS) | mantissa;
+    }
+    let shift = msb.saturating_sub(F64_MANTISSA_BITS);
+    let shifted = value.wrapping_shr(shift);
+    let half = 1_u64.wrapping_shl(shift.saturating_sub(1));
+    let low_mask = 1_u64.wrapping_shl(shift).saturating_sub(1);
+    let rem = value & low_mask;
+    let round_up = rem > half || (rem == half && (shifted & 1) != 0);
+    let rounded = shifted.saturating_add(u64::from(round_up));
+    biased_exp
+        .saturating_sub(1)
+        .wrapping_shl(F64_MANTISSA_BITS)
+        .saturating_add(rounded)
+}
+
+#[inline]
 fn u64_as_f64(value: u64) -> f64 {
-    if let Ok(small) = u32::try_from(value) {
-        return f64::from(small);
-    }
-    integer_as_f64_display(value)
+    f64::from_bits(u64_to_f64_bits(value))
 }
 
+#[inline]
 fn i64_as_f64(value: i64) -> f64 {
-    if let Ok(small) = i32::try_from(value) {
-        return f64::from(small);
+    let bits = u64_to_f64_bits(value.unsigned_abs());
+    if value < 0 {
+        f64::from_bits(bits | F64_SIGN_BIT)
+    } else {
+        f64::from_bits(bits)
     }
-    integer_as_f64_display(value)
-}
-
-fn integer_as_f64_display(value: impl std::fmt::Display) -> f64 {
-    let mut buf = [0_u8; 24];
-    let mut cursor = std::io::Cursor::new(buf.as_mut_slice());
-    if std::io::Write::write_fmt(&mut cursor, format_args!("{value}")).is_err() {
-        return 0.0;
-    }
-    let len = usize::try_from(cursor.position()).unwrap_or(0);
-    buf.get(..len)
-        .and_then(|bytes| serde_json::from_slice::<f64>(bytes).ok())
-        .unwrap_or(0.0)
 }
 
 fn json_number_shape(literal: &str) -> Option<bool> {
@@ -614,6 +624,156 @@ mod tests {
             let expected = finite && !literal.contains(' ');
             assert_eq!(JsonNumber::parse_literal(&literal).is_ok(), expected);
         })
+        .run();
+    }
+
+    fn serde_f64_bits(text: &str) -> u64 {
+        serde_json::from_slice::<f64>(text.as_bytes())
+            .expect("finite f64")
+            .to_bits()
+    }
+
+    #[test]
+    fn u64_and_i64_to_f64_match_serde_json_at_boundaries() {
+        let mut u64_cases = vec![
+            0_u64,
+            1,
+            2,
+            3,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX).saturating_add(1),
+            1_700_000_000_000,
+            1_735_828_200_000,
+            4_102_444_800_000,
+            u64::MAX.saturating_sub(1),
+            u64::MAX,
+        ];
+        for bit in 0_u32..64 {
+            let power = 1_u64.wrapping_shl(bit);
+            u64_cases.push(power.saturating_sub(1));
+            u64_cases.push(power);
+            u64_cases.push(power.saturating_add(1));
+            u64_cases.push(power.saturating_add(2));
+            u64_cases.push(power.saturating_add(3));
+        }
+        for msb in 53_u32..=63 {
+            let shift = msb.saturating_sub(52);
+            let step = 1_u64.wrapping_shl(shift);
+            let half = 1_u64.wrapping_shl(shift.saturating_sub(1));
+            let even_base = 1_u64.wrapping_shl(msb);
+            let odd_base = even_base | step;
+            for base in [even_base, odd_base] {
+                let tie = base.saturating_add(half);
+                u64_cases.push(tie.saturating_sub(1));
+                u64_cases.push(tie);
+                u64_cases.push(tie.saturating_add(1));
+            }
+            let top = u64::MAX.wrapping_shr(63_u32.saturating_sub(msb));
+            let top_tie = top.saturating_sub(half);
+            u64_cases.push(top_tie.saturating_sub(1));
+            u64_cases.push(top_tie);
+            u64_cases.push(top_tie.saturating_add(1));
+            u64_cases.push(top);
+        }
+
+        crate::check_property(u64_cases.iter().copied(), |value| {
+            let text = value.to_string();
+            let expected = serde_f64_bits(&text);
+            assert_eq!(super::u64_as_f64(value).to_bits(), expected, "u64={value}");
+            let from_serde =
+                JsonNumber::from_serde(&serde_json::Number::from(value)).expect("serde u64");
+            assert_eq!(from_serde.as_f64().to_bits(), expected, "serde u64={value}");
+            assert_eq!(from_serde.kind(), JsonNumberKind::NonNegativeInteger(value));
+            let parsed = JsonNumber::parse_literal(&text).expect("parse u64");
+            assert_eq!(parsed.as_f64().to_bits(), expected, "parse u64={value}");
+            assert_eq!(parsed.kind(), JsonNumberKind::NonNegativeInteger(value));
+        });
+
+        let mut i64_cases = vec![
+            0_i64,
+            1,
+            -1,
+            i64::from(i32::MIN),
+            i64::from(i32::MAX),
+            -1_700_000_000_000,
+            -1_735_828_200_000,
+            i64::MIN,
+            i64::MIN.saturating_add(1),
+            i64::MIN.saturating_add(512),
+            i64::MIN.saturating_add(1024),
+            i64::MIN.saturating_add(1025),
+            i64::MAX.saturating_sub(1),
+            i64::MAX,
+        ];
+        for value in u64_cases {
+            if let Ok(signed) = i64::try_from(value) {
+                i64_cases.push(signed);
+                i64_cases.push(signed.saturating_neg());
+            }
+        }
+
+        crate::check_property(i64_cases, |value| {
+            let text = value.to_string();
+            let expected = serde_f64_bits(&text);
+            assert_eq!(super::i64_as_f64(value).to_bits(), expected, "i64={value}");
+            let from_serde =
+                JsonNumber::from_serde(&serde_json::Number::from(value)).expect("serde i64");
+            assert_eq!(from_serde.as_f64().to_bits(), expected, "serde i64={value}");
+            let parsed = JsonNumber::parse_literal(&text).expect("parse i64");
+            assert_eq!(parsed.as_f64().to_bits(), expected, "parse i64={value}");
+        });
+
+        let neg_zero = JsonNumber::parse_literal("-0").expect("neg zero");
+        assert_eq!(neg_zero.kind(), JsonNumberKind::NonNegativeInteger(0));
+        assert_eq!(neg_zero.as_f64().to_bits(), 0_u64);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn u64_and_i64_to_f64_match_serde_json_on_hegel_integers() {
+        use norn_testkit::hegel::{Hegel, generators as gs};
+        Hegel::new(|tc| {
+            let u = tc.draw(gs::integers::<u64>());
+            let u_text = u.to_string();
+            let u_expected = serde_f64_bits(&u_text);
+            assert_eq!(super::u64_as_f64(u).to_bits(), u_expected);
+            assert_eq!(
+                JsonNumber::from_serde(&serde_json::Number::from(u))
+                    .expect("serde u64")
+                    .as_f64()
+                    .to_bits(),
+                u_expected
+            );
+            assert_eq!(
+                JsonNumber::parse_literal(&u_text)
+                    .expect("parse u64")
+                    .as_f64()
+                    .to_bits(),
+                u_expected
+            );
+
+            let i = tc.draw(gs::integers::<i64>());
+            let i_text = i.to_string();
+            let i_expected = serde_f64_bits(&i_text);
+            assert_eq!(super::i64_as_f64(i).to_bits(), i_expected);
+            assert_eq!(
+                JsonNumber::from_serde(&serde_json::Number::from(i))
+                    .expect("serde i64")
+                    .as_f64()
+                    .to_bits(),
+                i_expected
+            );
+
+            let msb = tc.draw(gs::integers::<u32>().min_value(53).max_value(63));
+            let shift = msb.saturating_sub(52);
+            let low_mask = 1_u64.wrapping_shl(shift).saturating_sub(1);
+            let hi = tc.draw(gs::integers::<u64>()) & 0x001F_FFFF_FFFF_FFFF;
+            let lo = tc.draw(gs::integers::<u64>()) & low_mask;
+            let candidate = 1_u64.wrapping_shl(msb) | hi.wrapping_shl(shift) | lo;
+            let cand_expected = serde_f64_bits(&candidate.to_string());
+            assert_eq!(super::u64_as_f64(candidate).to_bits(), cand_expected);
+        })
+        .settings(norn_testkit::hegel_settings(2_000))
         .run();
     }
 }

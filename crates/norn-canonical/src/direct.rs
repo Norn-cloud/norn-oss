@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde::ser::{self, Impossible};
 use sha2::{Digest, Sha256};
 
-use crate::byte_len::CanonicalSink;
+use crate::byte_len::{ByteCounter, CanonicalSink};
 use crate::{
     JsonValue, charge_number_bytes, is_canonical_number, is_nfc, nfc_borrowed,
     normalize_number_cow, parse_json_tokens, write_string, write_string_raw,
@@ -13,6 +13,8 @@ use crate::{
 pub(crate) const RAW_VALUE: &str = "$serde_json::private::RawValue";
 
 const MAX_DEPTH: usize = 64;
+
+const MAX_RESERVE_HINT: usize = 256;
 
 pub(crate) fn format_u128(mut value: u128, buf: &mut [u8; 40]) -> &str {
     let mut pos = buf.len();
@@ -169,6 +171,21 @@ impl CanonicalSink for Sha256Sink {
     }
 }
 
+pub(crate) trait StreamSink: CanonicalSink {
+    fn reserve_hint(&mut self, _additional: usize) {}
+}
+
+impl StreamSink for String {
+    #[inline]
+    fn reserve_hint(&mut self, additional: usize) {
+        self.reserve(additional);
+    }
+}
+
+impl StreamSink for Sha256Sink {}
+
+impl StreamSink for ByteCounter {}
+
 #[derive(Debug)]
 pub(crate) struct Declined;
 
@@ -189,61 +206,319 @@ impl ser::Error for Declined {
 type Result<T> = std::result::Result<T, Declined>;
 
 #[derive(Clone, Copy)]
-enum KeyRepr {
-    Static(&'static str),
-    Span(usize, usize),
+struct Span {
+    start: u32,
+    end: u32,
+}
+
+impl Span {
+    #[inline]
+    fn try_new(start: usize, end: usize) -> Result<Self> {
+        let start = u32::try_from(start).map_err(|_error| Declined)?;
+        let end = u32::try_from(end).map_err(|_error| Declined)?;
+        Ok(Self { start, end })
+    }
+
+    #[inline]
+    fn range(self) -> std::ops::Range<usize> {
+        usize::try_from(self.start).unwrap_or(0)..usize::try_from(self.end).unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Copy)]
-struct BufferedEntry {
+enum KeyRepr {
+    Static(&'static str),
+    Span(Span),
+}
+
+#[derive(Clone, Copy)]
+enum ValRepr {
+    Span(Span),
+    Map(Span),
+    Chunks(Span),
+}
+
+#[derive(Clone, Copy)]
+enum Chunk {
+    Span(Span),
+    Map(Span),
+}
+
+#[derive(Clone, Copy)]
+struct MapEntry {
     key: KeyRepr,
-    val_start: usize,
-    val_end: usize,
+    val: ValRepr,
 }
 
 #[derive(Default)]
 struct StreamState {
     depth: usize,
     number_bytes: usize,
-    buf_pool: Vec<String>,
-    entry_pool: Vec<Vec<BufferedEntry>>,
+    span_start: usize,
+    arena: String,
+    entry_stack: Vec<MapEntry>,
+    final_entries: Vec<MapEntry>,
+    chunk_stack: Vec<Chunk>,
+    final_chunks: Vec<Chunk>,
 }
 
 impl StreamState {
-    fn pop_buf(&mut self) -> String {
-        let mut buf = self.buf_pool.pop().unwrap_or_default();
-        buf.clear();
-        buf
-    }
-
-    fn push_buf(&mut self, mut buf: String) {
-        buf.clear();
-        self.buf_pool.push(buf);
-    }
-
-    fn pop_entries(&mut self, hint: usize) -> Vec<BufferedEntry> {
-        let mut entries = self.entry_pool.pop().unwrap_or_default();
-        entries.clear();
-        if entries.capacity() < hint {
-            entries.reserve(hint.saturating_sub(entries.len()));
+    #[inline]
+    fn flush_pending_span(&mut self) -> Result<()> {
+        let end = self.arena.len();
+        if end > self.span_start {
+            self.chunk_stack
+                .push(Chunk::Span(Span::try_new(self.span_start, end)?));
+            self.span_start = end;
         }
-        entries
+        Ok(())
     }
 
-    fn push_entries(&mut self, mut entries: Vec<BufferedEntry>) {
-        entries.clear();
-        self.entry_pool.push(entries);
+    fn clear_buffers(&mut self) {
+        self.span_start = 0;
+        self.arena.clear();
+        self.entry_stack.clear();
+        self.final_entries.clear();
+        self.chunk_stack.clear();
+        self.final_chunks.clear();
     }
 }
 
-pub(crate) fn stream_into<S: CanonicalSink, T: Serialize + ?Sized>(
-    value: &T,
+trait StreamTarget {
+    const IS_ARENA: bool;
+    fn push_char(&mut self, arena: &mut String, ch: char);
+    fn push_str(&mut self, arena: &mut String, text: &str);
+    fn write_str_val<const EXACT: bool>(&mut self, arena: &mut String, value: &str);
+    fn finish_map(&mut self, state: &mut StreamState, entry_base: usize) -> Result<()>;
+}
+
+struct DirectSink<'a, S: StreamSink>(&'a mut S);
+
+impl<S: StreamSink> StreamTarget for DirectSink<'_, S> {
+    const IS_ARENA: bool = false;
+
+    #[inline]
+    fn push_char(&mut self, _arena: &mut String, ch: char) {
+        self.0.push_char(ch);
+    }
+
+    #[inline]
+    fn push_str(&mut self, _arena: &mut String, text: &str) {
+        self.0.push_str(text);
+    }
+
+    #[inline]
+    fn write_str_val<const EXACT: bool>(&mut self, _arena: &mut String, value: &str) {
+        if EXACT {
+            write_string_raw(value, self.0);
+        } else {
+            write_string(value, self.0);
+        }
+    }
+
+    fn finish_map(&mut self, state: &mut StreamState, entry_base: usize) -> Result<()> {
+        let total_entries = state
+            .final_entries
+            .len()
+            .saturating_add(state.entry_stack.len().saturating_sub(entry_base));
+        self.0.reserve_hint(
+            state
+                .arena
+                .len()
+                .saturating_add(total_entries.saturating_mul(16)),
+        );
+        if let Some(entries) = state.entry_stack.get(entry_base..) {
+            write_entries_to_sink(entries, state, self.0);
+        }
+        state.clear_buffers();
+        Ok(())
+    }
+}
+
+struct ArenaTarget;
+
+impl StreamTarget for ArenaTarget {
+    const IS_ARENA: bool = true;
+
+    #[inline]
+    fn push_char(&mut self, arena: &mut String, ch: char) {
+        arena.push_char(ch);
+    }
+
+    #[inline]
+    fn push_str(&mut self, arena: &mut String, text: &str) {
+        arena.push_str(text);
+    }
+
+    #[inline]
+    fn write_str_val<const EXACT: bool>(&mut self, arena: &mut String, value: &str) {
+        if EXACT {
+            write_string_raw(value, arena);
+        } else {
+            write_string(value, arena);
+        }
+    }
+
+    fn finish_map(&mut self, state: &mut StreamState, entry_base: usize) -> Result<()> {
+        let start = state.final_entries.len();
+        if let Some(entries) = state.entry_stack.get(entry_base..) {
+            state.final_entries.extend_from_slice(entries);
+        }
+        state.entry_stack.truncate(entry_base);
+        let end = state.final_entries.len();
+        state
+            .chunk_stack
+            .push(Chunk::Map(Span::try_new(start, end)?));
+        state.span_start = state.arena.len();
+        Ok(())
+    }
+}
+
+#[inline]
+fn key_slice(arena: &str, key: KeyRepr) -> &str {
+    match key {
+        KeyRepr::Static(text) => text,
+        KeyRepr::Span(span) => arena.get(span.range()).unwrap_or(""),
+    }
+}
+
+#[inline]
+fn push_key_str<const EXACT: bool>(arena: &mut String, text: &str) -> Result<KeyRepr> {
+    let start = arena.len();
+    if EXACT {
+        arena.push_str(text);
+    } else {
+        let normalized = nfc_borrowed(text);
+        arena.push_str(&normalized);
+    }
+    Ok(KeyRepr::Span(Span::try_new(start, arena.len())?))
+}
+
+#[inline]
+fn push_static_key<const EXACT: bool>(arena: &mut String, key: &'static str) -> Result<KeyRepr> {
+    if EXACT || is_nfc(key) {
+        Ok(KeyRepr::Static(key))
+    } else {
+        push_key_str::<EXACT>(arena, key)
+    }
+}
+
+fn write_entries_to_sink<S: CanonicalSink>(
+    entries: &[MapEntry],
+    state: &StreamState,
     sink: &mut S,
-) -> bool {
+) {
+    sink.push_char('{');
+    let arena = state.arena.as_str();
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx != 0 {
+            sink.push_char(',');
+        }
+        write_string_raw(key_slice(arena, entry.key), sink);
+        sink.push_char(':');
+        write_val_to_sink(entry.val, state, sink);
+    }
+    sink.push_char('}');
+}
+
+fn write_val_to_sink<S: CanonicalSink>(val: ValRepr, state: &StreamState, sink: &mut S) {
+    match val {
+        ValRepr::Span(span) => {
+            if let Some(slice) = state.arena.get(span.range()) {
+                sink.push_str(slice);
+            }
+        }
+        ValRepr::Map(span) => {
+            if let Some(entries) = state.final_entries.get(span.range()) {
+                write_entries_to_sink(entries, state, sink);
+            }
+        }
+        ValRepr::Chunks(span) => {
+            if let Some(chunks) = state.final_chunks.get(span.range()) {
+                for chunk in chunks {
+                    match *chunk {
+                        Chunk::Span(span) => {
+                            if let Some(slice) = state.arena.get(span.range()) {
+                                sink.push_str(slice);
+                            }
+                        }
+                        Chunk::Map(span) => {
+                            if let Some(entries) = state.final_entries.get(span.range()) {
+                                write_entries_to_sink(entries, state, sink);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sort_and_check_entries(state: &mut StreamState, entry_base: usize) -> Result<()> {
+    let Some(entries) = state.entry_stack.get_mut(entry_base..) else {
+        return Err(Declined);
+    };
+    let arena = state.arena.as_str();
+    let strictly_sorted = entries.windows(2).all(|pair| {
+        matches!(pair, [left, right] if key_slice(arena, left.key) < key_slice(arena, right.key))
+    });
+    if !strictly_sorted {
+        entries.sort_unstable_by(|left, right| {
+            key_slice(arena, left.key).cmp(key_slice(arena, right.key))
+        });
+        if entries.windows(2).any(|pair| {
+            matches!(pair, [left, right] if key_slice(arena, left.key) == key_slice(arena, right.key))
+        }) {
+            return Err(Declined);
+        }
+    }
+    Ok(())
+}
+
+fn serialize_arena_value<const EXACT: bool, V: Serialize + ?Sized>(
+    state: &mut StreamState,
+    value: &V,
+) -> Result<ValRepr> {
+    let chunk_base = state.chunk_stack.len();
+    state.span_start = state.arena.len();
+    let mut arena_target = ArenaTarget;
+    value.serialize(StreamingSerializer::<ArenaTarget, EXACT> {
+        target: &mut arena_target,
+        state,
+    })?;
+    let trailing_start = state.span_start;
+    let trailing_end = state.arena.len();
+    let pushed = state.chunk_stack.len().saturating_sub(chunk_base);
+    if pushed == 0 {
+        return Ok(ValRepr::Span(Span::try_new(trailing_start, trailing_end)?));
+    }
+    if pushed == 1
+        && trailing_start == trailing_end
+        && let Some(&Chunk::Map(span)) = state.chunk_stack.get(chunk_base)
+    {
+        state.chunk_stack.truncate(chunk_base);
+        return Ok(ValRepr::Map(span));
+    }
+    if trailing_end > trailing_start {
+        state
+            .chunk_stack
+            .push(Chunk::Span(Span::try_new(trailing_start, trailing_end)?));
+    }
+    let final_start = state.final_chunks.len();
+    if let Some(slice) = state.chunk_stack.get(chunk_base..) {
+        state.final_chunks.extend_from_slice(slice);
+    }
+    state.chunk_stack.truncate(chunk_base);
+    let final_end = state.final_chunks.len();
+    Ok(ValRepr::Chunks(Span::try_new(final_start, final_end)?))
+}
+
+pub(crate) fn stream_into<S: StreamSink, T: Serialize + ?Sized>(value: &T, sink: &mut S) -> bool {
     let mut state = StreamState::default();
+    let mut target = DirectSink(sink);
     value
-        .serialize(StreamingSerializer {
-            sink,
+        .serialize(StreamingSerializer::<DirectSink<'_, S>, false> {
+            target: &mut target,
             state: &mut state,
         })
         .is_ok()
@@ -258,38 +533,56 @@ pub(crate) fn stream_to_vec<T: Serialize + ?Sized>(value: &T) -> Option<Vec<u8>>
     }
 }
 
-struct StreamingSerializer<'a, S: CanonicalSink> {
-    sink: &'a mut S,
+pub(crate) fn stream_exact_to_vec<T: Serialize + ?Sized>(value: &T) -> Option<Vec<u8>> {
+    let mut output = String::new();
+    let mut state = StreamState::default();
+    let mut target = DirectSink(&mut output);
+    if value
+        .serialize(StreamingSerializer::<DirectSink<'_, String>, true> {
+            target: &mut target,
+            state: &mut state,
+        })
+        .is_ok()
+    {
+        Some(output.into_bytes())
+    } else {
+        None
+    }
+}
+
+struct StreamingSerializer<'a, T: StreamTarget, const EXACT: bool> {
+    target: &'a mut T,
     state: &'a mut StreamState,
 }
 
-impl<S: CanonicalSink> StreamingSerializer<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> StreamingSerializer<'_, T, EXACT> {
     fn write_float<F: Serialize>(self, value: &F) -> Result<()> {
         let text = serde_json::to_string(value).map_err(|_error| Declined)?;
-        if text == "null" {
-            self.sink.push_str("null");
+        if EXACT || text == "null" {
+            self.target.push_str(&mut self.state.arena, &text);
         } else {
             let normalized = normalize_number_cow(&text, 0, &mut self.state.number_bytes)
                 .map_err(|_error| Declined)?;
-            self.sink.push_str(&normalized);
+            self.target.push_str(&mut self.state.arena, &normalized);
         }
         Ok(())
     }
 }
 
-impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
+impl<'a, T: StreamTarget, const EXACT: bool> ser::Serializer for StreamingSerializer<'a, T, EXACT> {
     type Ok = ();
     type Error = Declined;
-    type SerializeSeq = StreamSeq<'a, S>;
-    type SerializeTuple = StreamSeq<'a, S>;
-    type SerializeTupleStruct = StreamSeq<'a, S>;
-    type SerializeTupleVariant = StreamSeq<'a, S>;
-    type SerializeMap = StreamMap<'a, S>;
-    type SerializeStruct = StreamMap<'a, S>;
-    type SerializeStructVariant = StreamMap<'a, S>;
+    type SerializeSeq = StreamSeq<'a, T, EXACT>;
+    type SerializeTuple = StreamSeq<'a, T, EXACT>;
+    type SerializeTupleStruct = StreamSeq<'a, T, EXACT>;
+    type SerializeTupleVariant = StreamSeq<'a, T, EXACT>;
+    type SerializeMap = StreamMap<'a, T, EXACT>;
+    type SerializeStruct = StreamMap<'a, T, EXACT>;
+    type SerializeStructVariant = StreamMap<'a, T, EXACT>;
 
     fn serialize_bool(self, value: bool) -> Result<()> {
-        self.sink.push_str(if value { "true" } else { "false" });
+        self.target
+            .push_str(&mut self.state.arena, if value { "true" } else { "false" });
         Ok(())
     }
 
@@ -311,7 +604,8 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
 
     fn serialize_i128(self, value: i128) -> Result<()> {
         let mut buf = [0_u8; 40];
-        self.sink.push_str(format_i128(value, &mut buf));
+        self.target
+            .push_str(&mut self.state.arena, format_i128(value, &mut buf));
         Ok(())
     }
 
@@ -333,7 +627,8 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
 
     fn serialize_u128(self, value: u128) -> Result<()> {
         let mut buf = [0_u8; 40];
-        self.sink.push_str(format_u128(value, &mut buf));
+        self.target
+            .push_str(&mut self.state.arena, format_u128(value, &mut buf));
         Ok(())
     }
 
@@ -347,12 +642,14 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
 
     fn serialize_char(self, value: char) -> Result<()> {
         let mut buf = [0_u8; 4];
-        write_string(value.encode_utf8(&mut buf), self.sink);
+        self.target
+            .write_str_val::<EXACT>(&mut self.state.arena, value.encode_utf8(&mut buf));
         Ok(())
     }
 
     fn serialize_str(self, value: &str) -> Result<()> {
-        write_string(value, self.sink);
+        self.target
+            .write_str_val::<EXACT>(&mut self.state.arena, value);
         Ok(())
     }
 
@@ -361,21 +658,21 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
     }
 
     fn serialize_none(self) -> Result<()> {
-        self.sink.push_str("null");
+        self.target.push_str(&mut self.state.arena, "null");
         Ok(())
     }
 
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<()> {
+    fn serialize_some<V: Serialize + ?Sized>(self, value: &V) -> Result<()> {
         value.serialize(self)
     }
 
     fn serialize_unit(self) -> Result<()> {
-        self.sink.push_str("null");
+        self.target.push_str(&mut self.state.arena, "null");
         Ok(())
     }
 
     fn serialize_unit_struct(self, _name: &'static str) -> Result<()> {
-        self.sink.push_str("null");
+        self.target.push_str(&mut self.state.arena, "null");
         Ok(())
     }
 
@@ -385,14 +682,15 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
         _index: u32,
         variant: &'static str,
     ) -> Result<()> {
-        write_string(variant, self.sink);
+        self.target
+            .write_str_val::<EXACT>(&mut self.state.arena, variant);
         Ok(())
     }
 
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+    fn serialize_newtype_struct<V: Serialize + ?Sized>(
         self,
         name: &'static str,
-        value: &T,
+        value: &V,
     ) -> Result<()> {
         if name.starts_with("$serde_json::") {
             return Err(Declined);
@@ -400,54 +698,59 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
         value.serialize(self)
     }
 
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+    fn serialize_newtype_variant<V: Serialize + ?Sized>(
         self,
         _name: &'static str,
         _index: u32,
         variant: &'static str,
-        value: &T,
+        value: &V,
     ) -> Result<()> {
         let prev_depth = self.state.depth;
         let next_depth = prev_depth.checked_add(1).ok_or(Declined)?;
         if next_depth > MAX_DEPTH {
             return Err(Declined);
         }
-        self.sink.push_char('{');
-        write_string(variant, self.sink);
-        self.sink.push_char(':');
+        self.target.push_char(&mut self.state.arena, '{');
+        self.target
+            .write_str_val::<EXACT>(&mut self.state.arena, variant);
+        self.target.push_char(&mut self.state.arena, ':');
         self.state.depth = next_depth;
-        let result = value.serialize(StreamingSerializer {
-            sink: self.sink,
+        let result = value.serialize(StreamingSerializer::<T, EXACT> {
+            target: self.target,
             state: self.state,
         });
         self.state.depth = prev_depth;
         result?;
-        self.sink.push_char('}');
+        self.target.push_char(&mut self.state.arena, '}');
         Ok(())
     }
 
-    fn serialize_seq(self, _len: Option<usize>) -> Result<StreamSeq<'a, S>> {
+    fn serialize_seq(self, _len: Option<usize>) -> Result<StreamSeq<'a, T, EXACT>> {
         let prev_depth = self.state.depth;
         let next_depth = prev_depth.checked_add(1).ok_or(Declined)?;
         if next_depth > MAX_DEPTH {
             return Err(Declined);
         }
         self.state.depth = next_depth;
-        self.sink.push_char('[');
+        self.target.push_char(&mut self.state.arena, '[');
         Ok(StreamSeq {
-            sink: self.sink,
+            target: self.target,
             state: self.state,
             first: true,
-            wrapped: false,
+            wrap: SeqWrap::Plain,
             prev_depth,
         })
     }
 
-    fn serialize_tuple(self, len: usize) -> Result<StreamSeq<'a, S>> {
+    fn serialize_tuple(self, len: usize) -> Result<StreamSeq<'a, T, EXACT>> {
         self.serialize_seq(Some(len))
     }
 
-    fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<StreamSeq<'a, S>> {
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<StreamSeq<'a, T, EXACT>> {
         self.serialize_seq(Some(len))
     }
 
@@ -457,56 +760,58 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
         _index: u32,
         variant: &'static str,
         _len: usize,
-    ) -> Result<StreamSeq<'a, S>> {
+    ) -> Result<StreamSeq<'a, T, EXACT>> {
         let prev_depth = self.state.depth;
         let next_depth = prev_depth.checked_add(2).ok_or(Declined)?;
         if next_depth > MAX_DEPTH {
             return Err(Declined);
         }
         self.state.depth = next_depth;
-        self.sink.push_char('{');
-        write_string(variant, self.sink);
-        self.sink.push_str(":[");
+        self.target.push_char(&mut self.state.arena, '{');
+        self.target
+            .write_str_val::<EXACT>(&mut self.state.arena, variant);
+        self.target.push_str(&mut self.state.arena, ":[");
         Ok(StreamSeq {
-            sink: self.sink,
+            target: self.target,
             state: self.state,
             first: true,
-            wrapped: true,
+            wrap: SeqWrap::TupleVariant,
             prev_depth,
         })
     }
 
-    fn serialize_map(self, len: Option<usize>) -> Result<StreamMap<'a, S>> {
+    fn serialize_map(self, len: Option<usize>) -> Result<StreamMap<'a, T, EXACT>> {
         let prev_depth = self.state.depth;
         let next_depth = prev_depth.checked_add(1).ok_or(Declined)?;
         if next_depth > MAX_DEPTH {
             return Err(Declined);
         }
+        if T::IS_ARENA {
+            self.state.flush_pending_span()?;
+        }
         self.state.depth = next_depth;
-        let buf = self.state.pop_buf();
-        let entries = self.state.pop_entries(len.unwrap_or(0));
+        if let Some(hint) = len {
+            self.state.entry_stack.reserve(hint.min(MAX_RESERVE_HINT));
+        }
+        let entry_base = self.state.entry_stack.len();
         Ok(StreamMap {
-            sink: self.sink,
+            target: self.target,
             state: self.state,
-            buf,
-            entries,
+            entry_base,
             pending_key: None,
-            variant: None,
-            raw: StreamRaw::No,
+            kind: MapKind::Plain,
             prev_depth,
         })
     }
 
-    fn serialize_struct(self, name: &'static str, len: usize) -> Result<StreamMap<'a, S>> {
+    fn serialize_struct(self, name: &'static str, len: usize) -> Result<StreamMap<'a, T, EXACT>> {
         if name == RAW_VALUE {
             return Ok(StreamMap {
-                sink: self.sink,
+                target: self.target,
                 state: self.state,
-                buf: String::new(),
-                entries: Vec::new(),
+                entry_base: 0,
                 pending_key: None,
-                variant: None,
-                raw: StreamRaw::Pending,
+                kind: MapKind::RawPending,
                 prev_depth: 0,
             });
         }
@@ -522,62 +827,72 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
         _index: u32,
         variant: &'static str,
         len: usize,
-    ) -> Result<StreamMap<'a, S>> {
+    ) -> Result<StreamMap<'a, T, EXACT>> {
         let prev_depth = self.state.depth;
         let next_depth = prev_depth.checked_add(2).ok_or(Declined)?;
         if next_depth > MAX_DEPTH {
             return Err(Declined);
         }
+        self.target.push_char(&mut self.state.arena, '{');
+        self.target
+            .write_str_val::<EXACT>(&mut self.state.arena, variant);
+        self.target.push_char(&mut self.state.arena, ':');
+        if T::IS_ARENA {
+            self.state.flush_pending_span()?;
+        }
         self.state.depth = next_depth;
-        let buf = self.state.pop_buf();
-        let entries = self.state.pop_entries(len);
+        self.state.entry_stack.reserve(len.min(MAX_RESERVE_HINT));
+        let entry_base = self.state.entry_stack.len();
         Ok(StreamMap {
-            sink: self.sink,
+            target: self.target,
             state: self.state,
-            buf,
-            entries,
+            entry_base,
             pending_key: None,
-            variant: Some(variant),
-            raw: StreamRaw::No,
+            kind: MapKind::StructVariant,
             prev_depth,
         })
     }
 }
 
-struct StreamSeq<'a, S: CanonicalSink> {
-    sink: &'a mut S,
+enum SeqWrap {
+    Plain,
+    TupleVariant,
+}
+
+struct StreamSeq<'a, T: StreamTarget, const EXACT: bool> {
+    target: &'a mut T,
     state: &'a mut StreamState,
     first: bool,
-    wrapped: bool,
+    wrap: SeqWrap,
     prev_depth: usize,
 }
 
-impl<S: CanonicalSink> StreamSeq<'_, S> {
-    fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+impl<T: StreamTarget, const EXACT: bool> StreamSeq<'_, T, EXACT> {
+    fn push<V: Serialize + ?Sized>(&mut self, value: &V) -> Result<()> {
         if !self.first {
-            self.sink.push_char(',');
+            self.target.push_char(&mut self.state.arena, ',');
         }
         self.first = false;
-        value.serialize(StreamingSerializer {
-            sink: self.sink,
+        value.serialize(StreamingSerializer::<T, EXACT> {
+            target: self.target,
             state: self.state,
         })
     }
 
     fn finish(self) {
-        self.sink.push_char(']');
-        if self.wrapped {
-            self.sink.push_char('}');
+        self.target.push_char(&mut self.state.arena, ']');
+        if matches!(self.wrap, SeqWrap::TupleVariant) {
+            self.target.push_char(&mut self.state.arena, '}');
         }
         self.state.depth = self.prev_depth;
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeSeq for StreamSeq<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeSeq for StreamSeq<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+    fn serialize_element<V: Serialize + ?Sized>(&mut self, value: &V) -> Result<()> {
         self.push(value)
     }
 
@@ -587,11 +902,11 @@ impl<S: CanonicalSink> ser::SerializeSeq for StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeTuple for StreamSeq<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeTuple for StreamSeq<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+    fn serialize_element<V: Serialize + ?Sized>(&mut self, value: &V) -> Result<()> {
         self.push(value)
     }
 
@@ -601,11 +916,11 @@ impl<S: CanonicalSink> ser::SerializeTuple for StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeTupleStruct for StreamSeq<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeTupleStruct for StreamSeq<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+    fn serialize_field<V: Serialize + ?Sized>(&mut self, value: &V) -> Result<()> {
         self.push(value)
     }
 
@@ -615,11 +930,11 @@ impl<S: CanonicalSink> ser::SerializeTupleStruct for StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeTupleVariant for StreamSeq<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeTupleVariant for StreamSeq<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+    fn serialize_field<V: Serialize + ?Sized>(&mut self, value: &V) -> Result<()> {
         self.push(value)
     }
 
@@ -629,212 +944,137 @@ impl<S: CanonicalSink> ser::SerializeTupleVariant for StreamSeq<'_, S> {
     }
 }
 
-enum StreamRaw {
-    No,
-    Pending,
-    Written,
+enum MapKind {
+    Plain,
+    StructVariant,
+    RawPending,
+    RawWritten,
 }
 
-struct StreamMap<'a, S: CanonicalSink> {
-    sink: &'a mut S,
+struct StreamMap<'a, T: StreamTarget, const EXACT: bool> {
+    target: &'a mut T,
     state: &'a mut StreamState,
-    buf: String,
-    entries: Vec<BufferedEntry>,
+    entry_base: usize,
     pending_key: Option<KeyRepr>,
-    variant: Option<&'static str>,
-    raw: StreamRaw,
+    kind: MapKind,
     prev_depth: usize,
 }
 
-#[inline]
-fn key_slice(buf: &str, key: KeyRepr) -> &str {
-    match key {
-        KeyRepr::Static(text) => text,
-        KeyRepr::Span(start, end) => buf.get(start..end).unwrap_or(""),
-    }
-}
-
-#[inline]
-fn push_key_str(buf: &mut String, text: &str) -> KeyRepr {
-    let start = buf.len();
-    let normalized = nfc_borrowed(text);
-    buf.push_str(&normalized);
-    KeyRepr::Span(start, buf.len())
-}
-
-#[inline]
-fn push_static_key(buf: &mut String, key: &'static str) -> KeyRepr {
-    if is_nfc(key) {
-        KeyRepr::Static(key)
-    } else {
-        push_key_str(buf, key)
-    }
-}
-
-impl<S: CanonicalSink> StreamMap<'_, S> {
-    fn finish(mut self) -> Result<()> {
-        if !matches!(self.raw, StreamRaw::No) || self.pending_key.is_some() {
+impl<T: StreamTarget, const EXACT: bool> StreamMap<'_, T, EXACT> {
+    fn finish_map(self) -> Result<()> {
+        let close_outer = match self.kind {
+            MapKind::Plain => false,
+            MapKind::StructVariant => true,
+            MapKind::RawPending | MapKind::RawWritten => return Err(Declined),
+        };
+        if self.pending_key.is_some() {
             return Err(Declined);
         }
-        let buf_str = self.buf.as_str();
-        let strictly_sorted = self.entries.windows(2).all(|pair| {
-            matches!(pair, [left, right] if key_slice(buf_str, left.key) < key_slice(buf_str, right.key))
-        });
-        if !strictly_sorted {
-            let buf_ref = self.buf.as_str();
-            self.entries.sort_unstable_by(|left, right| {
-                key_slice(buf_ref, left.key).cmp(key_slice(buf_ref, right.key))
-            });
-            let buf_ref = self.buf.as_str();
-            if self.entries.windows(2).any(|pair| {
-                matches!(pair, [left, right] if key_slice(buf_ref, left.key) == key_slice(buf_ref, right.key))
-            }) {
-                return Err(Declined);
-            }
+        sort_and_check_entries(self.state, self.entry_base)?;
+        self.target.finish_map(self.state, self.entry_base)?;
+        if close_outer {
+            self.target.push_char(&mut self.state.arena, '}');
         }
-
-        if let Some(variant) = self.variant {
-            self.sink.push_char('{');
-            write_string(variant, self.sink);
-            self.sink.push_char(':');
-        }
-        self.sink.push_char('{');
-        let buf_ref = self.buf.as_str();
-        for (idx, entry) in self.entries.iter().enumerate() {
-            if idx != 0 {
-                self.sink.push_char(',');
-            }
-            write_string_raw(key_slice(buf_ref, entry.key), self.sink);
-            self.sink.push_char(':');
-            if let Some(val) = buf_ref.get(entry.val_start..entry.val_end) {
-                self.sink.push_str(val);
-            }
-        }
-        self.sink.push_char('}');
-        if self.variant.is_some() {
-            self.sink.push_char('}');
-        }
-
         self.state.depth = self.prev_depth;
-        self.state.push_buf(self.buf);
-        self.state.push_entries(self.entries);
         Ok(())
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeMap for StreamMap<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeMap for StreamMap<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<()> {
-        if self.pending_key.is_some() {
+    fn serialize_key<K: Serialize + ?Sized>(&mut self, key: &K) -> Result<()> {
+        if !matches!(self.kind, MapKind::Plain | MapKind::StructVariant)
+            || self.pending_key.is_some()
+        {
             return Err(Declined);
         }
-        let repr = key.serialize(StreamKeySerializer { buf: &mut self.buf })?;
+        let repr = key.serialize(StreamKeySerializer::<EXACT> {
+            arena: &mut self.state.arena,
+        })?;
         self.pending_key = Some(repr);
         Ok(())
     }
 
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+    fn serialize_value<V: Serialize + ?Sized>(&mut self, value: &V) -> Result<()> {
         let key = self.pending_key.take().ok_or(Declined)?;
-        let val_start = self.buf.len();
-        value.serialize(StreamingSerializer {
-            sink: &mut self.buf,
-            state: self.state,
-        })?;
-        let val_end = self.buf.len();
-        self.entries.push(BufferedEntry {
-            key,
-            val_start,
-            val_end,
-        });
+        let val = serialize_arena_value::<EXACT, _>(self.state, value)?;
+        self.state.entry_stack.push(MapEntry { key, val });
         Ok(())
     }
 
     fn end(self) -> Result<()> {
-        self.finish()
+        self.finish_map()
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeStruct for StreamMap<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeStruct for StreamMap<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_field<T: Serialize + ?Sized>(
+    fn serialize_field<V: Serialize + ?Sized>(
         &mut self,
         key: &'static str,
-        value: &T,
+        value: &V,
     ) -> Result<()> {
-        if !matches!(self.raw, StreamRaw::No) {
-            if key != RAW_VALUE || !matches!(self.raw, StreamRaw::Pending) {
-                return Err(Declined);
+        match self.kind {
+            MapKind::RawPending => {
+                if key != RAW_VALUE {
+                    return Err(Declined);
+                }
+                value.serialize(RawValueSerializer::<T, EXACT> {
+                    target: self.target,
+                    state: self.state,
+                })?;
+                self.kind = MapKind::RawWritten;
+                Ok(())
             }
-            value.serialize(RawValueSerializer {
-                sink: self.sink,
-                state: self.state,
-            })?;
-            self.raw = StreamRaw::Written;
-            return Ok(());
+            MapKind::RawWritten => Err(Declined),
+            MapKind::Plain | MapKind::StructVariant => {
+                let key_repr = push_static_key::<EXACT>(&mut self.state.arena, key)?;
+                let val = serialize_arena_value::<EXACT, _>(self.state, value)?;
+                self.state.entry_stack.push(MapEntry { key: key_repr, val });
+                Ok(())
+            }
         }
-        let key_repr = push_static_key(&mut self.buf, key);
-        let val_start = self.buf.len();
-        value.serialize(StreamingSerializer {
-            sink: &mut self.buf,
-            state: self.state,
-        })?;
-        let val_end = self.buf.len();
-        self.entries.push(BufferedEntry {
-            key: key_repr,
-            val_start,
-            val_end,
-        });
-        Ok(())
     }
 
     fn end(self) -> Result<()> {
-        match self.raw {
-            StreamRaw::Written => Ok(()),
-            StreamRaw::Pending => Err(Declined),
-            StreamRaw::No => self.finish(),
+        match self.kind {
+            MapKind::RawWritten => Ok(()),
+            MapKind::RawPending => Err(Declined),
+            MapKind::Plain | MapKind::StructVariant => self.finish_map(),
         }
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeStructVariant for StreamMap<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::SerializeStructVariant for StreamMap<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
 
-    fn serialize_field<T: Serialize + ?Sized>(
+    fn serialize_field<V: Serialize + ?Sized>(
         &mut self,
         key: &'static str,
-        value: &T,
+        value: &V,
     ) -> Result<()> {
-        let key_repr = push_static_key(&mut self.buf, key);
-        let val_start = self.buf.len();
-        value.serialize(StreamingSerializer {
-            sink: &mut self.buf,
-            state: self.state,
-        })?;
-        let val_end = self.buf.len();
-        self.entries.push(BufferedEntry {
-            key: key_repr,
-            val_start,
-            val_end,
-        });
+        let key_repr = push_static_key::<EXACT>(&mut self.state.arena, key)?;
+        let val = serialize_arena_value::<EXACT, _>(self.state, value)?;
+        self.state.entry_stack.push(MapEntry { key: key_repr, val });
         Ok(())
     }
 
     fn end(self) -> Result<()> {
-        self.finish()
+        self.finish_map()
     }
 }
 
-struct RawValueSerializer<'a, S: CanonicalSink> {
-    sink: &'a mut S,
+struct RawValueSerializer<'a, T: StreamTarget, const EXACT: bool> {
+    target: &'a mut T,
     state: &'a mut StreamState,
 }
 
-impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
+impl<T: StreamTarget, const EXACT: bool> ser::Serializer for RawValueSerializer<'_, T, EXACT> {
     type Ok = ();
     type Error = Declined;
     type SerializeSeq = Impossible<(), Declined>;
@@ -846,22 +1086,40 @@ impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
     type SerializeStructVariant = Impossible<(), Declined>;
 
     fn serialize_str(self, text: &str) -> Result<()> {
+        if matches!(
+            text.trim_ascii_start().as_bytes().first(),
+            Some(b'{' | b'[')
+        ) {
+            return Err(Declined);
+        }
         if is_canonical_number(text) {
-            charge_number_bytes(text, 0, text.len(), &mut self.state.number_bytes)
-                .map_err(|_error| Declined)?;
-            self.sink.push_str(text);
+            if !EXACT {
+                charge_number_bytes(text, 0, text.len(), &mut self.state.number_bytes)
+                    .map_err(|_error| Declined)?;
+            }
+            self.target.push_str(&mut self.state.arena, text);
             return Ok(());
         }
         let parsed = parse_json_tokens(text.as_bytes()).map_err(|_error| Declined)?;
         match parsed {
-            JsonValue::Null => self.sink.push_str("null"),
-            JsonValue::Bool(flag) => self.sink.push_str(if flag { "true" } else { "false" }),
-            JsonValue::Number(num) => {
-                let normalized = normalize_number_cow(&num, 0, &mut self.state.number_bytes)
-                    .map_err(|_error| Declined)?;
-                self.sink.push_str(&normalized);
+            JsonValue::Null => self.target.push_str(&mut self.state.arena, "null"),
+            JsonValue::Bool(flag) => {
+                self.target
+                    .push_str(&mut self.state.arena, if flag { "true" } else { "false" });
             }
-            JsonValue::String(s) => write_string(&s, self.sink),
+            JsonValue::Number(num) => {
+                if EXACT {
+                    self.target.push_str(&mut self.state.arena, &num);
+                } else {
+                    let normalized = normalize_number_cow(&num, 0, &mut self.state.number_bytes)
+                        .map_err(|_error| Declined)?;
+                    self.target.push_str(&mut self.state.arena, &normalized);
+                }
+            }
+            JsonValue::String(s) => {
+                self.target
+                    .write_str_val::<EXACT>(&mut self.state.arena, &s);
+            }
             JsonValue::Array(_) | JsonValue::Object(_) => return Err(Declined),
         }
         Ok(())
@@ -909,7 +1167,7 @@ impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
     fn serialize_none(self) -> Result<()> {
         Err(Declined)
     }
-    fn serialize_some<T: Serialize + ?Sized>(self, _value: &T) -> Result<()> {
+    fn serialize_some<V: Serialize + ?Sized>(self, _value: &V) -> Result<()> {
         Err(Declined)
     }
     fn serialize_unit(self) -> Result<()> {
@@ -926,19 +1184,19 @@ impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
     ) -> Result<()> {
         Err(Declined)
     }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+    fn serialize_newtype_struct<V: Serialize + ?Sized>(
         self,
         _name: &'static str,
-        _value: &T,
+        _value: &V,
     ) -> Result<()> {
         Err(Declined)
     }
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+    fn serialize_newtype_variant<V: Serialize + ?Sized>(
         self,
         _name: &'static str,
         _index: u32,
         _variant: &'static str,
-        _value: &T,
+        _value: &V,
     ) -> Result<()> {
         Err(Declined)
     }
@@ -981,11 +1239,11 @@ impl<S: CanonicalSink> ser::Serializer for RawValueSerializer<'_, S> {
     }
 }
 
-struct StreamKeySerializer<'a> {
-    buf: &'a mut String,
+struct StreamKeySerializer<'a, const EXACT: bool> {
+    arena: &'a mut String,
 }
 
-impl ser::Serializer for StreamKeySerializer<'_> {
+impl<const EXACT: bool> ser::Serializer for StreamKeySerializer<'_, EXACT> {
     type Ok = KeyRepr;
     type Error = Declined;
     type SerializeSeq = Impossible<KeyRepr, Declined>;
@@ -997,12 +1255,12 @@ impl ser::Serializer for StreamKeySerializer<'_> {
     type SerializeStructVariant = Impossible<KeyRepr, Declined>;
 
     fn serialize_str(self, value: &str) -> Result<KeyRepr> {
-        Ok(push_key_str(self.buf, value))
+        push_key_str::<EXACT>(self.arena, value)
     }
 
     fn serialize_char(self, value: char) -> Result<KeyRepr> {
         let mut encoded = [0_u8; 4];
-        Ok(push_key_str(self.buf, value.encode_utf8(&mut encoded)))
+        push_key_str::<EXACT>(self.arena, value.encode_utf8(&mut encoded))
     }
 
     fn serialize_unit_variant(
@@ -1011,13 +1269,13 @@ impl ser::Serializer for StreamKeySerializer<'_> {
         _index: u32,
         variant: &'static str,
     ) -> Result<KeyRepr> {
-        Ok(push_static_key(self.buf, variant))
+        push_static_key::<EXACT>(self.arena, variant)
     }
 
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+    fn serialize_newtype_struct<V: Serialize + ?Sized>(
         self,
         name: &'static str,
-        value: &T,
+        value: &V,
     ) -> Result<KeyRepr> {
         if name.starts_with("$serde_json::") {
             return Err(Declined);
@@ -1064,7 +1322,7 @@ impl ser::Serializer for StreamKeySerializer<'_> {
     fn serialize_none(self) -> Result<KeyRepr> {
         Err(Declined)
     }
-    fn serialize_some<T: Serialize + ?Sized>(self, _value: &T) -> Result<KeyRepr> {
+    fn serialize_some<V: Serialize + ?Sized>(self, _value: &V) -> Result<KeyRepr> {
         Err(Declined)
     }
     fn serialize_unit(self) -> Result<KeyRepr> {
@@ -1073,12 +1331,12 @@ impl ser::Serializer for StreamKeySerializer<'_> {
     fn serialize_unit_struct(self, _name: &'static str) -> Result<KeyRepr> {
         Err(Declined)
     }
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+    fn serialize_newtype_variant<V: Serialize + ?Sized>(
         self,
         _name: &'static str,
         _index: u32,
         _variant: &'static str,
-        _value: &T,
+        _value: &V,
     ) -> Result<KeyRepr> {
         Err(Declined)
     }
