@@ -410,7 +410,7 @@ fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
     ) && same_body(
         file,
         "get_named_rows",
-        r"{
+        r#"{
     let readable = readable_types(host, (scope, actor), keys, access)?;
     let mut start = None;
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
@@ -462,7 +462,7 @@ fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
         }
     }
     Ok(answer)
-}",
+}"#,
     )
 }
 
