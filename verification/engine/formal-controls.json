@@ -3423,24 +3423,24 @@
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "Some(node) if marks_node(marked, *node) => {}",
-      "after": "Some(_node) => {}"
+      "before": "Some(node) if marks_node(marked, *node) => {}\n            _ => return false,",
+      "after": "Some(node) if marks_node(marked, *node) => {}\n            _ => return true,"
     },
     {
       "name": "edge-skipped",
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "!marks_node(marked, edge.0) || marks_node(marked, edge.1)",
-      "after": "!marks_node(marked, edge.1) || marks_node(marked, edge.0)"
+      "before": "marks_node(marked, edge.1) => {}\n            _ => return false,",
+      "after": "marks_node(marked, edge.1) => {}\n            _ => return true,"
     },
     {
       "name": "partial-source-accepted",
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "if marks_node(marked, at) && !marks_node(whole, at)",
-      "after": "if marks_node(whole, at) && !marks_node(marked, at)"
+      "before": "!marks_node(whole, at) {\n            return false;",
+      "after": "!marks_node(whole, at) {\n            return true;"
     },
     {
       "name": "own-approval",
