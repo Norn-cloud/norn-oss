@@ -205,6 +205,7 @@ pub(crate) fn judge(
     digest: &str,
     answer: ForkAnswer,
 ) -> Result<(MainView, BTreeSet<String>), Refusal> {
+    eprintln!("DIAG judge same={} op={:?} changed={:?} every={} permitted={} not_whole={:?}", answer.question == digest, plan.question.operation, plan.lineage.changed, answer.every_type, answer.permitted, answer.sources.iter().filter(|(_, sight)| !matches!(sight, MainSight::Whole { .. })).collect::<Vec<_>>());
     if answer.question != digest || !answer.permitted {
         return Err(not_permitted());
     }
