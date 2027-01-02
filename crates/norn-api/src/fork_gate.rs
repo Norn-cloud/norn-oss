@@ -74,6 +74,15 @@ pub(crate) fn behind() -> Refusal {
     )
 }
 
+pub(crate) fn unusable() -> Refusal {
+    Refusal::new(
+        http::StatusCode::CONFLICT,
+        "fork.unusable",
+        "this copy cannot be used",
+        "make a new copy from the main workspace",
+    )
+}
+
 impl Lineage {
     fn steps(&self, name: &str) -> BTreeSet<&str> {
         self.edges

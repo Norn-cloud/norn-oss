@@ -287,7 +287,14 @@ fn promoted(lands: bool) -> Result<(), Failure> {
             &format!(r#""name":"{name}""#),
         ))?)
     };
-    let (hidden, draft) = (named("Hidden")?, named("Draft")?);
+    let (hidden, draft, mut sample) = (named("Hidden")?, named("Draft")?, named("Sample")?);
+    let under = json!("bench.Hidden");
+    sample["payload"]["objectType"] =
+        json!({"extends": under, "name": "bench.Sample", "properties": []});
+    sample["payload"]["extensions"][EXTENSION]["object"] = json!({
+        "extends": under, "name": "bench.Sample", "properties": {},
+        "scope": ["org", "environment"], "version": "1.0.0",
+    });
     installed.push(hidden);
     let desk = installed
         .iter_mut()
@@ -316,14 +323,14 @@ fn promoted(lands: bool) -> Result<(), Failure> {
         .filter(|document| document["artifactId"] == "bench.desk.policy")
         .collect();
     let mut rules = desk[0]["payload"]["rules"].clone();
-    for name in ["Hidden", "Draft"] {
+    for name in ["Hidden", "Draft", "Sample"] {
         let mut rule = rules[2].clone();
         rule["resourceType"] = json!(format!("bench.{name}"));
         rule["ruleId"] = json!(format!("read_{name}"));
         rules.as_array_mut().ok_or("no rules")?.push(rule);
     }
     desk[0]["payload"]["rules"] = rules;
-    desk.push(draft);
+    desk.extend([draft, sample]);
     let list = |name: &str| {
         asked(
             "GET",

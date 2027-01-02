@@ -502,7 +502,7 @@ function opened(text: string): readonly unknown[] {
   return Array.isArray(all) ? all.filter(one => Schema.is(Policy)(one)) : []
 }
 
-function approvesAgain(d: Desk, fork: string, terms: unknown): Effect.Effect<void, AppError> {
+function approvesAgain(d: Desk, [fork = "", other = ""]: readonly string[], terms: unknown): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const approval = { operation: "promote-1", terms }
     const ended = yield* d.main(`${SIGN_INS}end`, { person: "user:operator-2", reason: "lost laptop" })
@@ -511,6 +511,10 @@ function approvesAgain(d: Desk, fork: string, terms: unknown): Effect.Effect<voi
       headers: { ...d.person("operator-2"), "x-norn-world": fork },
     })
     yield* d.ok("a sign-in ended in main opens no fork", inside.status === 401, inside)
+    const asked = yield* d.as("operator-2", `${DEFINITIONS}propose`, { operation: "ended", world: other })
+    yield* d.ok("an ended sign-in proposes nothing", asked.status === 401, asked)
+    const kept = yield* d.main(`${DEFINITIONS}change`, { operation: "ended" })
+    yield* d.ok("its proposal is not kept", kept.status === 409, kept)
     const stale = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
     yield* d.ok("an approval from an ended sign-in installs nothing", stale.status === 409, stale)
     yield* Effect.sleep(32_000)
@@ -564,7 +568,7 @@ function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppErr
     yield* d.ok("an approval of something else is refused", other2.status === 409, other2)
     const yes = yield* d.as("operator-2", `${DEFINITIONS}approve`, { operation: "promote-1", terms: change.terms })
     yield* d.ok("the second person approves", yes.status === 200, yes)
-    yield* approvesAgain(d, fork, change.terms)
+    yield* approvesAgain(d, forks, change.terms)
     const landed = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
     yield* d.ok("the approved definitions are installed in main", landed.status === 200, landed)
     const replayed = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })

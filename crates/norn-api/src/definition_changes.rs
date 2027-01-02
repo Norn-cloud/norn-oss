@@ -576,10 +576,12 @@ impl<E: SqlEngine> CellRuntime<E> {
         let (mentions, artifacts) = Mentions::of(&set)?;
         let cell = self.host().cell()?;
         let reader = cell.owner().read();
-        let types: BTreeSet<String> = reader
-            .model()
+        let model = reader.model();
+        let types: BTreeSet<String> = model
             .object_types()
-            .map(|kind| kind.name.as_str().to_owned())
+            .map(|kind| kind.name.as_str())
+            .chain(model.interfaces().map(|shared| shared.name.as_str()))
+            .map(str::to_owned)
             .collect();
         let reads = plan
             .added

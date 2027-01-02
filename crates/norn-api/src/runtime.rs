@@ -338,6 +338,8 @@ fn open_or_provision_store<E: SqlEngine>(
                     norn_cell::CellError::ComputeRefused("object.snapshot_moved")
                 ) {
                     crate::object_routes::snapshot_moved()
+                } else if matches!(error, norn_cell::CellError::ForkClosed { .. }) {
+                    crate::fork_gate::unusable()
                 } else {
                     Refusal::host(error)
                 }
