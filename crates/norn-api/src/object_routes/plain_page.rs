@@ -16,6 +16,7 @@ use super::{
 use object_query::{Kind, ObjectQuery, Op, Operand, SortKey};
 
 type Marked = Option<BTreeSet<String>>;
+type Source<'a> = (&'a PlainColumn, Option<&'a BTreeSet<String>>);
 
 enum Plain<'q> {
     Equal(GridKey, Marked),
@@ -195,7 +196,7 @@ fn equal_rows<E: SqlEngine>(
     (actor, _): (&str, &str),
     (query, source, value, after, window): (
         &ObjectQuery,
-        (&PlainColumn, Option<&BTreeSet<String>>),
+        Source<'_>,
         &GridKey,
         Option<DisclosedListed>,
         NonZeroUsize,

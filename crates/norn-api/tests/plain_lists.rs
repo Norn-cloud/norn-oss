@@ -364,7 +364,11 @@ fn hidden_records_stay_unseen(
         Ok(shelf)
     };
     let other = with_hidden(items, |item| Item {
-        label: item.label.wrapping_add(1) % LABELS.len(),
+        label: item
+            .label
+            .wrapping_add(1)
+            .checked_rem(LABELS.len())
+            .unwrap_or_default(),
         grade: if item.grade < 5 {
             4_i64.saturating_sub(item.grade)
         } else {
