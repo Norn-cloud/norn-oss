@@ -2643,6 +2643,22 @@
       "after": "held.high == now.high"
     },
     {
+      "name": "send-text-of-an-unnamed-workspace",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/meaning_core.rs",
+      "function": "may_leave",
+      "before": "named && (encrypted || same_machine)",
+      "after": "encrypted || same_machine"
+    },
+    {
+      "name": "send-text-over-an-open-network",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/meaning_core.rs",
+      "function": "may_leave",
+      "before": "named && (encrypted || same_machine)",
+      "after": "named"
+    },
+    {
       "name": "accept-lost-deletion",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",

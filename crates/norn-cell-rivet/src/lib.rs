@@ -36,6 +36,7 @@ mod live_delivery;
 mod live_route;
 #[doc = "`pub mod meaning`"]
 pub mod meaning;
+mod meaning_core;
 #[doc = "`pub mod meaning_endpoint`"]
 pub mod meaning_endpoint;
 #[doc = "`pub mod readiness`"]

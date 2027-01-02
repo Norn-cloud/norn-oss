@@ -525,6 +525,7 @@ sources = [
     "crates/norn-api/src/view_routes/kept.rs",
     "crates/norn-api/src/view_routes/pages.rs",
     "crates/norn-cell-rivet/src/disclosure_cache.rs",
+    "crates/norn-cell-rivet/src/meaning_endpoint.rs",
     "crates/norn-cell-rivet/src/search_actor.rs",
     "crates/norn-cell/src/export.rs",
     "crates/norn-cell/src/lake_store/manifest.rs",
@@ -545,6 +546,7 @@ sources = [
 ]
 units = [
     "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+    "crates/norn-cell-rivet/src/meaning_core.rs",
     "crates/norn-cell/src/search/bits_core.rs",
     "crates/norn-cell/src/search/revision_core.rs",
     "crates/norn-cell/src/search/visibility_core.rs",
@@ -555,6 +557,7 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 
 [layers.derived.callers]
 "crates/norn-cell-rivet/src/disclosure_reuse.rs#reusable" = ["crates/norn-cell-rivet/src/disclosure_cache.rs::DisclosureCache::get", "crates/norn-cell-rivet/src/disclosure_cache.rs::DisclosureCache::insert"]
+"crates/norn-cell-rivet/src/meaning_core.rs#may_leave" = ["crates/norn-cell-rivet/src/meaning_endpoint.rs::MeaningEndpoint::exchange", "crates/norn-cell-rivet/src/meaning_endpoint.rs::MeaningEndpoint::read"]
 "crates/norn-cell/src/search/bits_core.rs#has_bit" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::contains"]
 "crates/norn-cell/src/search/bits_core.rs#in_both" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::count_shared", "crates/norn-cell/src/search/doc_bits.rs::DocBits::keep"]
 "crates/norn-cell/src/search/bits_core.rs#in_either" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::add"]
@@ -1404,6 +1407,24 @@ layer = "delivery"
 unit = "crates/norn-cell-rivet/src/ignored_rule.rs"
 law = "diagnostic-redaction"
 guard = "crate::ignored_rule::at_open"
+
+[mediation."crates/norn-cell-rivet/src/meaning_endpoint.rs::MeaningEndpoint::exchange -> send"]
+layer = "derived"
+unit = "crates/norn-cell-rivet/src/meaning_core.rs"
+law = "export-confinement"
+guard = "crate::meaning_core::may_leave"
+
+[mediation."crates/norn-cell-rivet/src/meaning_endpoint.rs::MeaningEndpoint::read -> std::fs::read"]
+layer = "derived"
+unit = "crates/norn-cell-rivet/src/meaning_core.rs"
+law = "export-confinement"
+guard = "crate::meaning_core::may_leave"
+
+[mediation."crates/norn-cell-rivet/src/meaning_endpoint.rs::MeaningEndpoint::read -> std::fs::read_to_string"]
+layer = "derived"
+unit = "crates/norn-cell-rivet/src/meaning_core.rs"
+law = "export-confinement"
+guard = "crate::meaning_core::may_leave"
 
 [mediation."crates/norn-cell-rivet/src/readiness.rs::Probe::refresh -> tracing::warn!"]
 layer = "delivery"

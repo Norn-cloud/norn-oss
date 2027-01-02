@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
+use norn_api::scope::CellScope;
 use norn_cell::search::{
     HeldMeaning, LiveDocRef, ReadableText, SearchError, SearchHit, SearchQuery, SearchSnapshot,
     StoredDocFields, VisibilitySet, related,
@@ -234,14 +235,18 @@ fn stored_bytes(records: usize, dims: u32) -> usize {
     records.saturating_mul(each).saturating_add(AROUND)
 }
 
-async fn settled(endpoint: &MeaningEndpoint, text: &str) -> Result<Option<Arc<[i16]>>, NoVector> {
-    match endpoint.record(text, RECORD_WAITS).await {
+async fn settled(
+    endpoint: &MeaningEndpoint,
+    scope: &CellScope,
+    text: &str,
+) -> Result<Option<Arc<[i16]>>, NoVector> {
+    match endpoint.record(scope, text, RECORD_WAITS).await {
         Err(NoVector::Refused) => {}
         answer => return answer.map(|vector| Some(vector.into())),
     }
     let other = if text == "ready" { "works" } else { "ready" };
-    endpoint.record(other, RECORD_WAITS).await?;
-    match endpoint.record(text, RECORD_WAITS).await {
+    endpoint.record(scope, other, RECORD_WAITS).await?;
+    match endpoint.record(scope, text, RECORD_WAITS).await {
         Err(NoVector::Refused) => Ok(None),
         answer => answer.map(|vector| Some(vector.into())),
     }
@@ -292,7 +297,10 @@ impl SearchActorService {
         if text.is_empty() {
             return None;
         }
-        endpoint.query(&text, QUERY_WAITS).await.ok()
+        endpoint
+            .question(&self.scope, &text, QUERY_WAITS)
+            .await
+            .ok()
     }
 
     pub(crate) async fn related(
@@ -447,10 +455,13 @@ impl SearchActorService {
         vectors: &mut Vectors,
     ) -> Result<(), SearchError> {
         let stopped = AtomicBool::new(false);
-        let mut asked = futures_util::stream::iter(texts)
-            .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
-            .map(|((_, key), text)| async move { (key, settled(endpoint, &text).await) })
-            .buffer_unordered(together);
+        let mut asked =
+            futures_util::stream::iter(texts)
+                .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
+                .map(|((_, key), text)| async move {
+                    (key, settled(endpoint, &self.scope, &text).await)
+                })
+                .buffer_unordered(together);
         let mut trouble = None;
         while let Some((key, answer)) = asked.next().await {
             match answer {
