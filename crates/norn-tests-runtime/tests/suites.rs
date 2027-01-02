@@ -39,4 +39,6 @@ mod anf_cse;
 
 #[cfg(feature = "native")]
 mod bounded_writes;
+#[cfg(feature = "native")]
+mod agg_rev_runtime;
 mod marked_places;

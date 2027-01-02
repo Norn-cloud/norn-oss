@@ -1,0 +1,450 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+
+use norn_authoring::{EnvelopeOptions, v2};
+use norn_cell::{Model, StoreOptions};
+use norn_checker::{DiagnosticSeverity, EntityArtifactSetContext, check_artifact_set};
+use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
+use norn_kernel::action_commit::v2_exec::V2Policy;
+use norn_kernel::{
+    ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionOutcome, ActionReadAuthzRequest,
+    ActionReadTypeAuthzRequest, CellHost, FactKey, LogicalTime, Refusable, commit_action,
+};
+use norn_testkit::finite::check_property;
+use serde_json::{Value, from_value, json};
+
+use super::review_journey::{Cell, ResultOf, call, installable};
+
+fn map_err<T, E: Debug>(res: Result<T, E>) -> Result<T, String> {
+    res.map_err(|err| format!("{err:?}"))
+}
+
+fn some<T>(opt: Option<T>, label: &str) -> Result<T, String> {
+    opt.ok_or_else(|| format!("missing {label}"))
+}
+
+struct OpenPolicy {
+    policy: V2Policy,
+    reveal: BTreeSet<String>,
+}
+
+impl ActionAuthorizer for OpenPolicy {
+    fn v2_policy(&self) -> Option<&V2Policy> {
+        Some(&self.policy)
+    }
+
+    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn reveals_marking(&self, _: &str, id: &str) -> bool {
+        self.reveal.contains(id)
+    }
+}
+
+fn compile_and_check(source: &str) -> ResultOf<(Vec<Value>, Vec<ArtifactEnvelope>)> {
+    let output = match v2::compile_source("/agg_rev.ts", source, &v2::Options::default())
+        .map_err(|e| format!("{e:?}"))?
+    {
+        v2::Outcome::Ok(output) => output,
+        v2::Outcome::Err { diagnostics } => {
+            return Err(format!("fixture rejected: {diagnostics:?}").into());
+        }
+    };
+    let docs = v2::envelopes(
+        &output,
+        &EnvelopeOptions {
+            source_path: "agg_rev.ts".to_owned(),
+            ..EnvelopeOptions::default()
+        },
+    )?;
+    let (_, artifacts, _) = installable(docs.clone())?;
+    let registry = BTreeSet::new();
+    let ctx = EntityArtifactSetContext {
+        registry: &registry,
+        base: &[],
+        tenant: None,
+    };
+    let errors: Vec<_> = check_artifact_set(&artifacts, &ctx)
+        .into_iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("checker rejected fixture: {errors:?}").into());
+    }
+    Ok((docs, artifacts))
+}
+
+fn action_named(artifacts: &[ArtifactEnvelope], artifact_id: &str) -> ResultOf<ActionRoot> {
+    let doc = artifacts
+        .iter()
+        .find(|d| d.artifact_id == artifact_id)
+        .ok_or_else(|| format!("missing action {artifact_id}"))?;
+    Ok(doc.payload.to_json_value().decode()?)
+}
+
+struct Harness {
+    cell: Cell,
+    model: Model,
+    auth: OpenPolicy,
+    artifacts: Vec<ArtifactEnvelope>,
+}
+
+impl Harness {
+    fn run_action(
+        &mut self,
+        artifact_id: &str,
+        idem: &str,
+        ids: &BTreeMap<String, String>,
+        input: &Value,
+    ) -> Result<Result<ActionOutcome, String>, String> {
+        let act = map_err(action_named(&self.artifacts, artifact_id))?;
+        let catalog = self
+            .model
+            .type_catalog()
+            .with_governing_laws(self.model.law_artifacts());
+        let mut request = call(&act, artifact_id, idem);
+        request.actor = "clerk".into();
+        request.input = map_err(from_value(json!({ "ids": ids, "input": input })))?;
+        let result =
+            map_err(self.cell.with_definitions_version(1, |c| {
+                commit_action(c, &catalog, &request, &self.auth)
+            }))?;
+        Ok(result.map_err(|error| error.refusal().code))
+    }
+}
+
+const LEDGER_V1: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "vault",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "vault.ops",
+})
+export const Bucket = Norn.object(app, {
+  name: "Bucket",
+  implements: ["core.Document"],
+  properties: {
+    currency: T.enum(["USD", "EUR"]),
+    active_count: T.derivedCount({
+      from: "vault.Posting",
+      via: "bucket",
+      where: (row) => !row.reversed && !row.is_reversal,
+      hi: 10000,
+    }),
+    balance: T.derivedSum({
+      from: "vault.Posting",
+      via: "bucket",
+      field: "amount",
+      type: T.decimal({
+        scale: 2,
+        lo: "-100000.00",
+        hi: "100000.00",
+        currencySource: { links: [], property: "currency" },
+        additivity: { kind: "additive" },
+      }),
+      negateWhen: (row) => row.is_reversal,
+    }),
+  },
+})
+export const Posting = Norn.object(app, {
+  name: "Posting",
+  implements: ["core.Document"],
+  reversible: { order: "latest_first", parent: "bucket" },
+  properties: {
+    amount: T.decimal({
+      scale: 2,
+      lo: "0.01",
+      hi: "10000.00",
+      currencySource: { links: ["bucket"], property: "currency" },
+      additivity: { kind: "additive" },
+    }),
+  },
+  links: {
+    bucket: T.link(Bucket, "one", { required: true }),
+  },
+})
+export const open_bucket = Norn.action(app, {
+  id: "open_bucket",
+  produces: { bucket: Bucket },
+  input: { currency: T.enum(["USD", "EUR"]) },
+  decide: (ctx) => ({
+    write: { bucket: { currency: ctx.input.currency } },
+  }),
+})
+export const post = Norn.action(app, {
+  id: "post",
+  pins: { bucket: Bucket },
+  produces: { posting: Posting },
+  input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "10000.00" }) },
+  decide: (ctx) => ({
+    write: { posting: { amount: ctx.input.amount, bucket: ctx.bucket } },
+  }),
+})
+export const undo = Norn.action(app, {
+  id: "undo",
+  pins: { bucket: Bucket, orig: Posting },
+  produces: { rev: Posting },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({
+    write: { rev: { amount: ctx.orig.amount, bucket: ctx.bucket } },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [open_bucket, post, undo] } })"#;
+
+const LEDGER_V2_CHANGED_FILTER: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "vault",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "vault.ops",
+})
+export const Bucket = Norn.object(app, {
+  name: "Bucket",
+  implements: ["core.Document"],
+  properties: {
+    currency: T.enum(["USD", "EUR"]),
+    active_count: T.derivedCount({
+      from: "vault.Posting",
+      via: "bucket",
+      where: (row) => !row.is_reversal,
+      hi: 10000,
+    }),
+    balance: T.derivedSum({
+      from: "vault.Posting",
+      via: "bucket",
+      field: "amount",
+      type: T.decimal({
+        scale: 2,
+        lo: "-100000.00",
+        hi: "100000.00",
+        currencySource: { links: [], property: "currency" },
+        additivity: { kind: "additive" },
+      }),
+      negateWhen: (row) => row.is_reversal,
+    }),
+  },
+})
+export const Posting = Norn.object(app, {
+  name: "Posting",
+  implements: ["core.Document"],
+  reversible: { order: "latest_first", parent: "bucket" },
+  properties: {
+    amount: T.decimal({
+      scale: 2,
+      lo: "0.01",
+      hi: "10000.00",
+      currencySource: { links: ["bucket"], property: "currency" },
+      additivity: { kind: "additive" },
+    }),
+  },
+  links: {
+    bucket: T.link(Bucket, "one", { required: true }),
+  },
+})
+export const open_bucket = Norn.action(app, {
+  id: "open_bucket",
+  produces: { bucket: Bucket },
+  input: { currency: T.enum(["USD", "EUR"]) },
+  decide: (ctx) => ({
+    write: { bucket: { currency: ctx.input.currency } },
+  }),
+})
+export const post = Norn.action(app, {
+  id: "post",
+  pins: { bucket: Bucket },
+  produces: { posting: Posting },
+  input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "10000.00" }) },
+  decide: (ctx) => ({
+    write: { posting: { amount: ctx.input.amount, bucket: ctx.bucket } },
+  }),
+})
+export const undo = Norn.action(app, {
+  id: "undo",
+  pins: { bucket: Bucket, orig: Posting },
+  produces: { rev: Posting },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({
+    write: { rev: { amount: ctx.orig.amount, bucket: ctx.bucket } },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [open_bucket, post, undo] } })"#;
+
+fn ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+fn run_runtime_case(case: u8) -> Result<(), String> {
+    let (docs, _) = map_err(compile_and_check(LEDGER_V1))?;
+    let (model, artifacts, install) = map_err(installable(docs))?;
+    let policy = map_err(V2Policy::from_artifacts(&artifacts))?;
+    let dir = map_err(tempfile::tempdir())?;
+    let db = dir.path().join("cell.db");
+    let mut cell = map_err(Cell::open(
+        &db,
+        model.clone(),
+        StoreOptions::default(),
+        "example/dev",
+        |_| RuntimeObject::new(),
+    ))?;
+    map_err(cell.install_definitions(model.clone(), install, Some(0)))?;
+    cell.advance_to(LogicalTime::from_millis(100));
+    let auth = OpenPolicy {
+        policy,
+        reveal: BTreeSet::new(),
+    };
+
+    let mut h = Harness {
+        cell,
+        model,
+        auth,
+        artifacts,
+    };
+
+    let open_res = map_err(h.run_action(
+        "vault.open_bucket.action",
+        "open-1",
+        &ids(&[("bucket", "b1")]),
+        &json!({ "currency": "USD" }),
+    )?)?;
+    assert!(matches!(open_res, ActionOutcome::Committed { .. }));
+
+    if case == 0 {
+        let p1 = map_err(h.run_action(
+            "vault.post.action",
+            "post-1",
+            &ids(&[("bucket", "b1"), ("posting", "e1")]),
+            &json!({ "amount": "12.50" }),
+        )?)?;
+        assert!(matches!(p1, ActionOutcome::Committed { .. }));
+
+        let p2 = map_err(h.run_action(
+            "vault.post.action",
+            "post-2",
+            &ids(&[("bucket", "b1"), ("posting", "e2")]),
+            &json!({ "amount": "7.50" }),
+        )?)?;
+        assert!(matches!(p2, ActionOutcome::Committed { .. }));
+
+        let bucket_state = map_err(h.cell.load(&FactKey::new("vault.Bucket", "b1")))?;
+        let bvals = some(bucket_state.values.as_ref(), "bucket vals")?;
+        assert_eq!(bvals.get("active_count"), Some(&RuntimeValue::from(2_i64)));
+        assert_eq!(
+            bvals.get("balance"),
+            Some(&RuntimeValue::String("20.00".to_owned()))
+        );
+
+        let out_of_order = h.run_action(
+            "vault.undo.action",
+            "undo-bad",
+            &ids(&[("bucket", "b1"), ("orig", "e1"), ("rev", "r-bad")]),
+            &json!({}),
+        )?;
+        assert!(
+            out_of_order.is_err(),
+            "non-head latest_first reversal must be refused"
+        );
+
+        let undo2 = map_err(h.run_action(
+            "vault.undo.action",
+            "undo-2",
+            &ids(&[("bucket", "b1"), ("orig", "e2"), ("rev", "r2")]),
+            &json!({}),
+        )?)?;
+        assert!(matches!(undo2, ActionOutcome::Committed { .. }));
+
+        let bvals2 = some(
+            map_err(h.cell.load(&FactKey::new("vault.Bucket", "b1")))?.values,
+            "bucket vals 2",
+        )?;
+        assert_eq!(bvals2.get("active_count"), Some(&RuntimeValue::from(1_i64)));
+        assert_eq!(
+            bvals2.get("balance"),
+            Some(&RuntimeValue::String("12.50".to_owned()))
+        );
+
+        let undo1 = map_err(h.run_action(
+            "vault.undo.action",
+            "undo-1",
+            &ids(&[("bucket", "b1"), ("orig", "e1"), ("rev", "r1")]),
+            &json!({}),
+        )?)?;
+        assert!(matches!(undo1, ActionOutcome::Committed { .. }));
+
+        let bvals3 = some(
+            map_err(h.cell.load(&FactKey::new("vault.Bucket", "b1")))?.values,
+            "bucket vals 3",
+        )?;
+        assert_eq!(bvals3.get("active_count"), Some(&RuntimeValue::from(0_i64)));
+        assert_eq!(
+            bvals3.get("balance"),
+            Some(&RuntimeValue::String("0.00".to_owned()))
+        );
+
+        let double_undo = h.run_action(
+            "vault.undo.action",
+            "undo-dup",
+            &ids(&[("bucket", "b1"), ("orig", "e1"), ("rev", "r1b")]),
+            &json!({}),
+        )?;
+        assert!(double_undo.is_err(), "double reversal must be refused");
+    } else if case == 1 {
+        let p1 = map_err(h.run_action(
+            "vault.post.action",
+            "post-mig",
+            &ids(&[("bucket", "b1"), ("posting", "e1")]),
+            &json!({ "amount": "5.00" }),
+        )?)?;
+        assert!(matches!(p1, ActionOutcome::Committed { .. }));
+
+        let (docs_v2, _) = map_err(compile_and_check(LEDGER_V2_CHANGED_FILTER))?;
+        let (model_v2, _, install_v2) = map_err(installable(docs_v2))?;
+        let mig = h.cell.install_definitions(model_v2, install_v2, Some(1));
+        assert!(
+            mig.is_err(),
+            "changing derived aggregate filter on non-empty table must be refused"
+        );
+    } else {
+        let (docs_v2, _) = map_err(compile_and_check(LEDGER_V2_CHANGED_FILTER))?;
+        let (model_v2, _, install_v2) = map_err(installable(docs_v2))?;
+        let mig = h
+            .cell
+            .install_definitions(model_v2.clone(), install_v2, Some(1));
+        assert!(
+            mig.is_ok(),
+            "changing derived aggregate filter on empty child table should succeed: {mig:?}"
+        );
+        drop(h);
+        let reopened = Cell::open(
+            &db,
+            model_v2,
+            StoreOptions::default(),
+            "example/dev",
+            |_| RuntimeObject::new(),
+        );
+        assert!(
+            reopened.is_ok(),
+            "reopening cell with persisted derived/reversal contracts must match model hash: {reopened:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn derived_aggregates_and_latest_first_reversals_execute_and_guard_migrations() {
+    check_property([0_u8, 1, 2], |case| {
+        let res = run_runtime_case(case);
+        assert!(res.is_ok(), "{res:?}");
+    });
+}

@@ -107,6 +107,7 @@ export type ReversalOption =
   | { readonly order: "any" }
   | { readonly order: "latest_first"; readonly parent: string }
 
+/** Required fields: `target`, `produced`. */
 export interface ActionReversalSpec<Pi = unknown, Pr = unknown> {
   readonly target: BindingName<Pi>
   readonly produced: BindingName<Pr>
@@ -363,7 +364,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `authority`, `review`, `global`, `preflightOnly`. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `authority`, `reverses`, `review`, `global`, `preflightOnly`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown, Rows = RowWrites<C & Pi & Pr>> {
   readonly kind: "action"
   readonly actionId: Id
