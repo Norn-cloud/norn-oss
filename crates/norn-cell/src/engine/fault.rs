@@ -225,6 +225,9 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
     fn refuse_writes(&self, refuse: bool) {
         self.inner.refuse_writes(refuse);
     }
+    fn keep_one_view(&self, keep: bool) {
+        self.inner.keep_one_view(keep);
+    }
     fn read_snapshot<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> {
         self.live()?;
         self.inner.read_snapshot(f)
