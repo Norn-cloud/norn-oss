@@ -77,5 +77,5 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - run: cargo test --locked --manifest-path crates/norn-cell-rivet/Cargo.toml --test disaggregated_actors
-      - run: cargo test --locked --manifest-path crates/norn-cell-rivet/Cargo.toml --lib search
+      - run: cargo test --locked --manifest-path crates/norn-cell-rivet/Cargo.toml --test suites disaggregated_actors
+      - run: cargo test --locked --manifest-path crates/norn-cell-rivet/Cargo.toml --lib
