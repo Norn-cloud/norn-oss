@@ -448,7 +448,7 @@ pub(crate) fn settle<E: SqlEngine>(
         let part = found
             .iter()
             .find(|part| part.table && part.name == key.table);
-        change(engine, &fill, part.map(stands).unwrap_or_default())?;
+        change(engine, &fill, part.map_or_default(stands))?;
     }
     let state = Settled {
         version: installing.or(active),
