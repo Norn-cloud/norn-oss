@@ -22,6 +22,7 @@ mod effect;
 #[allow(dead_code, reason = "turn envelope helpers retained for host metering")]
 mod envelope;
 pub mod escrow;
+mod governing;
 pub mod limits;
 mod limits_core;
 pub mod naming_series;
@@ -79,6 +80,7 @@ pub use effect::{
     InputIdentity, OwnerVersion, Timer, TimerId,
 };
 pub use envelope::{TurnEnvelopeLimits, TurnEnvelopeMeter, TurnEnvelopeUsage};
+pub use governing::GoverningArtifacts;
 pub use limits::{
     EnvelopeLimits, IngressLimit, IngressLimitExceeded, LimitProfileRef, ResourceLimitProfile,
     SliceLimits, SliceMeter, check_envelope_bytes,

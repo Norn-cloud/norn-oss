@@ -288,6 +288,7 @@ sources = [
     "crates/norn-kernel/src/commit/reversal_guard.rs",
     "crates/norn-kernel/src/decision_commit.rs",
     "crates/norn-kernel/src/decision_commit/object_index.rs",
+    "crates/norn-kernel/src/governing.rs",
     "crates/norn-kernel/src/quantity.rs",
     "crates/norn-kernel/src/quantity/status.rs",
     "crates/norn-kernel/src/read_envelope.rs",

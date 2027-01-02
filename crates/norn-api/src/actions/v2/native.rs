@@ -21,7 +21,9 @@ use super::{Mount, asked, original_receipt, output, response as wire};
 use crate::actions::{
     ActionCallOutcome, ActionCommit, ActionReceipt, MAX_IDEMPOTENCY_KEY_BYTES,
     MAX_IDEMPOTENCY_KEY_CHARS, confidential,
-    timers::{RetainedAction, RetainedActions, load_retained_actions},
+    timers::{
+        RetainedAction, RetainedActions, V2ActionDecl, existing_bindings, load_retained_actions,
+    },
 };
 use crate::authz::KernelAuthorizer;
 use crate::host::{ActionCell, DevHost};
@@ -298,6 +300,7 @@ fn execute<E: SqlEngine>(
         )
     })?;
     let action = artifact.root()?;
+    let declared = artifact.declaration()?;
     let Asked { msg, seen, outcome } = msg;
     let confidential = confidential::has_confidential_outcome(action);
     let opens = if matches!(mode, Execution::Preview) {
@@ -307,8 +310,8 @@ fn execute<E: SqlEngine>(
     };
     let (seen, _sight) = match mode {
         Execution::Commit => {
-            let found = subjects(&cell, action, &msg.ids);
-            let given = seen.map(|given| named_marks(action, &msg.ids, given));
+            let found = subjects(&cell, declared, &msg.ids);
+            let given = seen.map(|given| named_marks(declared, &msg.ids, given));
             let shown = crate::seen::ShownNow::new(
                 host,
                 cell.owner(),
@@ -447,12 +450,20 @@ fn execute<E: SqlEngine>(
             key.as_slice(),
         )));
     }
-    receipt(host, &cell, &retained, &call, outcome, key.as_slice()).map(Some)
+    receipt(
+        host,
+        &cell,
+        &retained,
+        (&call, declared),
+        outcome,
+        key.as_slice(),
+    )
+    .map(Some)
 }
 
 fn subjects<E: SqlEngine>(
     cell: &ActionCell<E>,
-    action: &norn_ir::ActionRoot,
+    declared: Option<&V2ActionDecl>,
     ids: &BTreeMap<String, String>,
 ) -> Result<Vec<crate::seen::Subject>, Refusal> {
     let max_bytes = ResourceLimitProfile::norn_limits_v1()
@@ -460,7 +471,7 @@ fn subjects<E: SqlEngine>(
         .max_canonical_bytes;
     let mut keys = BTreeMap::<String, FactKey>::new();
     let mut found = Vec::new();
-    let mut waiting = crate::actions::timers::existing_bindings(action);
+    let mut waiting = declared.map_or_default(existing_bindings);
     while !waiting.is_empty() {
         let before = waiting.len();
         let mut unresolved = Vec::new();
@@ -501,17 +512,16 @@ fn subjects<E: SqlEngine>(
 }
 
 fn named_marks(
-    action: &norn_ir::ActionRoot,
+    declared: Option<&V2ActionDecl>,
     ids: &BTreeMap<String, String>,
     given: BTreeMap<String, String>,
 ) -> Vec<crate::seen::GivenMark> {
-    let bindings =
-        crate::actions::timers::v2_contract(action).map_or_default(|contract| contract.bindings);
     given
         .into_iter()
         .map(|(binding, mark)| {
-            let object_type = bindings
-                .iter()
+            let object_type = declared
+                .into_iter()
+                .flat_map(|declared| &declared.contract.bindings)
                 .find(|declared| declared.name == binding)
                 .map(|declared| declared.object_type.as_str().to_owned());
             crate::seen::GivenMark {
@@ -617,7 +627,7 @@ fn receipt<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,
     retained: &RetainedActions,
-    call: &ActionCall<'_>,
+    (call, declared): (&ActionCall<'_>, Option<&V2ActionDecl>),
     outcome: ActionOutcome,
     key: &[u8],
 ) -> Result<ActionReceipt, Refusal> {
@@ -659,7 +669,14 @@ fn receipt<E: SqlEngine>(
             .model_hash
     };
     let output = if definitions_version == retained.version {
-        output::project(host, cell, call, &record, &stored, &retained.policy)
+        output::project(
+            host,
+            cell,
+            (call, declared),
+            &record,
+            &stored,
+            &retained.policy,
+        )
     } else {
         RuntimeValue::Object(RuntimeObject::new())
     };
