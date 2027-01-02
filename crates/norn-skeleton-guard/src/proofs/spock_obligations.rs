@@ -842,6 +842,7 @@ mod tests {
                 "spock:prove:reconciliation",
                 "spock:prove:reversal-chain",
                 "spock:prove:search-deletions",
+                "spock:prove:tallies",
                 "spock:prove:timers",
                 "spock:prove:visibility",
             ]
@@ -915,6 +916,11 @@ mod tests {
                 "spock:prove:reversal-chain",
                 "verification/kernel-v2/models/reversal-chain.spock",
                 "reversal_chain",
+            ),
+            (
+                "spock:prove:tallies",
+                "verification/kernel-v2/models/tallies.spock",
+                "tallies",
             ),
         ] {
             let text = std::fs::read_to_string(root.join(rel)).map_err(|e| e.to_string())?;

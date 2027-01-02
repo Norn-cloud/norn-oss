@@ -3823,7 +3823,7 @@
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/reversal_core.rs",
       "function": "check_parent_chain",
-      "before": "&& op.after_parent == p.parent_id\n                    && op.after_reverses_target == cur_latest",
+      "before": "&& op.after_parent == p.parent_id\n                        && op.after_reverses_target == cur_latest",
       "after": "&& op.after_parent == p.parent_id"
     }
   ],

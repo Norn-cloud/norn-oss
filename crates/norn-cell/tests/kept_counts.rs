@@ -2346,3 +2346,7 @@ fn a_turn_keeps_to_its_time(tc: &TestCase) {
 fn a_turn_does_more_portions_only_after_a_long_wait() {
     assert_hegel(200, |tc| a_turn_keeps_to_its_time(&tc));
 }
+
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/tallies.rs"]
+mod tallies_trace;
