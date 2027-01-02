@@ -68,9 +68,9 @@ disclosure_types! {
     pub enum TotalState { Counted(KeptTotal), Counting, NotKept }
     #[derive(Debug, Clone)]
     pub(crate) struct CachedCatalog { identity: Option<(u64, String)>, external_version: u64, catalog: Arc<MarkingCatalog> }
-    pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority }
+    pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority, reveals: &'a [String] }
     pub struct CellStore<'a, E: SqlEngine = DefaultEngine>(&'a HostStore<E>);
-    struct Projection<'a, E: SqlEngine> { reader: HostReader<'a, E>, catalog: Arc<MarkingCatalog>, authority: &'a CallerAuthority, role: DisclosureRole, reveals: Option<&'a [String]> }
+    struct Projection<'a, E: SqlEngine> { reader: HostReader<'a, E>, catalog: Arc<MarkingCatalog>, authority: &'a CallerAuthority, role: DisclosureRole, reveals: &'a [String] }
 }
 
 impl From<&MarkingDeclassification> for DeclassificationGrant {
@@ -118,7 +118,7 @@ impl<E: SqlEngine> HostStore<E> {
                 reader,
                 catalog,
                 authority,
-                reveals: Some(reveals),
+                reveals,
                 role: DisclosureRole::Read,
             };
             let mut decided = Vec::with_capacity(groups.len());
@@ -165,7 +165,7 @@ impl<E: SqlEngine> HostStore<E> {
                 reader,
                 catalog,
                 authority,
-                reveals: Some(reveals),
+                reveals,
                 role: DisclosureRole::Read,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, records)?;
@@ -313,13 +313,18 @@ fn catalog<E: SqlEngine>(
 
 impl<'store, E: SqlEngine> CellStore<'store, E> {
     #[must_use]
-    pub const fn read<'a>(&self, authority: &'a CallerAuthority) -> GovernedReadView<'a, E>
+    pub const fn read<'a>(
+        &self,
+        authority: &'a CallerAuthority,
+        reveals: &'a [String],
+    ) -> GovernedReadView<'a, E>
     where
         'store: 'a,
     {
         GovernedReadView {
             store: self.0,
             authority,
+            reveals,
         }
     }
 }
@@ -342,7 +347,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role: DisclosureRole::Read,
-                reveals: None,
+                reveals: self.reveals,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
             let [check] = checks.as_slice() else {
@@ -375,7 +380,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role: DisclosureRole::Read,
-                reveals: None,
+                reveals: self.reveals,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
             let [check] = checks.as_slice() else {
@@ -427,7 +432,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role,
-                reveals: None,
+                reveals: self.reveals,
             }
             .project_page(object_type, filter, after, limit)
         })?)
@@ -474,9 +479,7 @@ impl<E: SqlEngine> Projection<'_, E> {
     fn permits<'b>(&self, ids: impl IntoIterator<Item = &'b str>) -> bool {
         ids.into_iter().all(|id| {
             id != "norn.unknown-lineage"
-                && self
-                    .reveals
-                    .is_none_or(|grants| crate::review_subjects::contains_exact(grants, id))
+                && crate::review_subjects::contains_exact(self.reveals, id)
                 && self
                     .catalog
                     .get(&MarkingId(id.to_owned()))
@@ -631,7 +634,7 @@ mod tests {
             catalog: Arc::new(BTreeMap::new()),
             authority: &authority,
             role: DisclosureRole::Read,
-            reveals: None,
+            reveals: &[],
         };
         let record = ObjectRecord {
             object_type: "demo.Item".to_owned(),
@@ -680,6 +683,29 @@ mod tests {
 
     type MarkedField = (RuntimeValue, Option<Vec<String>>);
 
+    const UNKNOWN: &str = "norn.unknown-lineage";
+
+    fn declared(ids: &[String]) -> Result<BTreeMap<MarkingId, MarkingIr>, serde_json::Error> {
+        ids.iter()
+            .map(|id| {
+                let marking = serde_json::from_value(json!({
+                    "id": id, "label": id, "severity": "low", "category": "wide",
+                    "mask": {"kind": "redacted"}
+                }))?;
+                Ok((MarkingId(id.clone()), marking))
+            })
+            .collect()
+    }
+
+    fn held_markings(wide: &[String]) -> [BTreeSet<String>; 3] {
+        let others = ["undeclared", UNKNOWN].map(str::to_owned);
+        [
+            BTreeSet::new(),
+            wide.iter().rev().take(1).cloned().collect(),
+            wide.iter().cloned().chain(others).collect(),
+        ]
+    }
+
     fn marked_fields(wide: &[String]) -> Vec<Option<MarkedField>> {
         let sets = [
             Some(Vec::new()),
@@ -687,6 +713,7 @@ mod tests {
             Some(wide.iter().rev().take(1).cloned().collect()),
             Some(wide.to_vec()),
             Some(vec!["undeclared".to_owned()]),
+            Some(vec![UNKNOWN.to_owned()]),
             None,
         ];
         let values = [RuntimeValue::Null, RuntimeValue::String("x".to_owned())];
@@ -710,15 +737,8 @@ mod tests {
         }))?;
         let store = HostStore::open_in_memory(Model::from_definitions(&[def], &[])?)?;
         let wide: Vec<String> = (0..70_u32).map(|slot| format!("wide.{slot:02}")).collect();
-        let mut catalog = BTreeMap::new();
-        for id in &wide {
-            let marking: MarkingIr = serde_json::from_value(json!({
-                "id": id, "label": id, "severity": "low", "category": "wide",
-                "mask": {"kind": "redacted"}
-            }))?;
-            catalog.insert(MarkingId(id.clone()), marking);
-        }
-        let catalog = Arc::new(catalog);
+        let known = [wide.as_slice(), &[UNKNOWN.to_owned()]].concat();
+        let catalog = Arc::new(declared(&known)?);
         let fields = marked_fields(&wide);
         let text = RuntimeValue::String("x".to_owned());
         let filters = [
@@ -729,12 +749,12 @@ mod tests {
             BTreeMap::from([("a".to_owned(), text), ("b".to_owned(), RuntimeValue::Null)]),
             BTreeMap::from([("undeclared".to_owned(), RuntimeValue::Null)]),
         ];
-        let clearances = [
-            BTreeSet::new(),
-            wide.iter().rev().take(1).cloned().collect(),
-            wide.iter().cloned().collect(),
-        ];
-        check_oracle(clearances, |cleared: BTreeSet<String>| {
+        let held = held_markings(&wide);
+        let callers = held
+            .iter()
+            .flat_map(|cleared| held.iter().map(move |named| (cleared, named)));
+        check_oracle(callers, |(cleared, named)| {
+            let reveals: Vec<String> = named.iter().cloned().collect();
             let authority = store.issue_caller_authority(AuthorityGrants {
                 principal: "reader".to_owned(),
                 clearance: catalog
@@ -753,7 +773,7 @@ mod tests {
                 catalog: Arc::clone(&catalog),
                 authority: &authority,
                 role: DisclosureRole::Read,
-                reveals: None,
+                reveals: &reveals,
             };
             for (a, b) in fields
                 .iter()
@@ -768,10 +788,11 @@ mod tests {
                     }
                 }
                 let mut shown = values.clone();
+                let may_see =
+                    |id: &String| wide.contains(id) && cleared.contains(id) && named.contains(id);
                 shown.retain(|name, _| {
-                    markings
-                        .get(name)
-                        .is_some_and(|ids| ids.iter().all(|id| cleared.contains(id)))
+                    let ids: Option<&Vec<String>> = markings.get(name);
+                    ids.is_some_and(|ids| ids.iter().all(may_see))
                 });
                 let record = ObjectRecord {
                     object_type: "demo.Item".to_owned(),

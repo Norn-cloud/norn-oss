@@ -56,7 +56,7 @@ impl<E: SqlEngine> HostStore<E> {
                 reader,
                 catalog,
                 authority,
-                reveals: Some(reveals),
+                reveals,
                 role: DisclosureRole::Read,
             };
             let (mut rows, mut lists) = (Vec::new(), Lists::new(plan));
