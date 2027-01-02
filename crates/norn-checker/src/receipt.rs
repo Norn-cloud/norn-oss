@@ -123,6 +123,7 @@ fn may_stay(code: &DiagnosticCode) -> bool {
     let code = code.as_str();
     code == crate::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT
         || code == crate::v2_ext::codes::LAW_NOT_APPLIED
+        || code == crate::v2_ext::codes::REVERSAL_REFUSED
         || crate::v2_ext::codes::MARKED_PARTS.contains(&code)
         || crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&code)
 }

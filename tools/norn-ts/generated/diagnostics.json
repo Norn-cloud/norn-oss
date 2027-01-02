@@ -6161,6 +6161,14 @@
       "tier": "T3"
     },
     {
+      "code": "v2.reversal.refused",
+      "fix": "Make the type immutable, or freeze every starting state of its lifecycle and every state it can reach from there; keep drafts in a type of their own, keep the record that holds the latest entry changeable, and state one reversal per type line.",
+      "message": "the reversal contract does not hold: {detail}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T2"
+    },
+    {
       "code": "verification.analysis.advisory",
       "fix": "Inspect the named artifact and the evidence for the finding.",
       "message": "Static verification finding: {detail}",

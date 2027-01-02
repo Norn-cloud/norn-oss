@@ -315,6 +315,7 @@ units = [
     "spock:prove:overlay",
     "spock:prove:quantity-ledger",
     "spock:prove:reversal-chain",
+    "spock:prove:reversal-race",
     "spock:quantity",
 ]
 gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"

@@ -17,6 +17,7 @@ use norn_ir::{
 };
 use serde_json::Value;
 
+use super::reversal_states::States;
 use super::{EXT, SLOT, array, at, codes, payload_json};
 use crate::Diagnostic;
 
@@ -1241,7 +1242,66 @@ impl<'a> CheckIndex<'a> {
 
     fn check_reversals(&self, out: &mut Vec<Diagnostic>) {
         for (artifact, spec) in &self.all_revs {
+            let lineage = ancestry(&spec.event, &self.objects);
+            let above = lineage.iter().skip(1).find(|above| {
+                let mut stated = self.all_revs.iter();
+                stated.any(|(_, other)| other.event == above.name)
+            });
+            let changed = self.changed_in(&spec.event);
+            if let (Some(above), Some(at)) = (above, changed) {
+                out.push(diag(
+                    at,
+                    format!("{SLOT}/reversal"),
+                    codes::REVERSAL_REFUSED,
+                    format!(
+                        "{} already has the reversal of {} and cannot state another",
+                        spec.event.as_str(),
+                        above.name.as_str()
+                    ),
+                ));
+            }
             self.check_one_reversal(artifact, spec, out);
+        }
+    }
+
+    fn changed_in(&self, name: &ObjectTypeName) -> Option<&'a ArtifactEnvelope> {
+        let lineage = ancestry(name, &self.objects).into_iter();
+        let mut changed = lineage.filter(|held| self.candidate_objects.contains(&held.name));
+        let changed = changed.next()?;
+        self.object_artifacts.get(&changed.name).copied()
+    }
+
+    fn check_reversal_states(
+        &self,
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if self.all_revs.is_empty() {
+            return;
+        }
+        let states = States::of(declared);
+        let changes_shared = |(_, payload): &&(&'a ArtifactEnvelope, Value)| {
+            ["/interface", "/objectTypeExtension", "/propertyTypes"]
+                .iter()
+                .any(|part| payload.pointer(part).is_some())
+        };
+        let shared = declared.get(candidate_start..).unwrap_or_default().iter();
+        let shared = shared.filter(changes_shared).map(|(held, _)| *held).next();
+        for (_, spec) in &self.all_revs {
+            let contract = self.changed_in(&spec.event);
+            let chain = spec.chain.iter().map(|chain| &chain.parent);
+            let tops = [&spec.event].into_iter().chain(chain);
+            let types: BTreeSet<ObjectTypeName> = tops
+                .flat_map(|top| descendants(top, &self.objects))
+                .collect();
+            for name in &types {
+                let Some(at) = self.changed_in(name).or(contract).or(shared) else {
+                    continue;
+                };
+                let lineage = ancestry(name, &self.objects);
+                out.extend(states.refusal(at, spec, (name, &lineage), &self.objects));
+            }
         }
     }
 
@@ -1856,6 +1916,7 @@ pub(super) fn check_declared(
     let index = CheckIndex::build(declared, candidate_start, &mut out);
     index.check_aggregates(&mut out);
     index.check_reversals(&mut out);
+    index.check_reversal_states(declared, candidate_start, &mut out);
     index.check_owned_rows(declared, candidate_start, &mut out);
     index.check_actions(declared, candidate_start, &mut out);
     out

@@ -375,6 +375,27 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
             source_types.iter().any(|limited| model.is_a(held, limited))
         })))
     }
+    fn link_sources(
+        &self,
+        target: &FactKey,
+        (holder, link): (&ObjectTypeName, &str),
+    ) -> Result<Option<Vec<LinkReadTarget>>, Infallible> {
+        let catalog = self.core.catalog();
+        let model = CommitModel::new(&catalog);
+        let stored = self.core.links.iter().filter(|(key, state)| {
+            let held = self.core.concrete.get(&key.source);
+            let held = held.unwrap_or(&key.source.object_type);
+            key.target == *target && key.link == link && state.exists() && model.is_a(held, holder)
+        });
+        Ok(Some(
+            stored
+                .map(|(key, state)| LinkReadTarget {
+                    key: key.clone(),
+                    version: state.version,
+                })
+                .collect(),
+        ))
+    }
     fn links_of(&self, k: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
         Ok(self
             .core

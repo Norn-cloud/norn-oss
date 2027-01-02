@@ -2112,6 +2112,7 @@ class TestSpockPins(unittest.TestCase):
             "spock:prove:search-deletions": ("verification/kernel-v2/models/search-deletions.spock", "search_deletions"),
             "spock:prove:derived-aggregate": ("verification/kernel-v2/models/derived-aggregate.spock", "derived_aggregate"),
             "spock:prove:reversal-chain": ("verification/kernel-v2/models/reversal-chain.spock", "reversal_chain"),
+            "spock:prove:reversal-race": ("verification/kernel-v2/models/reversal-race.spock", "reversal_race"),
             "spock:prove:tallies": ("verification/kernel-v2/models/tallies.spock", "tallies"),
         }
         self.assertEqual(set(pins), set(specs))
