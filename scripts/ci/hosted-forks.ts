@@ -66,6 +66,7 @@ const Order = Schema.Struct({
   values: Schema.Struct({ status: Schema.optional(Schema.String), note: Schema.optional(Schema.String) }),
 })
 const Refusal = Schema.Struct({ code: Schema.String })
+const ActionRefusal = Schema.Struct({ refusal: Refusal })
 const Head = Schema.Struct({ seq: Schema.Finite, hash: Schema.String, commits: Schema.Finite })
 const Change = Schema.Struct({
   operation: Schema.String,
@@ -102,7 +103,8 @@ export const refused = (message: string) => new ScriptError({ message })
 export const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
   Effect.mapError(decoded, cause => refused(String(cause)))
 export const world = () => randomBytes(16).toString("hex")
-export const codeOf = (answer: Answer) => Schema.is(Refusal)(answer.body) ? answer.body.code : ""
+export const codeOf = ({ body }: Answer) =>
+  Schema.is(ActionRefusal)(body) ? body.refusal.code : Schema.is(Refusal)(body) ? body.code : ""
 const MAIN = "org_demo\\/dev"
 const keyOf = (fork: string) => `${MAIN}/fork/${fork}`
 const median = (values: readonly number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0
