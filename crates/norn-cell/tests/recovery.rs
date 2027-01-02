@@ -657,9 +657,18 @@ fn copied(from: &rusqlite::Connection, to: &mut rusqlite::Connection) {
 fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
     let (first, more, others, own) = draw(&tc, (0u64..4, 1u64..4, 0u64..5, 0u64..9));
     let (looked, level, stale) = draw(&tc, (0u8..2, 0u8..2, 0u8..2));
+    let (first, more, others, own, looked, level, stale) = if draw(&tc, 0u8..4) == 0 {
+        (first.max(1), first.max(1), 0, 0, 0, 0, 1)
+    } else {
+        (first, more, others, own, looked, level, stale)
+    };
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    let signed = StoreOptions {
+        checkpoint_key: Some(CheckpointKey::from_bytes([7_u8; 32])),
+        ..StoreOptions::default()
+    };
+    let mut store = HostStore::open(&path, model(), signed).expect("open");
     let mut older = rusqlite::Connection::open_in_memory().expect("older");
     for round in 1..=first + more {
         if round == first + 1 {
@@ -687,6 +696,11 @@ fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
         store.commit(&batch(round, 1)).expect("save");
     }
     assert_eq!(store.checked_history().expect("history"), None);
+    let key = "open:checkpoint";
+    let text = crate::store::meta_get(&store.conn, key).expect("meta");
+    let checkpoint: serde_json::Value =
+        serde_json::from_str(&text.expect("signed")).expect("checkpoint");
+    assert_eq!(checkpoint["payload"]["headCommitSeq"], json!(first));
     let proof = store.transparency_inclusion(0);
     if own > 0 || others != more {
         let saves = first + others + own;
