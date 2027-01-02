@@ -798,6 +798,16 @@ impl<E: SqlEngine> CellRuntime<E> {
         request: &HttpRequest,
         actor: Option<&LocalActor>,
     ) -> Result<HttpResponse, Refusal> {
+        self.project_batch_within(request, actor, MAX_PROJECTION_ANSWER_BYTES)
+    }
+
+    #[doc(hidden)]
+    pub fn project_batch_within(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+        most_bytes: usize,
+    ) -> Result<HttpResponse, Refusal> {
         use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
         use crate::live::LiveCell as _;
         let actor = actor
@@ -855,7 +865,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                     (&query, &actor.user_id),
                     &keys,
                     &PolicyObjectAccess,
-                    MAX_PROJECTION_ANSWER_BYTES,
+                    most_bytes,
                 )
             })?
         };

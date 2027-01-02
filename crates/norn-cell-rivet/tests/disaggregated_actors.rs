@@ -1608,7 +1608,8 @@ async fn projection_fixture(request: axum::extract::Request) -> axum::response::
             .unwrap(),
     )
     .unwrap();
-    assert!((1..=65).contains(&keys.len()));
+    let whole = keys.iter().any(|(_, id)| id == "note-0");
+    assert!(!whole || keys.len() == 65);
     keys.truncate(64);
     let reader = match role {
         "leaver" if LEFT.load(Ordering::Relaxed) => "member",
