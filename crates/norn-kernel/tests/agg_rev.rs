@@ -45,14 +45,18 @@ fn link_id(s: &str) -> Res<LinkId> {
     map_err(serde_json::from_value(json!(s)))
 }
 
-fn add_link(source: FactKey, link: &str, target: FactKey) -> LinkWrite {
+fn add_link_ver(source: FactKey, link: &str, target: FactKey, expected: FactVersion) -> LinkWrite {
     LinkWrite {
         key: LinkKey::new(source, link, target),
-        expected: FactVersion::ABSENT,
+        expected,
         mutation: LinkMutation::Add {
             values: RuntimeObject::new(),
         },
     }
+}
+
+fn add_link(source: FactKey, link: &str, target: FactKey) -> LinkWrite {
+    add_link_ver(source, link, target, FactVersion::ABSENT)
 }
 
 fn remove_link(source: FactKey, link: &str, target: FactKey, expected: FactVersion) -> LinkWrite {
@@ -88,22 +92,21 @@ fn aggregate_types() -> Res<Vec<ObjectTypeDef>> {
     let parent: ObjectTypeDef = map_err(serde_json::from_value(json!({
         "name": PARENT,
         "properties": [
-            { "id": "count", "type": { "kind": "integer", "lo": 0, "hi": 1000 } },
-            { "id": "total", "type": { "kind": "integer", "lo": -100000, "hi": 100000 } }
+            { "id": "count", "type": { "kind": "integer" } },
+            { "id": "total", "type": { "kind": "integer" } }
         ]
     })))?;
     let child: ObjectTypeDef = map_err(serde_json::from_value(json!({
         "name": CHILD,
         "properties": [
-            { "id": "amount", "type": { "kind": "integer", "lo": 0, "hi": 500 } },
+            { "id": "amount", "type": { "kind": "integer" } },
             { "id": "active", "type": { "kind": "boolean" } },
             { "id": "negate", "type": { "kind": "boolean" } }
         ],
         "links": [{
             "id": "bucket",
-            "to": PARENT,
-            "cardinality": { "from": "many", "to": "one" },
-            "required": true
+            "target": PARENT,
+            "cardinality": { "from": "many", "to": "one", "required": true }
         }]
     })))?;
     let sub_child: ObjectTypeDef = map_err(serde_json::from_value(json!({
@@ -266,11 +269,11 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
     let mut p_ver = seed_two_parents(&mut cell)?;
     let mut p_count = Pair(0_i64, 0_i64);
     let mut p_total = Pair(0_i64, 0_i64);
-    let mut children: BTreeMap<String, ChildModel> = BTreeMap::new();
+    let mut children: BTreeMap<usize, (String, ChildModel)> = BTreeMap::new();
+    let mut next_id: u64 = 0;
 
     for step in 0..10 {
         let slot = map_err(usize::try_from(next().rem_euclid(3)))?;
-        let id = format!("c{slot}");
         let new_parent = if next().rem_euclid(2) == 0 {
             ParentSlot::P0
         } else {
@@ -279,9 +282,16 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
         let new_amount = map_err(i64::try_from(next().rem_euclid(90)))?.saturating_add(1);
         let new_active = next().rem_euclid(2) == 0;
         let new_negate = next().rem_euclid(2) == 0;
-        let delete_existing = children.contains_key(&id) && next().rem_euclid(4) == 0;
+        let delete_existing = children.contains_key(&slot) && next().rem_euclid(4) == 0;
 
-        let old = children.get(&id).copied();
+        let (id, old) = match children.get(&slot) {
+            Some((existing_id, model)) => (existing_id.clone(), Some(*model)),
+            None => {
+                let fresh = format!("c{next_id}");
+                next_id = next_id.saturating_add(1);
+                (fresh, None)
+            }
+        };
         let sub = old.map_or_else(|| next().rem_euclid(2) == 0, |c| c.sub);
 
         let mut dc = Pair(0_i64, 0_i64);
@@ -326,9 +336,10 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
                 prev.link_version,
             ));
         } else {
+            let c_expected = map_err(cell.load(&ckey))?.version;
             writes.push(FactWrite {
                 key: ckey.clone(),
-                expected: old.map_or(FactVersion::ABSENT, |c| c.version),
+                expected: c_expected,
                 mutation: FactMutation::Put {
                     values: obj(&[
                         ("amount", new_amount.into()),
@@ -339,23 +350,31 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
             });
             match old {
                 None => {
-                    links.push(add_link(
+                    let lk =
+                        LinkKey::new(ckey.clone(), "bucket", parent_key(new_parent.key_name()));
+                    let l_exp = map_err(cell.load_link(&lk))?.version;
+                    links.push(add_link_ver(
                         ckey.clone(),
                         "bucket",
                         parent_key(new_parent.key_name()),
+                        l_exp,
                     ));
                 }
                 Some(prev) if prev.parent != new_parent => {
+                    let new_lk =
+                        LinkKey::new(ckey.clone(), "bucket", parent_key(new_parent.key_name()));
+                    let l_exp = map_err(cell.load_link(&new_lk))?.version;
                     links.push(remove_link(
                         ckey.clone(),
                         "bucket",
                         parent_key(prev.parent.key_name()),
                         prev.link_version,
                     ));
-                    links.push(add_link(
+                    links.push(add_link_ver(
                         ckey.clone(),
                         "bucket",
                         parent_key(new_parent.key_name()),
+                        l_exp,
                     ));
                 }
                 Some(_) => {}
@@ -404,7 +423,7 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
         }
 
         if delete_existing {
-            children.remove(&id);
+            children.remove(&slot);
         } else {
             let cv = some(receipt.written.iter().find(|w| w.key == ckey), "child ver")?.version;
             let lk = LinkKey::new(ckey, "bucket", parent_key(new_parent.key_name()));
@@ -413,29 +432,32 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
                 None => some(old, "existing link ver")?.link_version,
             };
             children.insert(
-                id,
-                ChildModel {
-                    sub,
-                    parent: new_parent,
-                    amount: new_amount,
-                    active: new_active,
-                    negate: new_negate,
-                    version: cv,
-                    link_version: lv,
-                },
+                slot,
+                (
+                    id,
+                    ChildModel {
+                        sub,
+                        parent: new_parent,
+                        amount: new_amount,
+                        active: new_active,
+                        negate: new_negate,
+                        version: cv,
+                        link_version: lv,
+                    },
+                ),
             );
         }
 
         for pslot in ParentSlot::ALL {
             let expected_c: i64 = children
                 .values()
-                .filter(|c| c.parent == pslot)
-                .map(ChildModel::count_contrib)
+                .filter(|(_, c)| c.parent == pslot)
+                .map(|(_, c)| c.count_contrib())
                 .fold(0_i64, i64::saturating_add);
             let expected_t: i64 = children
                 .values()
-                .filter(|c| c.parent == pslot)
-                .map(ChildModel::sum_contrib)
+                .filter(|(_, c)| c.parent == pslot)
+                .map(|(_, c)| c.sum_contrib())
                 .fold(0_i64, i64::saturating_add);
             assert_eq!(p_count.get(pslot), expected_c);
             assert_eq!(p_total.get(pslot), expected_t);
@@ -575,10 +597,14 @@ fn run_aggregate_tamper_case(case: u8) -> Res<Result<(), CommitError<Infallible>
         _ => cell.commit(CellCommit {
             writes: vec![
                 FactWrite {
-                    key: parent_key("p0"),
-                    expected: p0_ver,
+                    key: c0,
+                    expected: c0_ver,
                     mutation: FactMutation::Put {
-                        values: obj(&[("count", 2_i64.into()), ("total", 25_i64.into())]),
+                        values: obj(&[
+                            ("amount", 25_i64.into()),
+                            ("active", true.into()),
+                            ("negate", true.into()),
+                        ]),
                     },
                 },
                 FactWrite {
@@ -613,41 +639,40 @@ fn reversal_types() -> Res<Vec<ObjectTypeDef>> {
     let account: ObjectTypeDef = map_err(serde_json::from_value(json!({
         "name": ACCOUNT,
         "properties": [
-            { "id": "rev_entry", "type": { "kind": "integer", "lo": 0, "hi": 100000 } }
+            { "id": "rev_entry", "type": { "kind": "integer" } }
         ],
         "links": [{
             "id": "latest_entry",
-            "to": EVENT,
+            "target": EVENT,
             "cardinality": { "from": "many", "to": "one" }
         }]
     })))?;
     let event: ObjectTypeDef = map_err(serde_json::from_value(json!({
         "name": EVENT,
         "properties": [
-            { "id": "qty", "type": { "kind": "integer", "lo": 1, "hi": 1000 } },
+            { "id": "qty", "type": { "kind": "integer" } },
             { "id": "reversed", "type": { "kind": "boolean" } },
             { "id": "is_reversal", "type": { "kind": "boolean" } }
         ],
         "links": [
             {
                 "id": "account",
-                "to": ACCOUNT,
-                "cardinality": { "from": "many", "to": "one" },
-                "required": true
+                "target": ACCOUNT,
+                "cardinality": { "from": "many", "to": "one", "required": true }
             },
             {
                 "id": "ledger",
-                "to": ACCOUNT,
+                "target": ACCOUNT,
                 "cardinality": { "from": "many", "to": "one" }
             },
             {
                 "id": "reverses",
-                "to": EVENT,
+                "target": EVENT,
                 "cardinality": { "from": "one", "to": "one" }
             },
             {
                 "id": "prev_entry",
-                "to": EVENT,
+                "target": EVENT,
                 "cardinality": { "from": "one", "to": "one" }
             }
         ]
@@ -766,6 +791,14 @@ fn run_reversal_case(case: u8) -> Res {
     }))?;
     let e2_v0 = some(push2.written.iter().find(|w| w.key == ev_key("e2")), "e2")?.version;
     let a_v2 = some(push2.written.iter().find(|w| w.key == acct_key()), "a_v2")?.version;
+    let lat1_removed_v = some(
+        push2
+            .linked
+            .iter()
+            .find(|w| w.key == LinkKey::new(acct_key(), "latest_entry", ev_key("e1"))),
+        "lat1_removed",
+    )?
+    .version;
     let lat2_v = some(
         push2
             .linked
@@ -874,7 +907,7 @@ fn run_reversal_case(case: u8) -> Res {
                     add_link(ev_key("r2"), "account", acct_key()),
                     add_link(ev_key("r2"), "reverses", ev_key("e2")),
                     remove_link(acct_key(), "latest_entry", ev_key("e2"), lat2_v),
-                    add_link(acct_key(), "latest_entry", ev_key("e1")),
+                    add_link_ver(acct_key(), "latest_entry", ev_key("e1"), lat1_removed_v),
                 ],
                 ..CellCommit::empty()
             });
@@ -920,7 +953,7 @@ fn run_reversal_case(case: u8) -> Res {
                     add_link(ev_key("r2"), "account", acct_key()),
                     add_link(ev_key("r2"), "reverses", ev_key("e2")),
                     remove_link(acct_key(), "latest_entry", ev_key("e2"), lat2_v),
-                    add_link(acct_key(), "latest_entry", ev_key("e1")),
+                    add_link_ver(acct_key(), "latest_entry", ev_key("e1"), lat1_removed_v),
                 ],
                 ..CellCommit::empty()
             });
@@ -966,7 +999,7 @@ fn run_reversal_case(case: u8) -> Res {
                     add_link(ev_key("r2"), "account", acct_key()),
                     add_link(ev_key("r2"), "reverses", ev_key("e2")),
                     remove_link(acct_key(), "latest_entry", ev_key("e2"), lat2_v),
-                    add_link(acct_key(), "latest_entry", ev_key("e1")),
+                    add_link_ver(acct_key(), "latest_entry", ev_key("e1"), lat1_removed_v),
                 ],
                 ..CellCommit::empty()
             }))?;

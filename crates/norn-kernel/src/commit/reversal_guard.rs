@@ -81,7 +81,7 @@ fn resolve_single_link<V: CommitView + ?Sized>(
     let mut pre_targets = BTreeSet::new();
     if existed_before {
         let Some(targets) = view
-            .link_targets(source_key, link)
+            .link_targets(source_canon.as_fact_key(), link)
             .map_err(CommitError::Host)?
         else {
             return Err(CommitError::ReversalViolation {
@@ -127,8 +127,9 @@ fn read_pre_single_link<V: CommitView + ?Sized>(
     source_key: &FactKey,
     link: &str,
 ) -> Result<Option<CanonicalKey>, CommitError<V::Error>> {
+    let source_canon = model.canonical_key(source_key);
     let Some(targets) = view
-        .link_targets(source_key, link)
+        .link_targets(source_canon.as_fact_key(), link)
         .map_err(CommitError::Host)?
     else {
         return Err(CommitError::ReversalViolation {
@@ -201,11 +202,12 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
     let mut touched_parents: BTreeMap<CanonicalKey, FactKey> = BTreeMap::new();
 
     for (canon, write) in &writes_by_canon {
-        let pre_version = view.version(&write.key).map_err(CommitError::Host)?;
+        let canon_fk = canon.as_fact_key();
+        let pre_version = view.version(canon_fk).map_err(CommitError::Host)?;
         let existed_before = pre_version != FactVersion::ABSENT;
         let pre_type = if existed_before {
             Some(
-                view.concrete(&write.key)
+                view.concrete(canon_fk)
                     .map_err(CommitError::Host)?
                     .unwrap_or_else(|| write.key.object_type.clone()),
             )
@@ -238,9 +240,11 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
     for link in &commit.links {
         let src_canon = model.canonical_key(&link.key.source);
-        let pre_version = view.version(&link.key.source).map_err(CommitError::Host)?;
+        let pre_version = view
+            .version(src_canon.as_fact_key())
+            .map_err(CommitError::Host)?;
         let src_type = if pre_version != FactVersion::ABSENT {
-            view.concrete(&link.key.source)
+            view.concrete(src_canon.as_fact_key())
                 .map_err(CommitError::Host)?
                 .unwrap_or_else(|| link.key.source.object_type.clone())
         } else {
@@ -266,11 +270,12 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
     let mut event_ops = Vec::new();
     for (event_canon, event_key) in touched_events {
-        let pre_version = view.version(&event_key).map_err(CommitError::Host)?;
+        let event_fk = event_canon.as_fact_key();
+        let pre_version = view.version(event_fk).map_err(CommitError::Host)?;
         let existed_before = pre_version != FactVersion::ABSENT;
         let pre_type = if existed_before {
             Some(
-                view.concrete(&event_key)
+                view.concrete(event_fk)
                     .map_err(CommitError::Host)?
                     .unwrap_or_else(|| event_key.object_type.clone()),
             )
@@ -288,7 +293,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
         let pre_row = if existed_before {
             Some(
-                view.object_values(&event_key)
+                view.object_values(event_fk)
                     .map_err(CommitError::Host)?
                     .ok_or_else(|| CommitError::ReversalViolation {
                         key: event_key.clone(),
@@ -522,11 +527,12 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
     let mut parent_ops = Vec::new();
     for (parent_canon, parent_key) in touched_parents {
-        let pre_version = view.version(&parent_key).map_err(CommitError::Host)?;
+        let parent_fk = parent_canon.as_fact_key();
+        let pre_version = view.version(parent_fk).map_err(CommitError::Host)?;
         let existed_before = pre_version != FactVersion::ABSENT;
         let pre_type = if existed_before {
             Some(
-                view.concrete(&parent_key)
+                view.concrete(parent_fk)
                     .map_err(CommitError::Host)?
                     .unwrap_or_else(|| parent_key.object_type.clone()),
             )
@@ -544,7 +550,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
         let pre_row = if existed_before {
             Some(
-                view.object_values(&parent_key)
+                view.object_values(parent_fk)
                     .map_err(CommitError::Host)?
                     .ok_or_else(|| CommitError::ReversalViolation {
                         key: parent_key.clone(),

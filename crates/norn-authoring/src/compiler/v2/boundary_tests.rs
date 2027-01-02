@@ -1885,12 +1885,13 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post, undo] }
     let bucket = find_artifact(&base_docs, "vault.Bucket.entity");
     let posting = find_artifact(&base_docs, "vault.Posting.entity");
     let undo_doc = find_artifact(&base_docs, "vault.undo.action");
-    let aggs = bucket["payload"]["derivedAggregates"].as_array().unwrap();
+    let aggs = bucket["payload"]["extensions"]["norn.v2/1.0.0"]["derivedAggregates"]
+        .as_array()
+        .unwrap();
     assert_eq!(aggs.len(), 2);
-    let revs = posting["payload"]["reversals"].as_array().unwrap();
-    assert_eq!(revs.len(), 1);
-    assert_eq!(revs[0]["order"], "latest_first");
-    let rev_prop_id = revs[0]["chain"]["revisionProperty"].as_str().unwrap();
+    let rev = &posting["payload"]["extensions"]["norn.v2/1.0.0"]["reversal"];
+    assert_eq!(rev["order"], "latest_first");
+    let rev_prop_id = rev["chain"]["revisionProperty"].as_str().unwrap();
     let bucket_props = bucket["payload"]["objectType"]["properties"]
         .as_array()
         .unwrap();
@@ -1899,8 +1900,14 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post, undo] }
         .find(|p| p["id"] == rev_prop_id)
         .unwrap();
     assert_eq!(rev_prop["markings"], json!(["vault.audit"]));
-    assert_eq!(undo_doc["payload"]["reverses"]["target"], "orig");
-    assert_eq!(undo_doc["payload"]["reverses"]["produced"], "rev");
+    assert_eq!(
+        undo_doc["payload"]["extensions"]["norn.v2/1.0.0"]["action"]["reverses"]["target"],
+        "orig"
+    );
+    assert_eq!(
+        undo_doc["payload"]["extensions"]["norn.v2/1.0.0"]["action"]["reverses"]["produced"],
+        "rev"
+    );
 
     let reloaded = base_objects_from_envelopes(&base_docs);
     let base_opts = Options {
@@ -1968,8 +1975,9 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [undo] } })"#;
             let out = expect_ok(&[("/any.ts", any_src)], &Options::default());
             let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
             let note = find_artifact(&docs, "anyrev.Note.entity");
-            assert_eq!(note["payload"]["reversals"][0].get("order"), None);
-            assert_eq!(note["payload"]["reversals"][0].get("chain"), None);
+            let note_rev = &note["payload"]["extensions"]["norn.v2/1.0.0"]["reversal"];
+            assert_eq!(note_rev.get("order"), None);
+            assert_eq!(note_rev.get("chain"), None);
         }
         2 => {
             let bad = r#"import { Norn, T } from "@norn/authoring/v2"

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::v2_ext::EXTENSION_KEY;
 use norn_checker::{DiagnosticSeverity, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance,
@@ -49,6 +50,101 @@ fn core_entity_interface() -> ArtifactEnvelope {
     )
 }
 
+fn marking_artifact(id: &str, name: &str) -> ArtifactEnvelope {
+    env(
+        &ArtifactKind::Entity,
+        &format!("{id}.markings"),
+        name,
+        json!({
+            "entityVersion": "2.0",
+            "markings": [{
+                "id": id,
+                "label": name,
+                "severity": "high",
+                "category": "confidential",
+                "mask": { "kind": "redacted" }
+            }]
+        }),
+    )
+}
+
+fn ops_policy(readable_types: &[&str]) -> ArtifactEnvelope {
+    let read_rules: Vec<Value> = readable_types
+        .iter()
+        .map(|ty| {
+            json!({
+                "ruleId": format!("read_{ty}"),
+                "actions": ["norn.read"],
+                "resourceType": ty,
+                "allOf": [{ "role": { "anyOf": ["clerk"] } }],
+                "scope": { "dimensions": ["org", "environment"] }
+            })
+        })
+        .collect();
+    env(
+        &ArtifactKind::Policy,
+        "acme.ops.policy",
+        "ops",
+        json!({
+            "accessVersion": "0.1",
+            "policyId": "acme.ops",
+            "rules": read_rules,
+            "extensions": {
+                (EXTENSION_KEY): {
+                    "access": {
+                        "policyId": "acme.ops",
+                        "roles": ["clerk"],
+                        "version": "1.0.0"
+                    },
+                    "declared": true,
+                    "domain": {
+                        "access": "acme.ops",
+                        "namespace": "acme",
+                        "scope": ["org", "environment"],
+                        "timezone": "UTC",
+                        "version": "1.0.0"
+                    }
+                }
+            }
+        }),
+    )
+}
+
+fn extra_read_policy(policy_id: &str, readable_types: &[&str]) -> ArtifactEnvelope {
+    let read_rules: Vec<Value> = readable_types
+        .iter()
+        .map(|ty| {
+            json!({
+                "ruleId": format!("read_{ty}"),
+                "actions": ["norn.read"],
+                "resourceType": ty,
+                "allOf": [{ "role": { "anyOf": ["clerk"] } }],
+                "scope": { "dimensions": ["org", "environment"] }
+            })
+        })
+        .collect();
+    env(
+        &ArtifactKind::Policy,
+        &format!("{policy_id}.policy"),
+        policy_id,
+        json!({
+            "accessVersion": "0.1",
+            "policyId": policy_id,
+            "rules": read_rules,
+            "extensions": {
+                (EXTENSION_KEY): {
+                    "access": {
+                        "policyId": policy_id,
+                        "roles": ["clerk"],
+                        "version": "1.0.0"
+                    },
+                    "declared": true
+                }
+            }
+        }),
+    )
+}
+
 fn check_set(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -76,8 +172,6 @@ fn base_bucket_and_line(
         "type": {
             "kind": "decimal",
             "scale": 2,
-            "lo": "0.00",
-            "hi": "1000.00",
             "currencySource": { "links": line_currency_links, "property": "currency" }
         }
     });
@@ -108,29 +202,31 @@ fn base_bucket_and_line(
                 "name": "acme.Bucket",
                 "implements": ["core.Entity"],
                 "properties": [
-                    { "id": "currency", "type": { "kind": "enum", "values": ["USD", "EUR"] } },
+                    { "id": "currency", "type": { "kind": "enum", "values": [{ "value": "USD" }, { "value": "EUR" }] } },
                     {
                         "id": "total",
                         "markings": parent_markings,
                         "type": {
                             "kind": "decimal",
                             "scale": 2,
-                            "lo": "-10000.00",
-                            "hi": "10000.00",
                             "currencySource": { "links": [], "property": "currency" },
                             "additivity": { "kind": "additive" }
                         }
                     }
                 ]
             },
-            "derivedAggregates": [agg]
+            "extensions": {
+                (EXTENSION_KEY): {
+                    "derivedAggregates": [agg]
+                }
+            }
         }),
     );
     let mut line_props = vec![line_amount];
     if line_currency_links.is_empty() {
         line_props.push(json!({
             "id": "currency",
-            "type": { "kind": "enum", "values": ["USD", "EUR"] }
+            "type": { "kind": "enum", "values": [{ "value": "USD" }, { "value": "EUR" }] }
         }));
     }
     let line = env(
@@ -145,14 +241,19 @@ fn base_bucket_and_line(
                 "properties": line_props,
                 "links": [{
                     "id": "bucket",
-                    "to": "acme.Bucket",
-                    "cardinality": { "from": "many", "to": "one" },
-                    "required": true
+                    "target": "acme.Bucket",
+                    "cardinality": { "from": "many", "to": "one", "required": true }
                 }]
             }
         }),
     );
-    vec![core_entity_interface(), bucket, line]
+    vec![
+        core_entity_interface(),
+        marking_artifact("acme.secret", "Secret"),
+        ops_policy(&["acme.Bucket", "acme.Line"]),
+        bucket,
+        line,
+    ]
 }
 
 fn secret_subline() -> ArtifactEnvelope {
@@ -186,12 +287,12 @@ fn base_reversible_latest_first(rev_prop_markings: &[&str]) -> Vec<ArtifactEnvel
                     {
                         "id": "rev_entry",
                         "markings": rev_prop_markings,
-                        "type": { "kind": "integer", "lo": 0, "hi": 1000000 }
+                        "type": { "kind": "integer" }
                     }
                 ],
                 "links": [{
                     "id": "latest_entry",
-                    "to": "acme.Entry",
+                    "target": "acme.Entry",
                     "cardinality": { "from": "many", "to": "one" }
                 }]
             }
@@ -208,50 +309,93 @@ fn base_reversible_latest_first(rev_prop_markings: &[&str]) -> Vec<ArtifactEnvel
                 "implements": ["core.Entity"],
                 "markings": ["acme.audit"],
                 "properties": [
-                    { "id": "qty", "type": { "kind": "integer", "lo": 1, "hi": 1000 } },
+                    { "id": "qty", "type": { "kind": "integer" } },
                     { "id": "reversed", "type": { "kind": "boolean" } },
                     { "id": "is_reversal", "type": { "kind": "boolean" } }
                 ],
                 "links": [
                     {
                         "id": "account",
-                        "to": "acme.Account",
-                        "cardinality": { "from": "many", "to": "one" },
-                        "required": true
+                        "target": "acme.Account",
+                        "cardinality": { "from": "many", "to": "one", "required": true }
                     },
                     {
                         "id": "reverses",
-                        "to": "acme.Entry",
+                        "target": "acme.Entry",
                         "cardinality": { "from": "one", "to": "one" }
                     },
                     {
                         "id": "prev_entry",
-                        "to": "acme.Entry",
+                        "target": "acme.Entry",
                         "cardinality": { "from": "one", "to": "one" }
                     }
                 ]
             },
-            "reversals": [{
-                "event": "acme.Entry",
-                "link": "reverses",
-                "reversedProperty": "reversed",
-                "isReversalProperty": "is_reversal",
-                "order": "latest_first",
-                "chain": {
-                    "parent": "acme.Account",
-                    "parentLink": "account",
-                    "previousLink": "prev_entry",
-                    "latestLink": "latest_entry",
-                    "revisionProperty": "rev_entry"
+            "extensions": {
+                (EXTENSION_KEY): {
+                    "reversal": {
+                        "event": "acme.Entry",
+                        "link": "reverses",
+                        "reversedProperty": "reversed",
+                        "isReversalProperty": "is_reversal",
+                        "order": "latest_first",
+                        "chain": {
+                            "parent": "acme.Account",
+                            "parentLink": "account",
+                            "previousLink": "prev_entry",
+                            "latestLink": "latest_entry",
+                            "revisionProperty": "rev_entry"
+                        }
+                    }
                 }
-            }]
+            }
         }),
     );
-    vec![core_entity_interface(), parent, event]
+    vec![
+        core_entity_interface(),
+        marking_artifact("acme.audit", "Audit"),
+        ops_policy(&["acme.Account", "acme.Entry"]),
+        parent,
+        event,
+    ]
 }
 
-fn simple_action(id: &str, name: &str, payload: Value) -> ArtifactEnvelope {
-    env(&ArtifactKind::Action, id, name, payload)
+fn v2_action(action_id: &str, name: &str, bindings: Value, extra: Value) -> ArtifactEnvelope {
+    let mut action_ext = json!({
+        "access": "acme.ops",
+        "contract": {
+            "actionId": action_id,
+            "actionVersion": "2",
+            "bindings": bindings
+        },
+        "inputSchema": {},
+        "writes": []
+    });
+    if let (Some(dst), Some(src)) = (action_ext.as_object_mut(), extra.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    env(
+        &ArtifactKind::Action,
+        &format!("{action_id}.action"),
+        name,
+        json!({
+            "actionId": action_id,
+            "access": { "artifactId": "acme.ops.policy", "version": "1.0.0" },
+            "idempotent": true,
+            "ledgered": true,
+            "scopeRequired": ["org", "environment"],
+            "inputSchema": {},
+            "outputSchema": {},
+            "writes": [],
+            "extensions": {
+                (EXTENSION_KEY): {
+                    "action": action_ext
+                }
+            }
+        }),
+    )
 }
 
 #[test]
@@ -264,34 +408,46 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
         }
         1 => {
             let base = base_bucket_and_line(&[], &["bucket"], Some("additive"), None);
-            let errors = check_set(&[secret_subline()], &base);
+            let sub_policy = extra_read_policy("acme.sub_read", &["acme.SecretLine"]);
+            let errors = check_set(&[secret_subline(), sub_policy.clone()], &base);
             assert!(
-                !errors.is_empty(),
-                "unmarked parent must be refused when subtype adds marking"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.ifc.flow" && d.message.contains("missing child markings")
+                }),
+                "unmarked parent must be refused with v2.ifc.flow: {errors:?}"
             );
             let marked_base =
                 base_bucket_and_line(&["acme.secret"], &["bucket"], Some("additive"), None);
-            let ok = check_set(&[secret_subline()], &marked_base);
+            let ok = check_set(&[secret_subline(), sub_policy], &marked_base);
             assert!(ok.is_empty(), "marked parent should admit subtype: {ok:?}");
         }
         2 => {
             let set = base_bucket_and_line(&[], &[], Some("additive"), None);
             let errors = check_set(&set, &[]);
             assert!(
-                !errors.is_empty(),
-                "local child currency path must not match parent currency path"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("currency")
+                }),
+                "local child currency path must be refused: {errors:?}"
             );
         }
         3 => {
             let set = base_bucket_and_line(&[], &["bucket"], None, None);
             let errors = check_set(&set, &[]);
             assert!(
-                !errors.is_empty(),
-                "currency-bearing decimal without additive additivity must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("additive")
+                }),
+                "currency-bearing decimal without additive additivity must be refused: {errors:?}"
             );
             let non_add = base_bucket_and_line(&[], &["bucket"], Some("non_additive"), None);
             let errors_non_add = check_set(&non_add, &[]);
-            assert!(!errors_non_add.is_empty());
+            assert!(
+                errors_non_add.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("additive")
+                }),
+                "non_additive decimal must be refused: {errors_non_add:?}"
+            );
         }
         4 => {
             let read_setting_filter = json!({
@@ -301,7 +457,7 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
                     "lets": [{
                         "id": 0,
                         "ty": { "kind": "bool" },
-                        "op": { "kind": "readSetting", "setting": "acme.flag" }
+                        "op": { "kind": "read-setting", "key": "acme.flag" }
                     }]
                 }
             });
@@ -313,23 +469,21 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
             );
             let errors = check_set(&set, &[]);
             assert!(
-                !errors.is_empty(),
-                "ReadSetting inside aggregate filter must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("read settings")
+                }),
+                "ReadSetting inside aggregate filter must be refused: {errors:?}"
             );
         }
         5 => {
             let base = base_bucket_and_line(&[], &["bucket"], Some("additive"), None);
-            let action = simple_action(
-                "acme.tamper_alias.action",
+            let action = v2_action(
+                "acme.tamper_alias",
                 "tamper_alias",
+                json!([{ "name": "b", "mode": "pin", "objectType": "acme.Bucket" }]),
                 json!({
-                    "actionVersion": "2.0",
-                    "actionId": "acme.tamper_alias",
-                    "bindings": [
-                        { "alias": "b", "kind": "pin", "objectType": "acme.Bucket" }
-                    ],
                     "writes": [{
-                        "alias": "b",
+                        "binding": "b",
                         "property": "total",
                         "rule": {
                             "ruleId": "r",
@@ -344,7 +498,7 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
                                     "lets": [{
                                         "id": 0,
                                         "ty": { "kind": "decimal", "scale": 2, "lo": "0.00", "hi": "10.00" },
-                                        "op": { "kind": "const", "value": { "kind": "decimal", "scale": 2, "value": "1.00" } }
+                                        "op": { "kind": "const", "value": { "kind": "decimal", "value": "1.00" } }
                                     }]
                                 }
                             }
@@ -354,51 +508,46 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
             );
             let errors = check_set(&[action], &base);
             assert!(
-                !errors.is_empty(),
-                "direct write to derived aggregate must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit"
+                        && (d.message.contains("derived") || d.message.contains("kernel"))
+                }),
+                "direct write to derived aggregate must be refused: {errors:?}"
             );
         }
         6 => {
             let base = base_bucket_and_line(&[], &["bucket"], Some("additive"), None);
-            let action = simple_action(
-                "acme.secret_outcome.action",
+            let action = v2_action(
+                "acme.secret_outcome",
                 "secret_outcome",
-                json!({
-                    "actionVersion": "2.0",
-                    "actionId": "acme.secret_outcome",
-                    "confidentialOutcome": true,
-                    "bindings": [
-                        { "alias": "b", "kind": "pin", "objectType": "acme.Bucket" },
-                        { "alias": "l", "kind": "produce", "objectType": "acme.Line" }
-                    ],
-                    "writes": []
-                }),
+                json!([
+                    { "name": "b", "mode": "pin", "objectType": "acme.Bucket" },
+                    { "name": "l", "mode": "produce", "objectType": "acme.Line" }
+                ]),
+                json!({ "confidentialOutcome": ["acme.secret"] }),
             );
             let errors = check_set(&[action], &base);
             assert!(
-                !errors.is_empty(),
-                "confidentialOutcome on aggregate-active action must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.ifc.flow" && d.message.contains("confidentialOutcome")
+                }),
+                "confidentialOutcome on aggregate-active action must be refused: {errors:?}"
             );
         }
         _ => {
             let base = base_bucket_and_line(&[], &["bucket"], Some("additive"), None);
-            let action = simple_action(
-                "acme.count_basis.action",
+            let action = v2_action(
+                "acme.count_basis",
                 "count_basis",
-                json!({
-                    "actionVersion": "2.0",
-                    "actionId": "acme.count_basis",
-                    "decisionBasis": "count",
-                    "bindings": [
-                        { "alias": "b", "kind": "pin", "objectType": "acme.Bucket" }
-                    ],
-                    "writes": []
-                }),
+                json!([{ "name": "b", "mode": "pin", "objectType": "acme.Bucket" }]),
+                json!({ "decisionBasis": "count" }),
             );
             let errors = check_set(&[action], &base);
             assert!(
-                !errors.is_empty(),
-                "DecisionBasis::Count on aggregate-active parent must be refused"
+                errors
+                    .iter()
+                    .any(|d| { d.code.as_str() == "v2.core.admit" && d.message.contains("count") }),
+                "DecisionBasis::Count on aggregate-active parent must be refused: {errors:?}"
             );
         }
     });
@@ -416,8 +565,11 @@ fn reversal_checker_enforces_catalog_markings_sealed_links_and_reverses() {
             let set = base_reversible_latest_first(&[]);
             let errors = check_set(&set, &[]);
             assert!(
-                !errors.is_empty(),
-                "missing event markings on revision property must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.ifc.flow"
+                        && d.message.contains("missing event lineage markings")
+                }),
+                "missing event markings on revision property must be refused: {errors:?}"
             );
         }
         2 => {
@@ -430,76 +582,77 @@ fn reversal_checker_enforces_catalog_markings_sealed_links_and_reverses() {
                     "objectType": {
                         "name": "acme.Plain",
                         "implements": ["core.Entity"],
-                        "properties": [{ "id": "qty", "type": { "kind": "integer", "lo": 1, "hi": 10 } }]
+                        "properties": [{ "id": "qty", "type": { "kind": "integer" } }]
                     }
                 }),
             );
-            let bad_action = simple_action(
-                "acme.undo_plain.action",
+            let bad_action = v2_action(
+                "acme.undo_plain",
                 "undo_plain",
-                json!({
-                    "actionVersion": "2.0",
-                    "actionId": "acme.undo_plain",
-                    "bindings": [
-                        { "alias": "orig", "kind": "pin", "objectType": "acme.Plain" },
-                        { "alias": "rev", "kind": "produce", "objectType": "acme.Plain" }
-                    ],
-                    "reverses": { "target": "orig", "produced": "rev" },
-                    "writes": []
-                }),
+                json!([
+                    { "name": "orig", "mode": "pin", "objectType": "acme.Plain" },
+                    { "name": "rev", "mode": "produce", "objectType": "acme.Plain" }
+                ]),
+                json!({ "reverses": { "target": "orig", "produced": "rev" } }),
             );
-            let errors = check_set(&[core_entity_interface(), plain, bad_action], &[]);
+            let errors = check_set(
+                &[
+                    core_entity_interface(),
+                    ops_policy(&["acme.Plain"]),
+                    plain,
+                    bad_action,
+                ],
+                &[],
+            );
             assert!(
-                !errors.is_empty(),
-                "reverses with empty reversal catalog must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("reversible")
+                }),
+                "reverses with empty reversal catalog must be refused: {errors:?}"
             );
         }
         3 => {
             let base = base_reversible_latest_first(&["acme.audit"]);
-            let bad_link = simple_action(
-                "acme.write_latest.action",
+            let bad_link = v2_action(
+                "acme.write_latest",
                 "write_latest",
+                json!([
+                    { "name": "acct", "mode": "pin", "objectType": "acme.Account" },
+                    { "name": "entry", "mode": "pin", "objectType": "acme.Entry" }
+                ]),
                 json!({
-                    "actionVersion": "2.0",
-                    "actionId": "acme.write_latest",
-                    "bindings": [
-                        { "alias": "acct", "kind": "pin", "objectType": "acme.Account" },
-                        { "alias": "entry", "kind": "pin", "objectType": "acme.Entry" }
-                    ],
                     "linkWrites": [{
                         "alias": "acct",
                         "link": "latest_entry",
                         "target": "entry"
-                    }],
-                    "writes": []
+                    }]
                 }),
             );
             let errors = check_set(&[bad_link], &base);
             assert!(
-                !errors.is_empty(),
-                "direct linkWrite to sealed latest_entry must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("latest_entry")
+                }),
+                "direct linkWrite to sealed latest_entry must be refused: {errors:?}"
             );
         }
         _ => {
             let base = base_reversible_latest_first(&["acme.audit"]);
-            let bad_undo = simple_action(
-                "acme.undo_without_parent.action",
+            let bad_undo = v2_action(
+                "acme.undo_without_parent",
                 "undo_without_parent",
-                json!({
-                    "actionVersion": "2.0",
-                    "actionId": "acme.undo_without_parent",
-                    "bindings": [
-                        { "alias": "orig", "kind": "pin", "objectType": "acme.Entry" },
-                        { "alias": "rev", "kind": "produce", "objectType": "acme.Entry" }
-                    ],
-                    "reverses": { "target": "orig", "produced": "rev" },
-                    "writes": []
-                }),
+                json!([
+                    { "name": "orig", "mode": "pin", "objectType": "acme.Entry" },
+                    { "name": "rev", "mode": "produce", "objectType": "acme.Entry" }
+                ]),
+                json!({ "reverses": { "target": "orig", "produced": "rev" } }),
             );
             let errors = check_set(&[bad_undo], &base);
             assert!(
-                !errors.is_empty(),
-                "latest_first reversal action without bound parent must be refused"
+                errors.iter().any(|d| {
+                    d.code.as_str() == "v2.core.admit" && d.message.contains("parent")
+                }),
+                "latest_first reversal action without bound parent must be refused: {errors:?}"
             );
         }
     });

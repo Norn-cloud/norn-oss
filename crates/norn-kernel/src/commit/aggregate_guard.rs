@@ -317,7 +317,7 @@ fn resolve_via_parents<V: CommitView + ?Sized>(
     let mut pre_targets = BTreeSet::new();
     if existed_before {
         let Some(targets) = view
-            .link_targets(child_key, via)
+            .link_targets(child_canon.as_fact_key(), via)
             .map_err(CommitError::Host)?
         else {
             return Err(CommitError::DerivedAggregateViolation {
@@ -401,10 +401,11 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
     let mut touched_children: BTreeMap<CanonicalKey, FactKey> = BTreeMap::new();
 
     for (canon, write) in &writes_by_canon {
-        let pre_version = view.version(&write.key).map_err(CommitError::Host)?;
+        let canon_fk = canon.as_fact_key();
+        let pre_version = view.version(canon_fk).map_err(CommitError::Host)?;
         let existed_before = pre_version != FactVersion::ABSENT;
         let pre_type = if existed_before {
-            view.concrete(&write.key)
+            view.concrete(canon_fk)
                 .map_err(CommitError::Host)?
                 .unwrap_or_else(|| write.key.object_type.clone())
         } else {
@@ -430,7 +431,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
         if !parent_aggs.is_empty() {
             let pre_values = if existed_before {
-                view.object_values(&write.key)
+                view.object_values(canon_fk)
                     .map_err(CommitError::Host)?
                     .ok_or_else(|| CommitError::DerivedAggregateViolation {
                         key: write.key.clone(),
@@ -518,9 +519,11 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
         if touched_children.contains_key(&src_canon) {
             continue;
         }
-        let pre_version = view.version(&link.key.source).map_err(CommitError::Host)?;
+        let pre_version = view
+            .version(src_canon.as_fact_key())
+            .map_err(CommitError::Host)?;
         let src_type = if pre_version != FactVersion::ABSENT {
-            view.concrete(&link.key.source)
+            view.concrete(src_canon.as_fact_key())
                 .map_err(CommitError::Host)?
                 .unwrap_or_else(|| link.key.source.object_type.clone())
         } else {
@@ -538,11 +541,12 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
     let mut child_contribs = Vec::new();
     for (child_canon, child_key) in touched_children {
-        let pre_version = view.version(&child_key).map_err(CommitError::Host)?;
+        let child_fk = child_canon.as_fact_key();
+        let pre_version = view.version(child_fk).map_err(CommitError::Host)?;
         let existed_before = pre_version != FactVersion::ABSENT;
         let pre_type = if existed_before {
             Some(
-                view.concrete(&child_key)
+                view.concrete(child_fk)
                     .map_err(CommitError::Host)?
                     .unwrap_or_else(|| child_key.object_type.clone()),
             )
@@ -560,7 +564,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
 
         let pre_row = if existed_before {
             Some(
-                view.object_values(&child_key)
+                view.object_values(child_fk)
                     .map_err(CommitError::Host)?
                     .ok_or_else(|| CommitError::DerivedAggregateViolation {
                         key: child_key.clone(),
