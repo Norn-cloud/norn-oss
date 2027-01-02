@@ -87,6 +87,8 @@ mod earlier_reads;
 mod host_perimeter;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod kept_reports;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod plain_lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 #[cfg(not(target_arch = "wasm32"))]

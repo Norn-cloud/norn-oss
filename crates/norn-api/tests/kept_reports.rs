@@ -18,15 +18,16 @@ use crate::opened_reports::{ITEM, REVEAL, told};
 use crate::query_support::governed::commit_owned;
 
 const STEPS: usize = 10_000;
-const LABELS: [&str; 4] = ["north", "caf\u{e9}", "cafe\u{301}", ""];
+pub(crate) const LABELS: [&str; 4] = ["north", "caf\u{e9}", "cafe\u{301}", ""];
+pub(crate) const STATES: [&str; 3] = ["closed", "old", "open"];
 const REPORTS: [&str; 8] = [
     "grouped", "total", "teams", "means", "prices", "costs", "cheapest", "average",
 ];
-const ROLES: [&str; 3] = ["clerk", "lead", "auditor"];
-const TOOL: &str = "shelf.Tool";
+pub(crate) const ROLES: [&str; 3] = ["clerk", "lead", "auditor"];
+pub(crate) const TOOL: &str = "shelf.Tool";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tools {
+pub(crate) enum Tools {
     Hidden,
     Shown,
     ShownByGrade,
@@ -84,7 +85,7 @@ fn follow<E: SqlEngine>(runtime: &CellRuntime<E>, may_fail: bool) -> Result<(), 
     Err("the turns do not end".into())
 }
 
-fn at<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Value, Failure> {
+pub(crate) fn at<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Value, Failure> {
     path.iter()
         .try_fold(value, |value, key| value.get_mut(*key))
         .ok_or_else(|| format!("no {}", path.join(" ")).into())
@@ -97,12 +98,12 @@ fn put(value: &mut Value, path: &[&str], new: Value) -> Result<(), Failure> {
     Ok(())
 }
 
-fn list<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Vec<Value>, Failure> {
+pub(crate) fn list<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Vec<Value>, Failure> {
     let found = at(value, path)?.as_array_mut();
     found.ok_or_else(|| format!("no list {}", path.join(" ")).into())
 }
 
-fn find<'v>(documents: &'v mut [Value], id: &str) -> Result<&'v mut Value, Failure> {
+pub(crate) fn find<'v>(documents: &'v mut [Value], id: &str) -> Result<&'v mut Value, Failure> {
     let found = documents
         .iter_mut()
         .find(|one| one.get("artifactId") == Some(&json!(id)));
@@ -188,7 +189,7 @@ fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
     Ok(())
 }
 
-fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
+pub(crate) fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/opened_reports.json"))?;
     with_tools(&mut documents, tools)?;
@@ -198,6 +199,10 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
             "constraints": {"min": "0.00", "max": "1000.00"}}),
         json!({"id": "price", "type": {"kind": "decimal", "scale": 2},
             "constraints": {"nullable": true, "min": "-1000.00", "max": "1000.00"}}),
+        json!({"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}}),
+        json!({"id": "state", "type": {"kind": "enum",
+            "values": STATES.map(|state| json!({"value": state}))},
+            "constraints": {"nullable": true}}),
     ]);
     let extension = at(item, &["payload", "extensions", EXTENSION])?;
     let price = json!({"kind": "decimal", "scale": 2, "lo": "-1000.00", "hi": "1000.00"});
@@ -206,6 +211,12 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     put(properties, &["weight"], json!({"type": weight}))?;
     let price = json!({"type": {"kind": "option", "inner": price}});
     put(properties, &["price"], price)?;
+    let note = json!({"kind": "text", "maxBytes": 32});
+    let note = json!({"type": {"kind": "option", "inner": note}});
+    put(properties, &["note"], note)?;
+    let state = json!({"kind": "enum", "values": STATES});
+    let state = json!({"type": {"kind": "option", "inner": state}});
+    put(properties, &["state"], state)?;
     let views = list(extension, &["views"])?;
     let high = views
         .iter()
@@ -264,23 +275,28 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     Ok(documents)
 }
 
+fn chosen(from: &[&str], at: i64) -> RuntimeValue {
+    let chosen = usize::try_from(at).ok().and_then(|at| from.get(at));
+    chosen.map_or(RuntimeValue::Null, |chosen| (*chosen).into())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Marked {
+pub(crate) enum Marked {
     Not,
     Grade,
     Record,
 }
 
 #[derive(Debug, Clone)]
-struct Item {
-    label: usize,
-    grade: i64,
-    price: Option<i64>,
-    marked: Marked,
-    tool: bool,
+pub(crate) struct Item {
+    pub(crate) label: usize,
+    pub(crate) grade: i64,
+    pub(crate) price: Option<i64>,
+    pub(crate) marked: Marked,
+    pub(crate) tool: bool,
 }
 
-fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
+pub(crate) fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
     drop(opened(path, &documents(tools)?)?);
     let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -301,6 +317,8 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
                 ("cost", item.grade.into()),
                 ("price", price),
                 ("weight", format!("{}.5", item.grade).into()),
+                ("note", chosen(&LABELS, item.grade)),
+                ("state", chosen(&STATES, item.grade)),
             ];
             let object_type = if item.tool { TOOL } else { ITEM };
             put_row(object_type, &id, fields)
