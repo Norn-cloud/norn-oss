@@ -30,6 +30,7 @@ decls! {
     "law.model.unknown_binding", T3, Error, "law slot requires an admitted ontology binding and exact visible dependency: {detail}", "0.2.0";
     "law.model.weakens_inherited", T3, Error, "existing law identities cannot be replaced; tightening adds a conjunctive identity", "0.2.0";
     "law.validation.invalid_document", T2, Error, "law document is invalid: {detail}", "0.2.0";
+    "law.validation.not_applied", T2, Error, "no save would apply the law: {detail}", "0.2.0";
     "law.validation.unsupported_temporal", T2, Error, "law temporal shape is unsupported: {detail}", "0.2.0";
     "law.wording.duplicate_locale", T2, Error, "Reviewed wording locale map was refused: duplicate_locale", "0.2.0";
     "law.wording.incomplete_locale", T2, Error, "a declared requirement locale lacks a slot, label or term its rendering needs: {detail}", "0.2.0";

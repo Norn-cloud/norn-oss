@@ -164,6 +164,25 @@ impl<H: CellHost + ?Sized> CellHost for Vacant<'_, '_, H> {
         Ok(targets)
     }
 
+    fn read_link_sources(
+        &self,
+        target: &FactKey,
+        held: (&ObjectTypeName, &str),
+        max_sources: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
+        if self.hides(target) {
+            return Ok(Some(Vec::new()));
+        }
+        let mut sources = self
+            .host
+            .read_link_sources(target, held, max_sources, max_key_bytes)?;
+        if let Some(sources) = &mut sources {
+            sources.retain(|source| !self.hides(&source.key.source));
+        }
+        Ok(sources)
+    }
+
     fn read_predicate(
         &self,
         predicate: &PredicateQuery,

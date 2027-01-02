@@ -7,6 +7,7 @@ use norn_ir::{
 };
 
 use crate::v2_ext::EXTENSION_KEY;
+use crate::v2_ext::law_flow::TypesByKind;
 
 pub type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
 type StatedLinks = Vec<(String, String)>;
@@ -58,6 +59,71 @@ impl AddedRules {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatedRole {
+    pub id: String,
+    pub target: String,
+    pub inverse: Option<String>,
+    pub to_many: bool,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StatedShape {
+    roles: Vec<StatedRole>,
+    children: BTreeMap<String, String>,
+    fields: BTreeMap<String, StatedField>,
+    marked: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StatedField {
+    stored: bool,
+    kind: Option<String>,
+    marked: bool,
+}
+
+impl StatedShape {
+    fn extend(&mut self, object: &JsonValue) {
+        let text = |held: &JsonValue, name: &str| member(held, name)?.decode::<String>().ok();
+        let items = |name: &str| {
+            if let Some(JsonValue::Array(items)) = member(object, name) {
+                items.as_slice()
+            } else {
+                &[]
+            }
+        };
+        self.roles.extend(items("links").iter().filter_map(|held| {
+            let ends = member(held, "cardinality").and_then(|ends| text(ends, "to"));
+            Some(StatedRole {
+                id: text(held, "id")?,
+                target: text(held, "target")?,
+                inverse: text(held, "inverse"),
+                to_many: ends.as_deref() != Some("one"),
+                required: matches!(
+                    member(held, "cardinality").and_then(|ends| member(ends, "required")),
+                    Some(JsonValue::Bool(true))
+                ),
+            })
+        }));
+        let children = items("ownedCollections").iter();
+        self.children.extend(
+            children.filter_map(|held| Some((text(held, "id")?, text(held, "childType")?))),
+        );
+        let marked = |held: &JsonValue| matches!(member(held, "markings"), Some(JsonValue::Array(marks)) if !marks.is_empty());
+        self.marked |= marked(object);
+        let fields = items("properties").iter();
+        self.fields.extend(fields.filter_map(|held| {
+            let field = StatedField {
+                stored: member(held, "computed").is_none(),
+                kind: member(held, "type").and_then(|stated| text(stated, "kind")),
+                marked: marked(held),
+            };
+            Some((text(held, "id")?, field))
+        }));
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RuleContracts {
     parents: Parents,
@@ -66,7 +132,10 @@ pub struct RuleContracts {
     implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
     links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
+    shapes: BTreeMap<ObjectTypeName, StatedShape>,
+    added: BTreeMap<ObjectTypeName, StatedShape>,
     sealed_links: BTreeSet<(ObjectTypeName, String)>,
+    reversal_parents: BTreeSet<(ObjectTypeName, String)>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -230,6 +299,12 @@ impl RuleContracts {
         if let Some(value) = field("interface") {
             self.interface(&artifact.artifact_id, value);
         }
+        if let Some(more) = field("objectTypeExtension")
+            && let Some(target) = member(more, "target")
+            && let Ok(target) = target.decode::<ObjectTypeName>()
+        {
+            self.added.entry(target).or_default().extend(more);
+        }
         let Some(object) = field("objectType") else {
             return;
         };
@@ -288,6 +363,7 @@ impl RuleContracts {
             }
             self.record_reversal_sealed_links(form);
         }
+        self.shapes.entry(name.clone()).or_default().extend(object);
         let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
         let held = self
             .links
@@ -323,6 +399,10 @@ impl RuleContracts {
             self.sealed_links
                 .insert((spec.event.clone(), spec.link.as_str().to_owned()));
             if let Some(chain) = spec.chain {
+                if spec.order == norn_ir::v2::ReversalOrder::LatestFirst {
+                    let parent = (spec.event.clone(), chain.parent_link.as_str().to_owned());
+                    self.reversal_parents.insert(parent);
+                }
                 self.sealed_links
                     .insert((spec.event, chain.previous_link.as_str().to_owned()));
                 self.sealed_links
@@ -378,6 +458,112 @@ impl RuleContracts {
         chain
     }
 
+    fn lineage<'a>(
+        &'a self,
+        name: &'a ObjectTypeName,
+    ) -> impl Iterator<Item = (&'a ObjectTypeName, &'a StatedShape)> {
+        let owners = [name].into_iter().chain(self.ancestors(name));
+        owners.filter_map(|owner| Some((owner, self.shapes.get(owner)?)))
+    }
+
+    #[must_use]
+    pub fn roles_of(&self, name: &ObjectTypeName) -> Vec<(ObjectTypeName, StatedRole)> {
+        let mut found = Vec::<(ObjectTypeName, StatedRole)>::new();
+        for (owner, shape) in self.lineage(name) {
+            for role in &shape.roles {
+                if let Some((holder, held)) = found.iter_mut().find(|(_, held)| held.id == role.id)
+                {
+                    holder.clone_from(owner);
+                    if held.inverse.is_none() {
+                        held.inverse.clone_from(&role.inverse);
+                    }
+                } else {
+                    found.push((owner.clone(), role.clone()));
+                }
+            }
+        }
+        let contracts = self.contracts_of(name.as_str()).into_iter().rev();
+        for asked in contracts.flat_map(|contract| &contract.links) {
+            let held = found
+                .iter_mut()
+                .find(|(_, held)| held.id == asked.id.as_str());
+            if let Some((_, held)) = held
+                && held.inverse.is_none()
+            {
+                held.inverse = asked.inverse.as_ref().map(|name| name.as_str().to_owned());
+            }
+        }
+        found
+    }
+
+    pub(crate) fn a_reversal_gets(&self, name: &ObjectTypeName, link: &str) -> bool {
+        let mut owners = [name].into_iter().chain(self.ancestors(name));
+        owners.any(|owner| {
+            let named = (owner.clone(), link.to_owned());
+            self.reversal_parents.contains(&named)
+        })
+    }
+
+    #[must_use]
+    pub fn required_links(&self, name: &ObjectTypeName) -> BTreeSet<String> {
+        let owners = [name].into_iter().chain(self.ancestors(name));
+        let shapes = owners.flat_map(|owner| [self.shapes.get(owner), self.added.get(owner)]);
+        let own = shapes.flatten().flat_map(|shape| &shape.roles);
+        let own = own.filter(|role| role.required).map(|role| role.id.clone());
+        let contracts = self.contracts_of(name.as_str()).into_iter();
+        let asked = contracts.flat_map(|contract| &contract.links);
+        let asked = asked.filter(|link| link.cardinality.required);
+        own.chain(asked.map(|link| link.id.as_str().to_owned()))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn owned_child(&self, name: &ObjectTypeName, role: &str) -> Option<String> {
+        self.lineage(name)
+            .find_map(|(_, shape)| shape.children.get(role).cloned())
+    }
+
+    #[must_use]
+    pub fn stores_field(&self, name: &ObjectTypeName, field: &str) -> bool {
+        let mut lineage = self.lineage(name);
+        lineage
+            .find_map(|(_, shape)| shape.fields.get(field))
+            .is_some_and(|held| held.stored)
+    }
+
+    #[must_use]
+    pub fn field_kind<'a>(&'a self, name: &'a ObjectTypeName, field: &str) -> Option<&'a str> {
+        let mut lineage = self.lineage(name);
+        lineage
+            .find_map(|(_, shape)| shape.fields.get(field))
+            .and_then(|held| held.kind.as_deref())
+    }
+
+    #[must_use]
+    pub fn is_marked(&self, name: &ObjectTypeName, fields: &BTreeSet<String>) -> bool {
+        let named = |id: &str| fields.contains(id);
+        self.lineage(name).any(|(_, shape)| {
+            let mut stated = shape.fields.iter();
+            shape.marked || stated.any(|(id, held)| held.marked && named(id))
+        }) || self.contracts_of(name.as_str()).into_iter().any(|held| {
+            let mut stated = held.properties.iter();
+            !held.markings.is_empty()
+                || stated.any(|field| !field.markings.is_empty() && named(field.id.as_str()))
+        })
+    }
+
+    #[must_use]
+    pub fn role_target(&self, owner: &str, role: &str) -> Option<String> {
+        let name = ObjectTypeName(owner.to_owned());
+        let own = self.link_target(&name, role).map(str::to_owned);
+        own.or_else(|| {
+            let contracts = self.contracts_of(owner).into_iter();
+            let mut links = contracts.flat_map(|interface| &interface.links);
+            let link = links.find(|held| held.id.as_str() == role)?;
+            Some(link.target.as_str().to_owned())
+        })
+    }
+
     #[must_use]
     pub fn link_target(&self, name: &ObjectTypeName, link: &str) -> Option<&str> {
         for owner in [name].into_iter().chain(self.ancestors(name)) {
@@ -410,6 +596,52 @@ impl RuleContracts {
             );
         }
         Some(found)
+    }
+
+    pub(crate) fn contracts_of(&self, owner: &str) -> Vec<&InterfaceDef> {
+        let lookup = |name: &InterfaceName| self.interfaces.get(name);
+        if let Some(interface) = lookup(&InterfaceName(owner.to_owned())) {
+            return interface.contract_owners(lookup);
+        }
+        self.stated_by_lineage(&ObjectTypeName(owner.to_owned()))
+            .into_iter()
+            .filter_map(lookup)
+            .flat_map(|interface| interface.contract_owners(lookup))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn names_link(&self, owner: &str, link: &str) -> bool {
+        self.link_target(&ObjectTypeName(owner.to_owned()), link)
+            .is_some()
+            || self
+                .contracts_of(owner)
+                .iter()
+                .any(|interface| interface.links.iter().any(|held| held.id.as_str() == link))
+    }
+
+    #[must_use]
+    pub fn rules_named(&self, owner: &str, id: &str) -> Vec<(&str, &Invariant)> {
+        let name = ObjectTypeName(owner.to_owned());
+        let lineage = [&name].into_iter().chain(self.ancestors(&name));
+        let own = lineage
+            .filter_map(|held| self.invariants.get_key_value(held))
+            .map(|(held, rules)| (held.as_str(), rules))
+            .flat_map(|(held, rules)| rules.iter().map(move |rule| (held, rule)));
+        let contracts = self.contracts_of(owner).into_iter();
+        let inherited = contracts.flat_map(|interface| {
+            let rules = interface.invariants.iter();
+            rules.map(move |rule| (interface.name.as_str(), rule))
+        });
+        own.chain(inherited)
+            .filter(|(held, rule)| rule.id.as_str() == id && rule.governs(held))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn is_interface(&self, name: &str) -> bool {
+        self.interfaces
+            .contains_key(&InterfaceName(name.to_owned()))
     }
 
     #[must_use]
@@ -554,6 +786,21 @@ impl RuleContracts {
             added.repeated.extend(repeated.cloned());
         }
         added
+    }
+
+    #[must_use]
+    pub fn types_by_kind(&self) -> TypesByKind {
+        let interfaces = self.interfaces_of_each();
+        let mut found = TypesByKind::new();
+        for name in self.implements.keys() {
+            let stated = interfaces.get(name.as_str()).into_iter().flatten();
+            let stated = stated.map(|interface| ObjectTypeName(interface.as_str().to_owned()));
+            let above = self.ancestors(name).into_iter().chain([name]).cloned();
+            for kind in above.chain(stated) {
+                found.entry(kind).or_default().insert(name.clone());
+            }
+        }
+        found
     }
 
     #[must_use]

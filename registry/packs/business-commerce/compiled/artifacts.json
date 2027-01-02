@@ -397,14 +397,6 @@
         "links": [
           {
             "cardinality": {
-              "from": "one",
-              "to": "many"
-            },
-            "id": "holds",
-            "target": "core.Hold"
-          },
-          {
-            "cardinality": {
               "from": "many",
               "required": true,
               "to": "one"
@@ -857,6 +849,645 @@
             "type": {
               "kind": "text"
             }
+          }
+        ],
+        "invariants": [
+          {
+            "id": "coordinated_lifecycle",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "coordinated_lifecycle",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "commerce.Order",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "status"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "breached",
+                          "cancelled",
+                          "fulfilled",
+                          "promised",
+                          "requested"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "requested"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "requested"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "cond": 2,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 6,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 6
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "phase"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "closed",
+                                  "draft",
+                                  "open"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "draft"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "draft"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 5,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 3,
+                                "rhs": 4
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 5
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "cond": 7,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 9,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "status"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "breached",
+                                  "cancelled",
+                                  "fulfilled",
+                                  "promised",
+                                  "requested"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "promised"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "promised"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 11,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 9,
+                                "rhs": 10
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 16,
+                              "op": {
+                                "cond": 11,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 15,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 15
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 12,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "phase"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "closed",
+                                          "draft",
+                                          "open"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 13,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "open"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "open"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 14,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 12,
+                                        "rhs": 13
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 14
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 16
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 8,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 8
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 37,
+                      "op": {
+                        "cond": 17,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 19,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "status"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "breached",
+                                  "cancelled",
+                                  "fulfilled",
+                                  "promised",
+                                  "requested"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 20,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "fulfilled"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "fulfilled"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 21,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 19,
+                                "rhs": 20
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 26,
+                              "op": {
+                                "cond": 21,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 23,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "status"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "breached",
+                                          "cancelled",
+                                          "fulfilled",
+                                          "promised",
+                                          "requested"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 24,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "cancelled"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "cancelled"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 25,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 23,
+                                        "rhs": 24
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 25
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 22,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 22
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 31,
+                              "op": {
+                                "cond": 26,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 28,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "status"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "breached",
+                                          "cancelled",
+                                          "fulfilled",
+                                          "promised",
+                                          "requested"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 29,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "breached"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "breached"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 30,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 28,
+                                        "rhs": 29
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 30
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 27,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 27
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 36,
+                              "op": {
+                                "cond": 31,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 35,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 35
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 32,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "phase"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "closed",
+                                          "draft",
+                                          "open"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 33,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "closed"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "closed"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 34,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 32,
+                                        "rhs": 33
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 34
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 36
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 18,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 18
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 37
+                }
+              }
+            },
+            "message": "The commercial phase and the inherited commitment status move atomically."
           }
         ]
       }
@@ -1593,624 +2224,9 @@
       },
       "rationale": "The commercial phase and the inherited commitment status move atomically.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "status"
-                  }
-                },
-                "ty": {
-                  "kind": "enum",
-                  "values": [
-                    "breached",
-                    "cancelled",
-                    "fulfilled",
-                    "promised",
-                    "requested"
-                  ]
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "const",
-                  "value": {
-                    "kind": "enum",
-                    "value": "requested"
-                  }
-                },
-                "ty": {
-                  "kind": "enum",
-                  "values": [
-                    "requested"
-                  ]
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "fun": "eq",
-                  "kind": "bin",
-                  "lhs": 0,
-                  "rhs": 1
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 7,
-                "op": {
-                  "cond": 2,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 6,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 6
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "phase"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "closed",
-                            "draft",
-                            "open"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "draft"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "draft"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 5,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 3,
-                          "rhs": 4
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 5
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 17,
-                "op": {
-                  "cond": 7,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 9,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "status"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "breached",
-                            "cancelled",
-                            "fulfilled",
-                            "promised",
-                            "requested"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 10,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "promised"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "promised"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 11,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 9,
-                          "rhs": 10
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 16,
-                        "op": {
-                          "cond": 11,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 15,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": false
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 15
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 12,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "phase"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "closed",
-                                    "draft",
-                                    "open"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 13,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "enum",
-                                    "value": "open"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "open"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 14,
-                                "op": {
-                                  "fun": "eq",
-                                  "kind": "bin",
-                                  "lhs": 12,
-                                  "rhs": 13
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 14
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 16
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 8,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": true
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 8
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 37,
-                "op": {
-                  "cond": 17,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 19,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "status"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "breached",
-                            "cancelled",
-                            "fulfilled",
-                            "promised",
-                            "requested"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 20,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "fulfilled"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "fulfilled"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 21,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 19,
-                          "rhs": 20
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 26,
-                        "op": {
-                          "cond": 21,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 23,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "status"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "breached",
-                                    "cancelled",
-                                    "fulfilled",
-                                    "promised",
-                                    "requested"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 24,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "enum",
-                                    "value": "cancelled"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "cancelled"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 25,
-                                "op": {
-                                  "fun": "eq",
-                                  "kind": "bin",
-                                  "lhs": 23,
-                                  "rhs": 24
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 25
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 22,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 22
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 31,
-                        "op": {
-                          "cond": 26,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 28,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "status"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "breached",
-                                    "cancelled",
-                                    "fulfilled",
-                                    "promised",
-                                    "requested"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 29,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "enum",
-                                    "value": "breached"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "breached"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 30,
-                                "op": {
-                                  "fun": "eq",
-                                  "kind": "bin",
-                                  "lhs": 28,
-                                  "rhs": 29
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 30
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 27,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 27
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 36,
-                        "op": {
-                          "cond": 31,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 35,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": false
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 35
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 32,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "phase"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "closed",
-                                    "draft",
-                                    "open"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 33,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "enum",
-                                    "value": "closed"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "closed"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 34,
-                                "op": {
-                                  "fun": "eq",
-                                  "kind": "bin",
-                                  "lhs": 32,
-                                  "rhs": 33
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 34
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 36
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 18,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": true
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 18
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 37
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "commerce.Order",
+        "invariantId": "coordinated_lifecycle"
       },
       "scope": {
         "objectTypes": [

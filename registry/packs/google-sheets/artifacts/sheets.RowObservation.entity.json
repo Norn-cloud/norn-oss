@@ -107,7 +107,80 @@
           }
         }
       ],
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "positive_row_index",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "positive_row_index",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "sheets.RowObservation",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "row_index"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 1
+                      }
+                    },
+                    "ty": {
+                      "hi": 1,
+                      "kind": "int",
+                      "lo": 1
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ge",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            },
+            "onUnknown": "refuse"
+          },
+          "message": "Google Sheets rows use 1-based A1 indexing; non-positive row numbers are invalid."
+        }
+      ]
     }
   },
   "provenance": {

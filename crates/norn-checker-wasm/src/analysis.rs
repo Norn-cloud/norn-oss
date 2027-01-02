@@ -47,8 +47,17 @@ pub fn law_honesty_with_context_json(
         tenant,
         None,
     );
-    let statuses: Vec<serde_json::Value> = proof
-        .law_receipts(&envelopes)
+    let mut receipts = proof.law_receipts(&envelopes);
+    let stated: std::collections::BTreeSet<_> = receipts
+        .iter()
+        .map(|law| (law.artifact_id.clone(), law.law_id.clone()))
+        .collect();
+    receipts.extend(
+        norn_checker::law_honesty::standing_law_receipts(&envelopes, &base)
+            .into_iter()
+            .filter(|law| !stated.contains(&(law.artifact_id.clone(), law.law_id.clone()))),
+    );
+    let statuses: Vec<serde_json::Value> = receipts
         .iter()
         .map(norn_checker::law_honesty::LawReceiptEntry::to_json_value)
         .collect();

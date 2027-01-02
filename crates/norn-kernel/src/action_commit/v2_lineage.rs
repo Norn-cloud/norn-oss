@@ -9,6 +9,7 @@ use norn_ir::v2::label::{IfcSummary, LabelExpr};
 use norn_ir::v2::ty::CoreType;
 
 use crate::cell_host::{CellCommit, FactExpectation, FactKey, FactVersion, LinkReadExpectation};
+use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::TypeCatalog;
 use crate::governing::GoverningArtifacts;
 
@@ -20,23 +21,37 @@ use super::rules::{LinkLog, Rule, Snapshot, V2Policy};
 
 pub(super) fn fence<E, C, I>(
     commit: &mut CellCommit<E, C, I>,
+    model: CommitModel<'_, '_>,
     (rows, ..): &Snapshot,
     bound: &[Bound],
     log: &LinkLog,
 ) {
-    let mut reads: BTreeMap<FactKey, FactVersion> = BTreeMap::new();
-    for row in bound.iter().filter(|row| row.state.exists()) {
-        reads.entry(row.key.clone()).or_insert(row.state.version);
+    let written = commit.writes.iter();
+    let written: BTreeSet<CanonicalKey> = written
+        .map(|write| model.canonical_key(&write.key))
+        .collect();
+    let bound = bound.iter().filter(|row| row.state.exists());
+    let bound = bound.map(|row| (&row.key, row.state.version));
+    let read = rows.values().map(|(key, version)| (key, *version));
+    let mut exact = BTreeMap::<CanonicalKey, (&FactKey, FactVersion)>::new();
+    for (key, version) in bound.chain(read) {
+        let canonical = model.canonical_key(key);
+        if written.contains(&canonical) {
+            continue;
+        }
+        let held = exact.entry(canonical).or_insert((key, version));
+        let (named, known) = (&key.object_type, &held.0.object_type);
+        if named != known && model.is_a(named, known) {
+            *held = (key, version);
+        }
     }
-    for (key, version) in rows.values() {
-        reads.entry(key.clone()).or_insert(*version);
-    }
-    for write in &commit.writes {
-        reads.remove(&write.key);
-    }
+    let reads: BTreeMap<&FactKey, FactVersion> = exact.into_values().collect();
     let reads = reads
         .into_iter()
-        .map(|(key, expected)| FactExpectation { key, expected })
+        .map(|(key, expected)| FactExpectation {
+            key: key.clone(),
+            expected,
+        })
         .collect();
     commit.reads = reads;
     commit.link_reads = log
@@ -45,6 +60,7 @@ pub(super) fn fence<E, C, I>(
         .map(|((source, link), targets)| LinkReadExpectation {
             source: source.clone(),
             link: link.clone(),
+            held_by: None,
             targets: targets.clone(),
         })
         .collect();

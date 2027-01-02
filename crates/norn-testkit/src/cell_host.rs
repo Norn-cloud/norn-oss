@@ -358,7 +358,7 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
     }
     fn has_link_source(
         &self,
-        source_type: &ObjectTypeName,
+        source_types: &[ObjectTypeName],
         target: &FactKey,
         link: &str,
         excluded: &BTreeSet<FactKey>,
@@ -371,7 +371,8 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
                 return false;
             }
             let held = self.core.concrete.get(&k.source);
-            model.is_a(held.unwrap_or(&k.source.object_type), source_type)
+            let held = held.unwrap_or(&k.source.object_type);
+            source_types.iter().any(|limited| model.is_a(held, limited))
         })))
     }
     fn links_of(&self, k: &FactKey) -> Result<Vec<LinkKey>, Infallible> {

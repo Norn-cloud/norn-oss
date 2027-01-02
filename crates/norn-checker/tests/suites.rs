@@ -15,11 +15,13 @@ mod conservation_balance;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 mod core_units;
+mod created_links;
 mod decision;
 mod extension_scope;
 #[path = "incremental.rs"]
 mod incremental;
 mod inherited_rules;
+mod interface_links;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
 mod law_preservation;
@@ -30,6 +32,7 @@ mod quantity_ledger;
 mod quantity_ledger_properties;
 mod refused_changes;
 mod sod_typed_paths;
+mod standing_laws;
 mod v2_extension;
 mod value_flows;
 mod weighted_goal;

@@ -128,7 +128,80 @@
           }
         }
       ],
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "non_negative_charge_amount",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "non_negative_charge_amount",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "stripe.ChargeObservation",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "amount_cents"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": 0,
+                      "kind": "int",
+                      "lo": 0
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ge",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            },
+            "onUnknown": "refuse"
+          },
+          "message": "Observed Stripe charge amounts must be non-negative minor units."
+        }
+      ]
     }
   },
   "provenance": {

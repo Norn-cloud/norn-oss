@@ -284,6 +284,7 @@ sources = [
     "crates/norn-kernel/src/commit/immutable.rs",
     "crates/norn-kernel/src/commit/mod.rs",
     "crates/norn-kernel/src/commit/ownership_guard.rs",
+    "crates/norn-kernel/src/commit/required_links.rs",
     "crates/norn-kernel/src/commit/reversal_guard.rs",
     "crates/norn-kernel/src/decision_commit.rs",
     "crates/norn-kernel/src/decision_commit/object_index.rs",
@@ -370,6 +371,7 @@ sources = [
     "crates/norn-cell/src/host/v2_commit.rs",
     "crates/norn-cell/src/kept_count.rs",
     "crates/norn-cell/src/kept_tally.rs",
+    "crates/norn-cell/src/link_guard.rs",
     "crates/norn-cell/src/link_lineage.rs",
     "crates/norn-cell/src/migration.rs",
     "crates/norn-cell/src/model.rs",
@@ -1160,6 +1162,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/link_guard.rs::link_sources -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/review_subjects.rs"
+law = "classification-version"
+guard = "crate::review_subjects::model_is_a"
 
 [mediation."crates/norn-cell/src/link_lineage.rs::HostReader::stores_link_markings -> query_optional"]
 layer = "durable"

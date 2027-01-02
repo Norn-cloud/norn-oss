@@ -130,6 +130,122 @@
             "kind": "text"
           }
         }
+      ],
+      "invariants": [
+        {
+          "id": "code_non_empty",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "code_non_empty",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "intel.Dossier",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "bool",
+                        "value": true
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "kind": "if",
+                      "cond": 0,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 1,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "code"
+                              }
+                            },
+                            "ty": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            }
+                          },
+                          {
+                            "id": 2,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "text",
+                                "value": ""
+                              }
+                            },
+                            "ty": {
+                              "kind": "text",
+                              "maxBytes": 0
+                            }
+                          },
+                          {
+                            "id": 3,
+                            "op": {
+                              "fun": "ne",
+                              "kind": "bin",
+                              "lhs": 1,
+                              "rhs": 2
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 3
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 4
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 5
+              }
+            }
+          },
+          "message": "Every compartmented dossier requires a non-empty reference code."
+        }
       ]
     }
   },

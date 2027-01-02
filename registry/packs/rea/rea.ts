@@ -325,7 +325,7 @@ export const Hold = Norn.interfaceType({
     expires_at: Schema.NullOr(Norn.ref("iso8601.timestamp")),
   }),
   links: [
-    { id: "resource", description: "The resource held.", target: Resource, cardinality: { to: "one", from: "many", required: true } },
+    { id: "resource", description: "The resource held.", target: Resource, inverse: "holds", cardinality: { to: "one", from: "many", required: true } },
     { id: "holder", description: "The agent the quantity is held for.", target: Agent, cardinality: { to: "one", from: "many", required: true } },
     { id: "secures", description: "The commitment the hold secures, if any.", target: Commitment, cardinality: { to: "one", from: "many" } },
   ],
@@ -541,6 +541,7 @@ export const ValuedLedgerEffect = Norn.interfaceType({
       id: "event",
       description: "The valued economic event this ledger effect belongs to.",
       target: ValuedEvent,
+      inverse: "effects",
       cardinality: { to: "one", from: "many", required: true },
     },
   ],

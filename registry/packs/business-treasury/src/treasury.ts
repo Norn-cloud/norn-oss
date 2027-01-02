@@ -54,7 +54,6 @@ export const FinancialAccount = Norn.type({
     { id: "owner", target: party, cardinality: toOne },
     { id: "custodian", target: party, cardinality: toOne },
     { id: "facility", target: facility, cardinality: toOne },
-    { id: "holds", target: "core.Hold", cardinality: { to: "many", from: "one" } },
   ],
   lifecycles: [{
     property: "shift_status", initial: ["closed"], terminal: [],
