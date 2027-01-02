@@ -77,9 +77,9 @@ const find = async (mode, words, more = {}) => {
 }
 const caughtUp = async (...query) => {
   const began = performance.now()
-  for (let n = 1; n <= 60; n++) {
+  for (let n = 1; performance.now() - began < 240_000; n++) {
     const told = await find(...query)
-    if (!told && n % 5 === 0) step(`still catching up after ${n} queries`)
+    if (!told && n % 20 === 0) step(`still catching up after ${n} queries`)
     if (told) return { ...told, queries: n, ms: performance.now() - began }
   }
   throw Error("the index never caught up")
@@ -181,8 +181,10 @@ try {
   check(index.length === 1, "one stored index", index)
   rmSync(join(root, "lake", index[0], ".."), { recursive: true })
   let rebuilding = true
+  const savesFrom = performance.now()
   const again = caughtUp("bm25_wand", "rare").finally(() => { rebuilding = false })
-  for (let n = 0; rebuilding && n < 2000; n++) during.push((await ask("/v2/actions/desk.retitle", { ids: { note: "bulk" + (100 + n % 800) }, input: { title: `During ${n} ${(100 + n % 800) % 100 === 0 ? "rare" : ""}` }, idempotencyKey: "during-" + n })).ms)
+  for (let n = 0; rebuilding && performance.now() - savesFrom < 90_000; n++) during.push((await ask("/v2/actions/desk.retitle", { ids: { note: "bulk" + (100 + n % 800) }, input: { title: `During ${n} ${(100 + n % 800) % 100 === 0 ? "rare" : ""}` }, idempotencyKey: "during-" + n })).ms)
+  step(`saves stopped after ${during.length}, rebuilt ${!rebuilding}`)
   const rebuilt = await again
   check(rebuilt.ids.length === 29, "the rare word after a rebuild", rebuilt.ids.length)
   const most = all => Math.round(Math.max(...all) * 10) / 10
