@@ -2593,40 +2593,74 @@ view ok_lim
       },
       () => {
         const snapPolicy = makeBasePolicy(["d.Product", "d.Line"], [{ id: "make_meta", fqn: "d.make_meta", res: "d.Product" }])
-        const makeMetaAction = (ruleOverrides: Record<string, unknown>) => ({
-          artifactId: "d.make_meta.action",
-          kind: "action",
-          payload: {
-            extensions: {
-              "norn.v2/1.0.0": {
-                action: {
-                  access: "d.desk",
-                  contract: {
-                    actionId: "d.make_meta",
-                    bindings: [
-                      { mode: "pin", name: "product", objectType: "d.Product" },
-                      { mode: "produce", name: "line", objectType: "d.Line" },
+        const makeMetaAction = (ruleTransform: (rule: Record<string, unknown>) => Record<string, unknown>) => {
+          const baseWrite = makeSynthSnapWrite("d.make_meta")
+          return {
+            artifactId: "d.make_meta.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    access: "d.desk",
+                    contract: {
+                      actionId: "d.make_meta",
+                      bindings: [
+                        { mode: "pin", name: "product", objectType: "d.Product" },
+                        { mode: "produce", name: "line", objectType: "d.Line" },
+                      ],
+                    },
+                    linkWrites: [
+                      { alias: "line", objectType: "d.Line", link: "product", targetType: "d.Product", targetBinding: "product" },
                     ],
+                    writes: [{ ...baseWrite, rule: ruleTransform(baseWrite.rule) }],
                   },
-                  linkWrites: [
-                    { alias: "line", objectType: "d.Line", link: "product", targetType: "d.Product", targetBinding: "product" },
-                  ],
-                  writes: [makeSynthSnapWrite("d.make_meta", ruleOverrides)],
                 },
               },
             },
-          },
-        })
-        expect(printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({})])).toContain("action make_meta")
-        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({ slice: [] })])).toThrow(
+          }
+        }
+        expect(printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => r)])).toContain("action make_meta")
+        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => ({ ...r, slice: [] }))])).toThrow(
           /does not match synthesized snapshot capture/,
         )
-        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({ ruleId: "d.other" })])).toThrow(
-          /does not match synthesized snapshot capture/,
-        )
-        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({ output: { kind: "bool" } })])).toThrow(
-          /does not match synthesized snapshot capture/,
-        )
+        expect(() =>
+          printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => ({ ...r, ruleId: "d.other" }))]),
+        ).toThrow(/does not match synthesized snapshot capture/)
+        expect(() =>
+          printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => ({ ...r, output: { kind: "bool" } }))]),
+        ).toThrow(/does not match synthesized snapshot capture/)
+        expect(() =>
+          printIrToNorn([
+            snapPolicy,
+            snapProduct,
+            snapLine,
+            makeMetaAction((r) => {
+              const { ruleVersion: _v, ...rest } = r
+              return rest
+            }),
+          ]),
+        ).toThrow(/does not match synthesized snapshot capture/)
+        expect(() =>
+          printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => ({ ...r, ruleVersion: 42 }))]),
+        ).toThrow(/does not match synthesized snapshot capture/)
+        expect(() =>
+          printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => ({ ...r, ruleVersion: null }))]),
+        ).toThrow(/does not match synthesized snapshot capture/)
+        expect(() =>
+          printIrToNorn([
+            snapPolicy,
+            snapProduct,
+            snapLine,
+            makeMetaAction((r) => {
+              const { params: _p, ...rest } = r
+              return rest
+            }),
+          ]),
+        ).toThrow(/does not match synthesized snapshot capture/)
+        expect(() =>
+          printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction((r) => ({ ...r, params: null }))]),
+        ).toThrow(/does not match synthesized snapshot capture/)
       },
       () => {
         expect(() =>

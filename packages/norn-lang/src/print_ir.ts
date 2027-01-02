@@ -1090,15 +1090,6 @@ function resolveSnapshotInheritedMarkings(
   return hopMarkings
 }
 
-const SUPPORTED_SYNTHESIZED_SNAPSHOT_RULE_KEYS: ReadonlySet<string> = new Set([
-  "ruleId",
-  "ruleVersion",
-  "params",
-  "output",
-  "slice",
-  "program",
-])
-
 function isExactSynthesizedSnapshotWrite(
   actionId: string,
   rule: JsonObj,
@@ -1108,56 +1099,80 @@ function isExactSynthesizedSnapshotWrite(
   propType: JsonObj | undefined,
   linkWriteTargetByAliasLink: ReadonlyMap<string, string>,
   bindingFqn: ReadonlyMap<string, string>,
+  actionSliceByAlias: ReadonlyMap<string, JsonObj>,
 ): boolean {
-  for (const key of Object.keys(rule)) {
-    if (!SUPPORTED_SYNTHESIZED_SNAPSHOT_RULE_KEYS.has(key)) return false
-  }
-  if (asStr(rule["ruleId"]) !== `${actionId}.write.${binding}.${property}`) return false
-  const ruleVersion = asStr(rule["ruleVersion"])
-  if (ruleVersion !== undefined && ruleVersion !== "3") return false
-  const ruleParams = asObj(rule["params"])
-  if (rule["params"] !== undefined && (ruleParams === undefined || Object.keys(ruleParams).length !== 0)) {
-    return false
-  }
-  if (propType === undefined || rule["output"] === undefined) return false
-  if (canonicalJson(rule["output"]) !== canonicalJson(propType)) return false
-
-  const program = asObj(rule["program"])
-  if (program === undefined) return false
-  if (asArr(program["params"]).length !== 0 || asArr(program["tables"]).length !== 0) return false
-  const body = asObj(program["body"])
-  const lets = asArr(body?.["lets"])
-  if (lets.length !== 1 || asNum(body?.["result"]) !== 0) return false
-  const only = asObj(lets[0])
-  if (asNum(only?.["id"]) !== 0) return false
-  if (only?.["ty"] === undefined || canonicalJson(only["ty"]) !== canonicalJson(propType)) return false
-  const op = asObj(only["op"])
-  if (op === undefined) return false
-
+  if (propType === undefined) return false
   const firstHop = snap.hops[0]!
   const restHops = snap.hops.slice(1)
   const targetAlias = linkWriteTargetByAliasLink.get(`${binding}.${firstHop}`)
-  const actualSlice = rule["slice"] === undefined ? [] : asArr(rule["slice"])
-  if (rule["slice"] !== undefined && !Array.isArray(rule["slice"])) return false
 
   if (targetAlias !== undefined) {
     const targetFqn = bindingFqn.get(targetAlias)
     if (targetFqn === undefined) return false
-    const expectedSlice = [{ key: "triggerObject", name: targetAlias, objectType: targetFqn }]
-    if (canonicalJson(actualSlice) !== canonicalJson(expectedSlice)) return false
-    if (asStr(op["kind"]) !== "read") return false
-    const path = asObj(op["path"])
-    if (path === undefined) return false
-    if (asStr(path["alias"]) !== targetAlias) return false
-    if (asStr(path["property"]) !== snap.property) return false
-    const actualHops = asArr(path["hops"]).map((h) => String(h))
-    return sameStringArray(actualHops, restHops)
+    const sliceEntry = actionSliceByAlias.get(targetAlias) ?? {
+      key: "triggerObject",
+      name: targetAlias,
+      objectType: targetFqn,
+    }
+    const sliceKeys = Object.keys(sliceEntry)
+    if (
+      sliceKeys.length !== 3 ||
+      asStr(sliceEntry["name"]) !== targetAlias ||
+      asStr(sliceEntry["objectType"]) !== targetFqn
+    ) {
+      return false
+    }
+    const rawKey = sliceEntry["key"]
+    if (rawKey !== "triggerObject") {
+      const keyObj = asObj(rawKey)
+      const linkObj = asObj(keyObj?.["link"])
+      if (
+        keyObj === undefined ||
+        Object.keys(keyObj).length !== 1 ||
+        linkObj === undefined ||
+        Object.keys(linkObj).length !== 2 ||
+        asStr(linkObj["from"]) === undefined ||
+        asStr(linkObj["link"]) === undefined
+      ) {
+        return false
+      }
+    }
+    const expectedPath: JsonObj =
+      restHops.length > 0
+        ? { alias: targetAlias, hops: [...restHops], property: snap.property }
+        : { alias: targetAlias, property: snap.property }
+    const expectedRule: JsonObj = {
+      ruleId: `${actionId}.write.${binding}.${property}`,
+      ruleVersion: "3",
+      params: {},
+      output: propType,
+      slice: [sliceEntry],
+      program: {
+        params: [],
+        body: {
+          lets: [{ id: 0, ty: propType, op: { kind: "read", path: expectedPath } }],
+          result: 0,
+        },
+      },
+    }
+    return canonicalJson(rule) === canonicalJson(expectedRule)
   }
-  if (actualSlice.length !== 0) return false
+
   if (asStr(propType["kind"]) !== "option") return false
-  if (asStr(op["kind"]) !== "const") return false
-  const val = asObj(op["value"])
-  return asStr(val?.["kind"]) === "none"
+  const expectedRule: JsonObj = {
+    ruleId: `${actionId}.write.${binding}.${property}`,
+    ruleVersion: "3",
+    params: {},
+    output: propType,
+    program: {
+      params: [],
+      body: {
+        lets: [{ id: 0, ty: propType, op: { kind: "const", value: { kind: "none" } } }],
+        result: 0,
+      },
+    },
+  }
+  return canonicalJson(rule) === canonicalJson(expectedRule)
 }
 
 interface IndexedActionInfo {
@@ -2584,6 +2599,14 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         }
       }
       const seenSnapshotWrites = new Set<string>()
+      const actionSliceByAlias = new Map<string, JsonObj>()
+      for (const sRaw of asArr(act["slice"])) {
+        const sObj = asObj(sRaw)
+        const sName = asStr(sObj?.["name"])
+        if (sObj !== undefined && sName !== undefined && !actionSliceByAlias.has(sName)) {
+          actionSliceByAlias.set(sName, sObj)
+        }
+      }
 
       const sets: WriteNode[] = []
       for (const wRaw of asArr(act["writes"])) {
@@ -2619,6 +2642,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
               asObj(propInfo["type"]),
               linkWriteTargetByAliasLink,
               bindingFqn,
+              actionSliceByAlias,
             )
           ) {
             throw new Error(
