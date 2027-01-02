@@ -793,7 +793,7 @@ fn lists_beside_a_save(lists: usize) -> Checked {
     let during_a_save = |path: &'static str, waiting: usize| -> Outcome<_> {
         let host = runtime.host();
         let saving = host.cell().map_err(refused)?;
-        let started = std::sync::Barrier::new(waiting + 1);
+        let started = std::sync::Barrier::new(waiting.saturating_add(1));
         std::thread::scope(|scope| {
             let (tell, told) = std::sync::mpsc::channel();
             let (ask, started) = (&ask, &started);
@@ -818,9 +818,10 @@ fn lists_beside_a_save(lists: usize) -> Checked {
             drop(saving);
             assert!(rested, "a list waits for a save with a read connection");
             for list in lists {
-                let late = list.join().unwrap();
+                let late = list.join().ok();
                 assert!(
-                    late.0 == 200 && late.1.contains("passes.expire"),
+                    late.as_ref()
+                        .is_some_and(|late| late.0 == 200 && late.1.contains("passes.expire")),
                     "{late:?}"
                 );
             }
