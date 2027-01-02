@@ -1543,7 +1543,7 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [sync] } })"#;
                     _ => None,
                 })
                 .collect();
-            assert!(opt_reads.first().is_some());
+            assert_eq!(opt_reads.len(), 2);
             assert!(
                 opt_reads
                     .iter()

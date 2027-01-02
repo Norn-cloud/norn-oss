@@ -532,18 +532,25 @@ pub(super) fn receipt(
         let declared = decl.and_then(|decl| decl.properties.get(name));
         let plain = is_member_id(name) && !name.starts_with(RESERVED);
         if plain
-            && declared.is_some_and(|prop| {
-                prop.snapshot.is_none()
-                    && (!prop.create_only || binding.mode == BindingMode::Produce)
-                    && (!text || matches!(prop.ty, CoreType::Text { .. }))
-            })
+            && let Some(prop) = declared
+            && (!text || matches!(prop.ty, CoreType::Text { .. }))
         {
+            if prop.snapshot.is_some() || (prop.create_only && binding.mode != BindingMode::Produce)
+            {
+                return Err(effect_error(
+                    node,
+                    format!(
+                        "{name:?} is not writable after create on {}",
+                        binding.object_type.0
+                    ),
+                ));
+            }
             Ok(name.to_owned())
         } else {
             Err(effect_error(
                 node,
                 format!(
-                    "{name:?} is not a writable property of {} it can hold",
+                    "{name:?} is not a property of {} it can hold",
                     binding.object_type.0
                 ),
             ))

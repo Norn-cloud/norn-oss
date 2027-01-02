@@ -1635,7 +1635,11 @@ fn unknown_or_required_empty_link_never_becomes_none() {
         }
     }))
     .unwrap();
-    let rule = prepare_rule(&payload, &CoreEnv::default()).unwrap();
+    let env = CoreEnv {
+        aliases: BTreeMap::from([("child".to_owned(), ReadSource::Snapshot)]),
+        budget: FUEL_BUDGET,
+    };
+    let rule = prepare_rule(&payload, &env).unwrap();
     let child_key = FactKey::new("demo.Child", "c1");
     let child_type = ObjectTypeName("demo.Child".to_owned());
 
@@ -1666,8 +1670,19 @@ fn unknown_or_required_empty_link_never_becomes_none() {
         };
         let result = view.evaluate(&rule, &BTreeMap::new());
         match case {
-            0 => assert_eq!(result.ok(), Some(Value::None)),
-            _ => assert!(result.is_err(), "case {case} must fail closed: {result:?}"),
+            0 => assert_eq!(
+                result.as_ref().ok(),
+                Some(&Value::None),
+                "case 0: {result:?}"
+            ),
+            _ => assert!(
+                matches!(
+                    result,
+                    Err(super::ActionRefusal::V2Domain { ref refusal, .. })
+                        if refusal.code == "core.read"
+                ),
+                "case {case} must fail closed with core.read: {result:?}"
+            ),
         }
     });
 }
