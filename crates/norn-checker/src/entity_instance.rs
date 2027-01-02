@@ -217,6 +217,7 @@ pub struct EffectiveProperty {
     write_authority: WriteAuthority,
     origin: Option<norn_ir::PropertyOrigin>,
     post_create: PostCreateMutability,
+    pub personal: Option<norn_ir::PersonalText>,
     pub id: PropertyId,
     pub named_type: Option<PropertyTypeName>,
     pub kind: EffectiveKind,
@@ -323,6 +324,7 @@ impl EffectiveProperty {
             } else {
                 PostCreateMutability::Mutable
             },
+            personal: property.personal,
             id: property.id.clone(),
             named_type: if let PropertyType::Ref { name, .. } = &property.property_type {
                 Some(name.clone())
@@ -388,6 +390,7 @@ impl EffectiveProperty {
                 computed: None,
                 currency_field: None,
                 semantic_unit: None,
+                personal: None,
             };
             let resolved = crate::property_types::resolve_type(
                 &member.property_type,

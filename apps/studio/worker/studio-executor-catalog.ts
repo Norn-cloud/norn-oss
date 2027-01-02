@@ -155,10 +155,15 @@ async function catalog(defs:Installed|null,native:Tool[],extra:Tool[],send:Send,
     entries.set(entry.path,entry)
   }
   const artifacts = defs?.artifacts.map(row=>record(row.artifact) ? row.artifact : row) ?? []
-  const actions = artifacts.flatMap(({payload})=>{
-    if (!record(payload) || !record(payload.extensions)) return []
-    const ext = payload.extensions["norn.v2/1.0.0"]
-    if (!record(ext) || !record(ext.action)) return []
+  const extended = artifacts.flatMap(({payload})=>{
+    const ext = record(payload) && record(payload.extensions) && payload.extensions["norn.v2/1.0.0"]
+    return record(payload) && record(ext) ? [{payload,ext}] : []
+  })
+  const personal = new Set(extended.flatMap(({ext:{object}})=>record(object) && record(object.properties) ?
+    Object.entries(object.properties).flatMap(([name,property])=>
+      record(property) && property.personal ? [object.name+"."+name] : []) : []))
+  const actions = extended.flatMap(({payload,ext})=>{
+    if (!record(ext.action)) return []
     const action = ext.action
     if (!record(action.contract) || action.contract.actionId !== payload.actionId || !qualified(payload.actionId)) refuse()
     return [{action,payload,id:payload.actionId}]
@@ -196,6 +201,8 @@ async function catalog(defs:Installed|null,native:Tool[],extra:Tool[],send:Send,
   for (const {action,payload,id} of actions) {
     if (!record(payload.inputSchema) || !record(action.contract) || !Array.isArray(action.contract.bindings) ||
         action.preflightOnly || action.acceptReceipt) continue
+    const inputs = Object.keys(record(action.inputSchema) ? action.inputSchema : {})
+    if (action.contract.bindings.some(b=>record(b) && inputs.some(name=>personal.has(b.objectType+"."+name)))) continue
     const commands = action.commands ?? []
     if (!Array.isArray(commands)) refuse()
     const paths:string[] = []

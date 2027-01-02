@@ -8,6 +8,7 @@ use norn_api::auth_lease::LeaseEnd;
 use norn_api::definition_changes::FrozenFork;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::LiveCell as _;
+use norn_api::personal::Fetched;
 use norn_api::pseudonym_secret::PseudonymSecret;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
@@ -32,6 +33,7 @@ use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, decides};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
 use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
+use crate::personal_text::{Sweep, Turned, dispatched, earliest, next_erasure_on, with_text};
 use crate::search_follow::ReadSearchChanges;
 use crate::thread::CellThread;
 
@@ -115,6 +117,7 @@ pub struct CellActor {
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
+    pub(crate) erasing: tokio::sync::Mutex<Option<Sweep>>,
 }
 
 #[async_trait::async_trait]
@@ -140,6 +143,7 @@ impl Actor for CellActor {
             failed_wakes: AtomicU32::new(0),
             live: live_updates().then(|| Arc::new(Live::new(Arc::clone(&resolver)))),
             resolver,
+            erasing: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -242,7 +246,16 @@ impl Handler<WakeNow> for CellActor {
                 move |delivery| async move {
                     let failed = u32::try_from(delivery.retry_count).unwrap_or(0);
                     this.failed_wakes.store(failed, Ordering::Release);
-                    this.deliver_due_timers(&wake_ctx, now).await
+                    let timers = this.deliver_due_timers(&wake_ctx, now).await;
+                    let erasure = match this.resolve_alarm_scope(&wake_ctx).await? {
+                        Some(scope) => this.finish_erasures(&scope, now).await,
+                        None => None,
+                    };
+                    let erasure = erasure.map(|at| i64::try_from(at).unwrap_or(i64::MAX));
+                    timers.map(|next| match (next, erasure) {
+                        (Some(next), Some(erasure)) => Some(next.min(erasure)),
+                        (next, erasure) => next.or(erasure),
+                    })
                 },
             )
             .await;
@@ -435,9 +448,13 @@ impl CellActor {
         let next = self
             .cell
             .call_announced(move |slot| {
+                let checked_at = slot.keys_checked;
                 next_known(slot.runtime.as_deref(), now, |runtime| {
                     let _advanced = runtime.advance_clock_to(now);
-                    next_timer_on(runtime, now)
+                    earliest(
+                        next_timer_on(runtime, now),
+                        next_erasure_on(runtime, checked_at, now),
+                    )
                 })
             })
             .await?;
@@ -594,7 +611,6 @@ impl CellActor {
             Ok(asked_by) => asked_by,
             Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
         };
-        let actor = asked_by.as_ref().and_then(SignedIn::actor);
         if http_req.path == FORK_ACCESS
             && let Err(refused) = self.knows_fork(ctx, main, &http_req).await
         {
@@ -608,52 +624,98 @@ impl CellActor {
             Err(refused) => return into_rivet_response(*refused).into(),
         };
         let decides = decides(&http_req);
-        let Some(place) = self.cell.enter(actor.map(Arc::as_ref)) else {
-            return overloaded_response("too many requests are waiting").into();
-        };
-        let scope_for_alarm = scope.clone();
         let may_commit = is_mutating
             || norn_api::route_table::effect(&http_req.method, &http_req.path)
                 == Some(norn_api::route_table::RouteEffect::Commits);
-        let live = self.live.clone().filter(|_| may_commit);
+        let asked = Arc::new(AskedOf {
+            request: http_req,
+            frozen,
+            asked_by,
+            scope,
+            is_mutating,
+            may_commit,
+        });
+        let mut turned = self.take_request(ctx, main, &asked, Vec::new()).await;
+        for _again in 0..KEY_ROUNDS {
+            let asks = match &mut turned {
+                Ok(turned) if turned.needs_keys() => std::mem::take(&mut turned.asks),
+                Ok(_) | Err(_) => break,
+            };
+            turned = match self.fetch_keys(ctx, main, &asked.scope, asks).await {
+                Ok(fetched) => self.take_request(ctx, main, &asked, fetched).await,
+                Err(refused) => Ok(Turned::plain(refused)),
+            };
+        }
+        let response = match turned {
+            Ok(turned) => with_text(main, turned).await,
+            Err(overloaded) => return (*overloaded).into(),
+        };
+        if decides {
+            self.releases_fork(ctx, main, &response).await;
+        }
+        into_rivet_response(response).into()
+    }
+}
+
+const KEY_ROUNDS: usize = 4;
+
+struct AskedOf {
+    request: HttpRequest,
+    frozen: Option<(String, FrozenFork)>,
+    asked_by: Option<SignedIn>,
+    scope: CellScope,
+    is_mutating: bool,
+    may_commit: bool,
+}
+
+impl CellActor {
+    async fn take_request(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        asked: &Arc<AskedOf>,
+        fetched: Vec<Fetched>,
+    ) -> Result<Turned, Box<Response>> {
+        let actor = asked.asked_by.as_ref().and_then(SignedIn::actor);
+        let Some(place) = self.cell.enter(actor.map(Arc::as_ref)) else {
+            return Err(Box::new(overloaded_response(
+                "too many requests are waiting",
+            )));
+        };
+        let request = &asked.request;
+        let live = self.live.clone().filter(|_| asked.may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let installing =
-            norn_api::route_table::installing(&http_req.method, &http_req.path).is_some();
+            norn_api::route_table::installing(&request.method, &request.path).is_some();
         let announced = installing.then(|| self.cell.announce());
-        let guard = self.guard(ctx, main, &scope);
+        let guard = self.guard(ctx, main, &asked.scope);
+        let on_slot = Arc::clone(asked);
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
                 dispatch_on_slot(
                     slot,
-                    (scope, failed_wakes),
-                    (&http_req, frozen.as_ref()),
-                    asked_by.as_ref(),
-                    now_ms(),
-                    is_mutating,
+                    (&on_slot, failed_wakes),
+                    fetched,
                     (live.as_deref(), guard),
                 )
             }),
         );
-        let arm = |(response, next_due): (HttpResponse, Option<u64>)| async move {
+        let arm = |(turned, next_due): (Turned, Option<u64>)| async move {
             let Some(at) = next_due else {
-                return (response, Arming::NotAsked);
+                return (turned, Arming::NotAsked);
             };
-            if self.arm_next_timer(ctx, main, &scope_for_alarm, at).await {
-                (response, Arming::Settled)
+            if self.arm_next_timer(ctx, main, &asked.scope, at).await {
+                (turned, Arming::Settled)
             } else {
-                (response, Arming::Failed)
+                (turned, Arming::Failed)
             }
         };
-        let response = self
+        Ok(self
             .alarm
             .saving(save, |_gone| false, arm)
             .await
-            .unwrap_or_else(|_gone| unavailable_response("cell worker unavailable"));
-        if decides {
-            self.releases_fork(ctx, main, &response).await;
-        }
-        into_rivet_response(response).into()
+            .unwrap_or_else(|_gone| Turned::plain(unavailable_response("cell worker unavailable"))))
     }
 }
 
@@ -729,41 +791,54 @@ fn answer(
     ready: &Ready<'_>,
     actor: Option<&norn_api::LocalActor>,
     frozen: Option<&(String, FrozenFork)>,
-) -> HttpResponse {
+    keys: (u64, Vec<Fetched>),
+) -> Turned {
     let http_req = ready.request();
-    if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
-        runtime
-            .project_batch(http_req, actor)
-            .unwrap_or_else(|error| HttpResponse::refusal(&error))
-    } else if http_req.method == "GET" && http_req.path == crate::access::ADMISSION {
-        runtime
-            .admission(actor)
-            .unwrap_or_else(|error| HttpResponse::refusal(&error))
-    } else if http_req.method == "POST" && http_req.path == FORK_ACCESS {
-        runtime.answer_fork_request(http_req, actor)
-    } else if let Some((operation, frozen)) = frozen {
-        runtime.review_fork(http_req, actor, operation, frozen)
-    } else {
-        runtime.dispatch(http_req, actor)
-    }
+    Turned::plain(
+        if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
+            runtime
+                .project_batch(http_req, actor)
+                .unwrap_or_else(|error| HttpResponse::refusal(&error))
+        } else if http_req.method == "GET" && http_req.path == crate::access::ADMISSION {
+            runtime
+                .admission(actor)
+                .unwrap_or_else(|error| HttpResponse::refusal(&error))
+        } else if http_req.method == "POST" && http_req.path == FORK_ACCESS {
+            runtime.answer_fork_request(http_req, actor)
+        } else if let Some((operation, frozen)) = frozen {
+            runtime.review_fork(http_req, actor, operation, frozen)
+        } else {
+            return dispatched(runtime, http_req, actor, keys);
+        },
+    )
 }
 
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
-    (scope, failed_wakes): (CellScope, u32),
-    (http_req, frozen): (&HttpRequest, Option<&(String, FrozenFork)>),
-    asked_by: Option<&SignedIn>,
-    now: u64,
-    is_mutating: bool,
+    (asked, failed_wakes): (&AskedOf, u32),
+    fetched: Vec<Fetched>,
     (live, guard): (Option<&Live>, impl FnOnce(&Handle) -> Result<Covered>),
-) -> (HttpResponse, Option<u64>) {
+) -> (Turned, Option<u64>) {
+    let AskedOf {
+        request: http_req,
+        frozen,
+        asked_by,
+        scope,
+        is_mutating,
+        ..
+    } = asked;
+    let (now, frozen, asked_by) = (now_ms(), frozen.as_ref(), asked_by.as_ref());
     let handle = slot.handle.clone();
-    if let Err(refusal) = runtime_on_slot(slot, scope, now) {
-        return (HttpResponse::refusal(&refusal), None);
+    if let Err(refusal) = runtime_on_slot(slot, scope.clone(), now) {
+        return (Turned::plain(HttpResponse::refusal(&refusal)), None);
     }
+    let checked_at = slot.keys_checked;
     let opening = std::mem::take(&mut slot.unasked);
     let Some(runtime) = slot.runtime.as_ref() else {
-        return (unavailable_response("cell unavailable"), None);
+        return (
+            Turned::plain(unavailable_response("cell unavailable")),
+            None,
+        );
     };
     if opening {
         runtime.timers().resume(failed_wakes);
@@ -780,20 +855,23 @@ fn dispatch_on_slot(
             if let Some(reason) = crate::ignored_rule::at_open(!was_refusing, &reason) {
                 tracing::warn!("{reason}");
             }
-            return (unarmed_response(), None);
+            return (Turned::plain(unarmed_response()), None);
         }
     };
     let actor = asked_by.and_then(SignedIn::actor);
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| match asked_by {
         Some(who) => who.ask(|actor| match runtime.note_definer(actor) {
-            Ok(()) => answer(runtime, &ready, actor, frozen),
-            Err(refusal) => HttpResponse::refusal(&refusal),
+            Ok(()) => answer(runtime, &ready, actor, frozen, (checked_at, fetched)),
+            Err(refusal) => Turned::plain(HttpResponse::refusal(&refusal)),
         }),
-        None => answer(runtime, &ready, None, frozen),
+        None => answer(runtime, &ready, None, frozen, (checked_at, fetched)),
     });
-    let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
-        next_timer_on(runtime, now)
+    let next_due = if *is_mutating || opening || runtime.timers().needs_alarm() {
+        earliest(
+            next_timer_on(runtime, now),
+            next_erasure_on(runtime, checked_at, now),
+        )
     } else {
         None
     };

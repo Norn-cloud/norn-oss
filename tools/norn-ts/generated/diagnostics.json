@@ -5089,6 +5089,22 @@
       "tier": "T3"
     },
     {
+      "code": "personal.admission.declaration",
+      "fix": "Declare it as T.personal({ maxBytes }) on a Norn.object whose caller gives the record id, without a marking, pattern, default or origin.",
+      "message": "a personal property is declared in a way Norn cannot keep private: {detail}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T2"
+    },
+    {
+      "code": "personal.admission.use",
+      "fix": "Write it only from an action input of the same name and show it only as its own view column. Give it a name that nothing else in the workspace uses.",
+      "message": "a personal property is used where only its own text may be written or shown: {detail}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T2"
+    },
+    {
       "code": "policy.validation.invalid_payload",
       "fix": "Fix the PolicyIR payload at the reported path to match the access or governance policy schema.",
       "message": "PolicyIR payload is invalid at {path}: {detail}",

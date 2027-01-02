@@ -108,8 +108,9 @@ pub use entity_v2::naming_series::{
 pub use entity_v2::object::{
     ComponentNormalization, ConceptId, ConsumptionMode, DefaultValue, DistinctFromWaiver,
     IdentityRule, KeyName, KeySpec, MEMBER_ID_PATTERN, Normalization, OBJECT_TYPE_NAME_PATTERN,
-    ObjectTypeDef, ObjectTypeName, OwnedChildCollection, Property, PropertyId, PropertyOrigin,
-    PropertyUpdatePolicy, ResolutionPolicyName,
+    ObjectTypeDef, ObjectTypeName, OwnedChildCollection, PERSONAL_TEXT_MAX_BYTES, PersonalText,
+    Property, PropertyId, PropertyOrigin, PropertyUpdatePolicy, ResolutionPolicyName,
+    SEALED_TEXT_MAX_BYTES,
 };
 pub use entity_v2::property::{
     DECIMAL_LITERAL_PATTERN, DecimalLiteral, EnumValue, ISO_4217, PROPERTY_TYPE_NAME_PATTERN,

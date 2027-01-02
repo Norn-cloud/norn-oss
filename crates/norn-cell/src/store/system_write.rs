@@ -16,7 +16,7 @@ pub(crate) struct At<'a> {
 
 pub(crate) enum SystemWrite {
     HostEvents {
-        idempotency_key: String,
+        idempotency_key: Option<String>,
         events: Vec<Value>,
     },
     Privacy {
@@ -46,7 +46,7 @@ impl SystemWrite {
                 idempotency_key,
                 events,
             } => {
-                batch.idempotency_key = Some(idempotency_key);
+                batch.idempotency_key = idempotency_key;
                 batch.events = events;
             }
             Self::Privacy {

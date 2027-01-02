@@ -196,8 +196,33 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     responder: Responder<C, I>,
     published: Vec<CommitReceipt>,
     attached: Vec<Value>,
+    direct: bool,
     pub(crate) receipts: crate::function_receipt::ReceiptHost,
     events: PhantomData<fn() -> E>,
+}
+
+#[derive(Debug)]
+#[doc = "`pub struct Directly<'a, E, C, I, S: SqlEngine>(&'a mut SqliteCell<E, C, I, S>)`"]
+pub struct Directly<'a, E, C, I, S: SqlEngine>(&'a mut SqliteCell<E, C, I, S>);
+
+impl<E, C, I, S: SqlEngine> Drop for Directly<'_, E, C, I, S> {
+    fn drop(&mut self) {
+        self.0.direct = false;
+        self.0.attached.clear();
+    }
+}
+
+impl<E, C, I, S: SqlEngine> std::ops::Deref for Directly<'_, E, C, I, S> {
+    type Target = SqliteCell<E, C, I, S>;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl<E, C, I, S: SqlEngine> std::ops::DerefMut for Directly<'_, E, C, I, S> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+    }
 }
 
 impl<E, C, I, S: SqlEngine + std::fmt::Debug> std::fmt::Debug for SqliteCell<E, C, I, S> {
@@ -228,6 +253,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             responder: Box::new(responder),
             published: Vec::new(),
             attached: Vec::new(),
+            direct: false,
             receipts: crate::function_receipt::ReceiptHost::default(),
             events: PhantomData,
         })
@@ -279,6 +305,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             responder: self.responder,
             published: self.published,
             attached: self.attached,
+            direct: self.direct,
             receipts: self.receipts,
             events: PhantomData,
         }
@@ -345,7 +372,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         self.store.apply_system(
             &at(&self.scope, MAIN_WORLD, self.now.as_millis()),
             SystemWrite::HostEvents {
-                idempotency_key: idempotency_key.to_owned(),
+                idempotency_key: Some(idempotency_key.to_owned()),
                 events,
             },
         )?;
@@ -1110,6 +1137,32 @@ where
         answer
     }
 
+    #[doc = "`pub fn directly(&mut self, keys: Option<Vec<Value>>) -> Directly<'_, E, C, I, S>`"]
+    pub fn directly(&mut self, keys: Option<Vec<Value>>) -> Directly<'_, E, C, I, S> {
+        self.direct = keys.is_some();
+        self.attached = keys.unwrap_or_default();
+        Directly(self)
+    }
+
+    #[doc = "`pub fn move_subject_key(&mut self, event: &crate::subject_keys::SubjectKeyEvent, held: crate::subject_keys::SubjectKeyState) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
+    pub fn move_subject_key(
+        &mut self,
+        event: &crate::subject_keys::SubjectKeyEvent,
+        held: crate::subject_keys::SubjectKeyState,
+    ) -> Result<CommitOutcome, CellError> {
+        self.store
+            .move_subject_key((&self.scope, self.now.as_millis()), event, held)
+    }
+
+    #[doc = "`pub fn keep_personal_service(&mut self, service: &crate::subject_keys::PersonalService) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
+    pub fn keep_personal_service(
+        &mut self,
+        service: &crate::subject_keys::PersonalService,
+    ) -> Result<CommitOutcome, CellError> {
+        self.store
+            .keep_personal_service((&self.scope, self.now.as_millis()), service)
+    }
+
     fn normalize_commit_values(
         &self,
         commit: &mut CellCommit<E, C, I>,
@@ -1200,6 +1253,13 @@ where
                 "this event type is written only by the timer host".into(),
             )));
         }
+        if batch.events.iter().any(crate::subject_keys::is_key_event)
+            || (!self.direct && self.attached.iter().any(crate::subject_keys::is_key_event))
+        {
+            return Err(CommitError::Host(CellError::ComputeRefused(
+                crate::subject_keys::KEY_MOVED,
+            )));
+        }
         let has_bookkeeping = bookkeeping.is_some();
         let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
             batch.events.push(event);
@@ -1235,6 +1295,7 @@ where
                 )));
             }
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
+            crate::subject_keys::guard_writes(reader, &commit, &batch.events, self.direct)?;
             if let Publication::V2(admitted) = admission {
                 v2_commit::hold_claim_fences(reader, &commit, admitted.fences())?;
                 admitted.check_publication(&commit, |key| {

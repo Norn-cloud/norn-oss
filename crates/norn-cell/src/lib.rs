@@ -11,6 +11,7 @@ pub mod classification;
 mod codec;
 mod compression;
 pub use compression::PayloadLimit;
+mod binding_core;
 mod bucket_sums;
 pub mod compute;
 mod count_groups;
@@ -92,7 +93,8 @@ pub use scrub::ScrubStatus;
 mod saved_versions;
 #[cfg(feature = "native")]
 pub use saved_versions::{ConversionStep, Converted, convert_store, convert_store_with};
-pub(crate) mod sealed_fields;
+mod personal_core;
+mod personal_seal;
 pub mod search;
 mod shown_seal;
 mod sight_core;
@@ -115,6 +117,9 @@ pub mod earlier_install;
 #[allow(dead_code, reason = "shared test harness helpers")]
 #[path = "../tests/support/hegel.rs"]
 mod hegel_support;
+mod subject_key_core;
+#[doc = "`pub mod subject_keys`"]
+pub mod subject_keys;
 #[cfg(test)]
 #[allow(
     dead_code,
@@ -144,7 +149,7 @@ pub use function_receipt::ResultAuthority;
 pub use history::{
     FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff, ProvenObject,
 };
-pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
+pub use host::{ClaimOutcome, CommitRecord, Directly, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
 pub use migration::v2_laws::{
@@ -152,6 +157,7 @@ pub use migration::v2_laws::{
 };
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
+pub use personal_seal::{DataKey, KeyName, KeyOwner, Sealed};
 pub use read::{
     CarriedMarkings, HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord, day_in,
@@ -160,10 +166,6 @@ pub use read::{
 pub use restore::{
     HistoryDiagnosis, PrefixBackup, PrefixRestore, RestoreError, RestoreReport, RestoreSights,
     RestoreStop, RestoreTrial, StoreDiagnosis, UnprovenEntry, WithoutSights,
-};
-pub use sealed_fields::{
-    SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
-    SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
 };
 pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{

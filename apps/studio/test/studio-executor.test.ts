@@ -18,13 +18,14 @@ const room = {...scope,room:"support"}
 const schema = {type:"object",properties:{ids:{type:"object"},input:{type:"object"}},required:["ids","input"]}
 const args = {ids:{item:"one"},input:{}}
 const receipt = "sha256:"+"a".repeat(64)
-const action = (actionId:string,commands:object[]=[]) => ({kind:"action",scope,payload:{
+const action = (actionId:string,commands:object[]=[],more:object={}) => ({kind:"action",scope,payload:{
   actionId,inputSchema:schema,outputSchema:{type:"object"},extensions:{"norn.v2/1.0.0":{
-    action:{contract:{actionId,bindings:[{name:"item"}]},commands},
+    action:{contract:{actionId,bindings:[{name:"item",objectType:"domain.Item"}]},commands,...more},
   }},
 }})
 const artifacts = [
-  action("domain.record"),action("domain.hidden"),
+  action("domain.record"),action("domain.hidden"),action("domain.tell",[],{inputSchema:{story:{kind:"text"}}}),
+  {kind:"entity",scope,payload:{extensions:{"norn.v2/1.0.0":{object:{name:"domain.Item",properties:{story:{personal:{maxBytes:64}}}}}}}},
   action("domain.deliver",[{connector:"domain.mail.connector",operation:"create",doctype:"Notice"}]),
   {kind:"connector",artifactId:"domain.mail.connector",name:"mail",scope,payload:{auth:{secretRef:"private-reference"}}},
 ]
@@ -151,6 +152,7 @@ test("six tools expose only this principal's admitted paths, schemas, skills and
   expect(JSON.stringify(search)).toContain("tools.board.proposal")
   expect(JSON.stringify(search)).not.toContain("tools.board.claim")
   expect(JSON.stringify(search)).not.toContain("domain.hidden")
+  expect(JSON.stringify(search)).not.toContain("domain.tell")
   const skills = (await call(d,"skills",{app:"mail",name:"create"})).structuredContent.skills
   expect(skills).toMatchObject([{requiresConfirmation:true,path:"tools.mail.create"}])
   const paths = ["tools.domain.record","tools.mail.create"]

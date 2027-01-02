@@ -1159,6 +1159,506 @@
         "post"
       ]
     },
+    "/v1/cell/personal:erase": {
+      "post": {
+        "tags": [
+          "crate::personal_erase"
+        ],
+        "operationId": "erase_personal_text",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalErase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The person's text is hidden now and its key is deleted after the wait. Sent again for a stuck deletion, it is tried again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalStanding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid, or the type has no personal text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or this host keeps no keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: the text is not in a state that allows it, or the same person asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): the key service does not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/cell/personal:keep": {
+      "post": {
+        "tags": [
+          "crate::personal_erase"
+        ],
+        "operationId": "keep_personal_text",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The erasure is stopped and the text is readable again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalStanding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid, or the type has no personal text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or this host keeps no keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: the text is not in a state that allows it, or the same person asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): the key service does not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/cell/personal:recheck": {
+      "post": {
+        "tags": [
+          "crate::personal_erase"
+        ],
+        "operationId": "recheck_erasures",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every finished erasure is looked for, deleted and dated again now. None is called erased until that is done. Send this after the cell's storage or the key service was restored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalRecheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid, or the type has no personal text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or this host keeps no keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: the text is not in a state that allows it, or the same person asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): the key service does not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/cell/personal:state": {
+      "post": {
+        "tags": [
+          "crate::personal_erase"
+        ],
+        "operationId": "personal_text_state",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where this person's text stands. Destroyed means the key service's own backups may still hold the key until recoverableUntilMs; erased means that date has passed and the key was looked for since this cell started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalStanding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid, or the type has no personal text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or this host keeps no keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: the text is not in a state that allows it, or the same person asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): the key service does not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/cell/timers": {
       "get": {
         "tags": [
@@ -5326,6 +5826,124 @@
             }
           }
         }
+      },
+      "PersonalErase": {
+        "type": "object",
+        "description": "`pub struct PersonalErase`",
+        "required": [
+          "objectType",
+          "record"
+        ],
+        "properties": {
+          "objectType": {
+            "type": "string",
+            "description": "`pub object_type: String`"
+          },
+          "record": {
+            "type": "string",
+            "description": "`pub record: String`"
+          },
+          "waitDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`pub wait_days: Option<u64>`",
+            "maximum": 14,
+            "minimum": 7
+          }
+        },
+        "additionalProperties": false
+      },
+      "PersonalRecheck": {
+        "type": "object",
+        "description": "`pub struct PersonalRecheck`",
+        "required": [
+          "datesInDoubt"
+        ],
+        "properties": {
+          "datesInDoubt": {
+            "type": "boolean",
+            "description": "`pub dates_in_doubt: bool`"
+          }
+        }
+      },
+      "PersonalRecord": {
+        "type": "object",
+        "description": "`pub struct PersonalRecord`",
+        "required": [
+          "objectType",
+          "record"
+        ],
+        "properties": {
+          "objectType": {
+            "type": "string",
+            "description": "`pub object_type: String`"
+          },
+          "record": {
+            "type": "string",
+            "description": "`pub record: String`"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PersonalStanding": {
+        "type": "object",
+        "description": "`pub struct PersonalStanding`",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "askedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pub asked_by: Option<String>`"
+          },
+          "destroysAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`pub destroys_at_ms: Option<u64>`",
+            "minimum": 0
+          },
+          "recoverableUntilMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`pub recoverable_until_ms: Option<u64>`",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/PersonalTextState",
+            "description": "`pub state: PersonalTextState`"
+          },
+          "stuck": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pub stuck: Option<String>`"
+          }
+        }
+      },
+      "PersonalTextState": {
+        "type": "string",
+        "description": "`pub enum PersonalTextState`",
+        "enum": [
+          "empty",
+          "kept",
+          "suspended",
+          "destroying",
+          "destroyed",
+          "erased"
+        ]
       },
       "PlannedArtifact": {
         "type": "object",

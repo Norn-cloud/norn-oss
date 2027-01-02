@@ -187,6 +187,7 @@ impl<'a> SetPasses<'a> {
                 self.artifacts,
                 self.context.base,
             ));
+            findings.extend(crate::personal::check(self.artifacts, self.context.base));
             findings
         })
     }

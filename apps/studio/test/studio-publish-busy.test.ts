@@ -10,6 +10,7 @@ import { makeDesign, type Editor } from "../scripts/studio-project.ts"
 import { DefinitionsBusy, cellRefusal } from "../scripts/studio-release-refusal.ts"
 import type { ChangeRequest, ChangeState } from "../scripts/studio-approval.ts"
 import { moveFork, type ForkRequest } from "../scripts/studio-fork.ts"
+import { standing } from "../scripts/studio-personal.ts"
 import { studioEditor } from "../scripts/studio-editor.ts"
 import { openStudioStore } from "../scripts/studio-store.ts"
 
@@ -174,4 +175,15 @@ test("moving a fork's time goes on until the fork is done and tells why each tim
     assert.equal(lines.length, 2 + rounds)
     assert.equal(new Set(lines.slice(2)).size, Math.min(rounds, 3))
   }), { runs: 3, seed: "fork time" }),
+))
+
+test("every state of a person's text is told in its own words, with the dates the cell gives", () => Effect.runPromise(
+  checkProperty("personal text", literals([0, 86_400_000]), at => Effect.promise(async () => {
+    const states = ["empty", "kept", "suspended", "destroying", "destroyed", "erased"]
+    assert.equal(new Set(states.map(state => standing({ state })[0])).size, states.length)
+    const day = at ? "1970-01-02" : "1970-01-01"
+    assert.match(standing({ state: "suspended", destroysAtMs: at }).join(), new RegExp(day))
+    assert.match(standing({ state: "destroyed", recoverableUntilMs: at }).join(), new RegExp(day))
+    assert.throws(() => standing({ state: "gone" }), /incomplete/)
+  }), { runs: 2, seed: "personal text" }),
 ))

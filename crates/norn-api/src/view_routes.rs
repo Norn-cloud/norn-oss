@@ -761,8 +761,20 @@ pub(crate) fn with_view<E: SqlEngine, T>(
             limit,
             opened,
         })?;
-        project(&index, view, rows, read)
+        project(&index, view, with_personal_text(view, rows), read)
     }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn with_personal_text(view: &ViewIrV2, mut rows: NornViewRows) -> NornViewRows {
+    for row in &mut rows.rows {
+        for (name, value) in row {
+            if let Some(shown) = crate::personal::shown_in_view(view.from.as_str(), name, value) {
+                *value = shown;
+            }
+        }
+    }
+    rows
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]

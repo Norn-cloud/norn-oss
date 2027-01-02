@@ -27,13 +27,14 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 
-const ENGINE_SHA = "9bf4bbf2103451abc21985bc897e47c9145901b469034ecdd1332dd7ba7ab9cf"
+export const ENGINE_SHA = "9bf4bbf2103451abc21985bc897e47c9145901b469034ecdd1332dd7ba7ab9cf"
 const FIXTURE = join(import.meta.dir, "../../crates/norn-api/tests/fixtures/hosted_fork.json")
-const CELL = "org_demo/dev"
+export const CELL = "org_demo/dev"
 const QUERY = "orgId=org_demo&environmentId=dev"
 const DEFINITIONS = "/v1/cell/definitions:"
 const SIGN_INS = "/v1/cell/sign-ins:"
 const CLOCK = "/v1/cell/clock:advance"
+const PERSONAL = "/v1/cell/personal:"
 const ISSUER = "hosted-forks"
 const AUDIENCE = "norn-cell"
 
@@ -60,11 +61,12 @@ const Fork = Schema.Struct({
 const ForkText = Schema.fromJsonString(Fork)
 const ForksText = Schema.fromJsonString(Schema.Array(Fork))
 const Asked = Schema.Struct({ fork: Fork })
-const Plan = Schema.Struct({ baseVersion: Schema.Finite })
+export const Plan = Schema.Struct({ baseVersion: Schema.Finite })
 const Order = Schema.Struct({
   values: Schema.Struct({ status: Schema.optional(Schema.String), note: Schema.optional(Schema.String) }),
 })
 const Refusal = Schema.Struct({ code: Schema.String })
+const ActionRefusal = Schema.Struct({ refusal: Refusal })
 const Head = Schema.Struct({ seq: Schema.Finite, hash: Schema.String, commits: Schema.Finite })
 const Change = Schema.Struct({
   operation: Schema.String,
@@ -82,14 +84,14 @@ const Clock = Schema.Struct({ nowMs: Schema.Finite, done: Schema.Boolean, ran: S
 const Stored = Schema.Struct({ rows: Schema.Array(Schema.Struct({ action: Schema.String })) })
 const Ledger = Schema.Struct({ rows: Schema.Array(Schema.Struct({ record: Schema.String })) })
 
-interface Answer {
+export interface Answer {
   readonly status: number
   readonly body: unknown
 }
-interface Child {
+export interface Child {
   kill(signal: "SIGKILL"): boolean
 }
-interface Lab {
+export interface Lab {
   readonly dir: string
   readonly bin: string
   readonly engine: string
@@ -97,11 +99,12 @@ interface Lab {
   readonly signIn: ReturnType<typeof issuer>
 }
 
-const refused = (message: string) => new ScriptError({ message })
-const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
+export const refused = (message: string) => new ScriptError({ message })
+export const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
   Effect.mapError(decoded, cause => refused(String(cause)))
-const world = () => randomBytes(16).toString("hex")
-const codeOf = (answer: Answer) => Schema.is(Refusal)(answer.body) ? answer.body.code : ""
+export const world = () => randomBytes(16).toString("hex")
+export const codeOf = ({ body }: Answer) =>
+  Schema.is(ActionRefusal)(body) ? body.refusal.code : Schema.is(Refusal)(body) ? body.code : ""
 const MAIN = "org_demo\\/dev"
 const keyOf = (fork: string) => `${MAIN}/fork/${fork}`
 const median = (values: readonly number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0
@@ -115,7 +118,7 @@ function sealed(parts: readonly string[]): Buffer {
   }))
 }
 
-function start(lab: Lab, name: string, file: string, env: EnvMap, words: readonly string[] = []): Effect.Effect<Child> {
+export function start(lab: Lab, name: string, file: string, env: EnvMap, words: readonly string[] = []): Effect.Effect<Child> {
   return Effect.sync(() => {
     const log = openSync(join(lab.dir, `${name}.log`), "a")
     const child = spawn(file, [...words], { env, stdio: ["ignore", log, log] })
@@ -126,7 +129,7 @@ function start(lab: Lab, name: string, file: string, env: EnvMap, words: readonl
   })
 }
 
-function until<A>(
+export function until<A>(
   what: string,
   ask: Effect.Effect<A | undefined | false, AppError>,
   seconds = 30,
@@ -171,14 +174,14 @@ function secrets() {
   }
 }
 
-function issuer() {
+export function issuer(ahead = () => 0) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519")
   const kid = "hosted-forks"
   const keys = [{ ...publicKey.export({ format: "jwk" }), alg: "EdDSA", use: "sig", kid }]
   const packed = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ keys }) })
   const bearer = (who: string, role: string, held: string) => {
-    const iat = Math.floor(Date.now() / 1000)
+    const iat = Math.floor((Date.now() + ahead()) / 1000)
     const norn = { kind: "user", org: "org_demo", env: "dev", role, amr: "password", domainRoles: [held] }
     const claims = { iss: ISSUER, aud: AUDIENCE, sub: who, iat, exp: iat + 240, norn }
     const text = `${packed({ alg: "EdDSA", kid })}.${packed(claims)}`
@@ -187,7 +190,7 @@ function issuer() {
   return { url: `http://127.0.0.1:${server.port}/keys`, bearer, close: () => server.stop(true) }
 }
 
-function desk(lab: Lab) {
+export function desk(lab: Lab) {
   const port = 26_000 + Math.floor(Math.random() * 3000)
   const api = `http://127.0.0.1:${port}`
   const web = `http://127.0.0.1:${port + 1000}`
@@ -281,7 +284,7 @@ function desk(lab: Lab) {
     authorization: signIn.bearer(who, role, held),
     "content-type": "application/json",
   })
-  const roleFor = (path: string) => [DEFINITIONS, SIGN_INS, CLOCK].some(held => path.startsWith(held)) ? "admin" : "member"
+  const roleFor = (path: string) => [DEFINITIONS, SIGN_INS, CLOCK, PERSONAL].some(held => path.startsWith(held)) ? "admin" : "member"
   const main = (path: string, body?: unknown) =>
     call(web, `${path}?${QUERY}`, {
       method: body ? "POST" : "GET",
@@ -367,7 +370,7 @@ function desk(lab: Lab) {
     passed: () => checks,
   }
 }
-type Desk = ReturnType<typeof desk>
+export type Desk = ReturnType<typeof desk>
 
 const gone = (d: Desk, actor: string) => Effect.map(d.actors, all => !all.some(one => one.actor_id === actor))
 
@@ -754,7 +757,7 @@ function timersStayHome(d: Desk, { actor, atFork }: Made, due: number): Effect.E
   })
 }
 
-function restarts(d: Desk, running: Child, env: EnvMap): Effect.Effect<Child> {
+export function restarts(d: Desk, running: Child, env: EnvMap): Effect.Effect<Child> {
   return Effect.gen(function* () {
     running.kill("SIGKILL")
     yield* Effect.sleep(500)
@@ -936,7 +939,7 @@ function scenario(lab: Lab): Effect.Effect<void, AppError> {
   })
 }
 
-const showLogs = (dir: string) =>
+export const showLogs = (dir: string) =>
   Effect.gen(function* () {
     for (const name of ["runner", "engine"]) {
       const log = yield* Effect.orElseSucceed(readFileText(join(dir, `${name}.log`)), () => "no log")

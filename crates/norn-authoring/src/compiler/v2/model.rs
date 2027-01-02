@@ -37,6 +37,8 @@ pub struct PropertyContract {
     pub additivity: norn_ir::PropertyAdditivity,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub non_blank: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<norn_ir::PersonalText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

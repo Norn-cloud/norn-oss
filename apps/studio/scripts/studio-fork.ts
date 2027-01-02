@@ -1,7 +1,7 @@
 import { fieldValue, quantity, type Form, type Values } from "./studio-form.ts"
-import { cellRefusal } from "./studio-release-refusal.ts"
 
 type Json = Record<string,unknown>
+export type PostCell = (step:string,body:Json,world?:string) => Promise<Json>
 export type ForkRequest = (world:string,step:"clock:advance" | "definitions:rebase",body:Json) => Promise<Json>
 
 const record = (value:unknown):value is Json => typeof value==="object" && value!==null && !Array.isArray(value)
@@ -13,13 +13,13 @@ const reasons:Record<string,string> = {
 }
 const turns = 64
 
-export function forkRequest(address:(step:string)=>string,authorization:()=>string):ForkRequest {
-  return async (world,step,body)=>{
+export function postCell(address:(step:string)=>string,authorization:()=>string):PostCell {
+  return async (step,body,world)=>{
     const response=await fetch(address(step),{method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20_000),
-      headers:{authorization:authorization(),"content-type":"application/json","x-norn-world":world},body:JSON.stringify(body)})
+      headers:{authorization:authorization(),"content-type":"application/json",...(world && {"x-norn-world":world})},body:JSON.stringify(body)})
     const data:unknown=await response.json()
-    if (!record(data)) throw Error("The fork returned an incomplete answer.")
-    if (!response.ok) throw cellRefusal(data,false)
+    if (!record(data)) throw Error("The cell returned an incomplete answer.")
+    if (!response.ok) throw Error(typeof data.message==="string" ? "The cell refused: "+data.message.slice(0,480)+"." : "The cell refused this.")
     return data
   }
 }

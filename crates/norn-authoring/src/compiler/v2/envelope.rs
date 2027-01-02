@@ -1016,6 +1016,9 @@ fn property_value(id: &str, property: &PropertyDecl, ledgered: bool) -> Value {
     if property.create_only {
         set(&mut out, "immutableAfterCreate", Value::Bool(true));
     }
+    if let Some(personal) = &property.contract.personal {
+        set(&mut out, "personal", json!(personal));
+    }
     if !property.markings.is_empty() {
         set(&mut out, "markings", json!(property.markings));
     }

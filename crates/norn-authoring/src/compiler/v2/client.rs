@@ -18,6 +18,7 @@ enum Field {
     Quantity(Bounds),
     Text(u64),
     Prose(u64),
+    Personal(u64),
     Enum(Vec<String>),
     Option(Box<Field>),
     List(Box<Field>, u64),
@@ -80,6 +81,7 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
     let mut objects: BTreeMap<String, Object> = BTreeMap::new();
     let mut actions: BTreeMap<String, Action> = BTreeMap::new();
     let mut views: BTreeMap<String, View> = BTreeMap::new();
+    let personal = personal_properties(artifacts)?;
     for artifact in artifacts {
         let Some(payload) = artifact.get("payload") else {
             continue;
@@ -107,6 +109,16 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                         hi,
                     };
                 }
+                let of = column
+                    .pointer("/value/path/property")
+                    .and_then(Value::as_str);
+                if let Some(max) = view["from"]
+                    .as_str()
+                    .zip(of)
+                    .and_then(|(from, property)| personal.get(&(from, property)))
+                {
+                    ty = Field::Personal(*max);
+                }
                 fields.insert(text(&column["name"], "a view column")?, ty);
             }
             views.insert(
@@ -126,6 +138,9 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                 let mut ty = field(&property["type"])?;
                 if property["prose"] == true {
                     ty = prose(ty);
+                }
+                if let Some(max) = personal.get(&(name.as_str(), id.as_str())) {
+                    ty = Field::Personal(*max);
                 }
                 fields.insert(id.clone(), ty);
                 let marks = strings(&property["markings"], "a marking")?;
@@ -468,6 +483,31 @@ fn field(ty: &Value) -> Result<Field, String> {
     })
 }
 
+fn personal_properties(artifacts: &[Value]) -> Result<BTreeMap<(&str, &str), u64>, String> {
+    let mut out = BTreeMap::new();
+    for artifact in artifacts {
+        let Some(object) = artifact
+            .get("payload")
+            .and_then(|payload| payload.get("extensions")?.get(EXTENSION_KEY)?.get("object"))
+        else {
+            continue;
+        };
+        for (id, property) in entries(&object["properties"]) {
+            let Some(stated) = property.get("personal") else {
+                continue;
+            };
+            let name = object["name"]
+                .as_str()
+                .ok_or("client schema: an object name must be text")?;
+            let max = stated["maxBytes"]
+                .as_u64()
+                .ok_or("client schema: personal text needs its maxBytes")?;
+            out.insert((name, id.as_str()), max);
+        }
+    }
+    Ok(out)
+}
+
 fn prose(field: Field) -> Field {
     match field {
         Field::Text(max) => Field::Prose(max),
@@ -478,6 +518,7 @@ fn prose(field: Field) -> Field {
         | Field::Decimal(_)
         | Field::Quantity(_)
         | Field::Prose(_)
+        | Field::Personal(_)
         | Field::Enum(_)
         | Field::List(..)
         | Field::Record(_)
@@ -523,6 +564,7 @@ fn literal(field: &Field) -> String {
         Field::Prose(max) => {
             format!("{{\"kind\":\"text\",\"maxBytes\":{max},\"prose\":true}}")
         }
+        Field::Personal(max) => format!("{{\"kind\":\"personal\",\"maxBytes\":{max}}}"),
         Field::Enum(values) => {
             let values: Vec<String> = values.iter().map(|value| quote(value)).collect();
             format!("{{\"kind\":\"enum\",\"values\":[{}]}}", values.join(","))
@@ -575,6 +617,10 @@ fn type_of(field: &Field, uses: &mut BTreeSet<&'static str>) -> String {
             "Decimal".to_owned()
         }
         Field::Text(_) | Field::Prose(_) => "string".to_owned(),
+        Field::Personal(_) => {
+            uses.insert("PersonalText");
+            "PersonalText".to_owned()
+        }
         Field::Enum(values) if values.is_empty() => "never".to_owned(),
         Field::Enum(values) => {
             let sorted: BTreeSet<String> = values.iter().map(|value| quote(value)).collect();

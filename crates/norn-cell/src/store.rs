@@ -2470,6 +2470,7 @@ impl<E: SqlEngine> HostStore<E> {
                         .keep_a_keeper(effective_batch, (installation.is_some(), had_members))?;
                 }
                 let (first_event_seq, ledger_head, entries) = writer.append_events(self.fork.as_ref())?;
+                crate::subject_keys::land(&self.conn, &effective_batch.events)?;
                 if matches!(origin, CommitOrigin::Retained(_)) {
                     writer.reader().recall_holds(&effective_batch.events, commit_seq)?;
                 }

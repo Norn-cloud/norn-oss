@@ -11,6 +11,7 @@ pub(crate) struct Called {
     pub(crate) binding: String,
     pub(crate) object_type: String,
     pub(crate) posts_quantity: bool,
+    pub(crate) personal: Vec<String>,
 }
 
 pub const MAX_ACTION_BODY_BYTES: usize = 260 * 1024;

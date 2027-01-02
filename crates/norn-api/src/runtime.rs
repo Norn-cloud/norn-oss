@@ -1292,6 +1292,12 @@ impl<E: SqlEngine> CellRuntime<E> {
         {
             return encode_json_result(answered);
         }
+        if method == "POST"
+            && let Some(answered) =
+                crate::personal_erase::answered(self, path, scope, actor, &req.body)
+        {
+            return answered;
+        }
         if method == "POST" && path == crate::fork_rebase::REBASE_PATH {
             return encode_json_result(crate::fork_rebase::rebase_route(
                 self, scope, actor, &req.body,

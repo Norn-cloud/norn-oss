@@ -2545,6 +2545,14 @@
       "message": "سجل الأنطولوجيا غير متسق عند {$path}: {$detail}",
       "review": "needs_review"
     },
+    "personal.admission.declaration": {
+      "message": "خاصية شخصية معلنة بطريقة لا يستطيع Norn إبقاءها خاصة: {$detail}",
+      "review": "needs_review"
+    },
+    "personal.admission.use": {
+      "message": "خاصية شخصية مستخدمة حيث لا يُسمح إلا بكتابة نصها أو عرضه: {$detail}",
+      "review": "needs_review"
+    },
     "policy.validation.invalid_payload": {
       "message": "حمولة PolicyIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"

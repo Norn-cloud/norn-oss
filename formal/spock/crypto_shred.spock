@@ -1,0 +1,615 @@
+const KEEP_LAST_KEY: Bool;
+const SEAL_UNCHECKED: Bool;
+const CANCEL_LATE: Bool;
+const SILENCE_IS_GONE: Bool;
+const OLD_OPEN_STORES: Bool;
+const RESTORE_AT_ONCE: Bool;
+const CLONE_DELETES: Bool;
+const SKIP_KEY_CHECK: Bool;
+const DATE_AFTER_DELETION: Bool;
+const TRUST_RESTORED_DATE: Bool;
+const DATE_EVERY_CHECK: Bool;
+const LAST_DAY: Int;
+const CELL_RESTORES: Int;
+const KEY_RESTORES: Int;
+
+type Phase =
+    Absent
+    | Active
+    | Suspended
+    | Destroying
+    | Destroyed;
+
+struct Row {
+    phase: Phase,
+    until: Int,
+    recoverable: Int,
+    key: Int,
+    data: Int,
+    text: Int,
+}
+
+struct Writer {
+    step: Int,
+    key: Int,
+    data: Int,
+    open: Int,
+}
+
+struct State {
+    day: Int,
+    row: Row,
+    saved: Row,
+    first: Writer,
+    second: Writer,
+    key: Int,
+    made: Int,
+    kept_key: Int,
+    kept_day: Int,
+    open: Int,
+    deleting: Int,
+    key_restores: Int,
+    keys_checked: Bool,
+    dates_checked: Bool,
+    dead: Int,
+    first_date: Int,
+    request_lost: Bool,
+    key_lost: Bool,
+    sealed_late: Bool,
+    killed_live: Bool,
+}
+
+fn empty() -> Row {
+    Row { phase: Absent, until: 0, recoverable: 0, key: 0, data: 0, text: 0 }
+}
+
+fn idle() -> Writer {
+    Writer { step: 0, key: 0, data: 0, open: 0 }
+}
+
+fn later(a: Int, b: Int) -> Int {
+    if a > b { a } else { b }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            day: 1,
+            row: empty(),
+            saved: empty(),
+            first: idle(),
+            second: idle(),
+            key: 0,
+            made: 0,
+            kept_key: 0,
+            kept_day: 0,
+            open: 1,
+            deleting: 0,
+            key_restores: 0,
+            keys_checked: true,
+            dates_checked: true,
+            dead: 0,
+            first_date: 0,
+            request_lost: false,
+            key_lost: false,
+            sealed_late: false,
+            killed_live: false,
+        }
+    }
+
+    action day_passes(self) -> State {
+        require self.day < LAST_DAY;
+        let gone = self.kept_day + 2 <= self.day + 1;
+        Self {
+            ..self,
+            day: self.day + 1,
+            kept_key: if gone { 0 } else { self.kept_key },
+            kept_day: if gone { 0 } else { self.kept_day },
+        }
+    }
+
+    fn fetched(self, data: Int) -> Writer {
+        if self.row.phase == Active {
+            Writer { step: 2, key: self.row.key, data: self.row.data, open: self.open }
+        } else {
+            Writer {
+                step: 1,
+                key: if self.key == 0 { self.made + 1 } else { self.key },
+                data: data,
+                open: self.open,
+            }
+        }
+    }
+
+    fn may_start(self, writer: Writer) -> Bool {
+        writer.step == 0
+        && self.row.text == 0
+        && (
+            self.row.phase == Active && self.key == self.row.key
+            || self.row.phase == Absent && (self.key > 0 || self.made < 2)
+        )
+    }
+
+    action first_starts(self) -> State {
+        require self.may_start(self.first);
+        let makes = self.row.phase == Absent && self.key == 0;
+        Self {
+            ..self,
+            first: self.fetched(1),
+            key: if makes { self.made + 1 } else { self.key },
+            made: if makes { self.made + 1 } else { self.made },
+        }
+    }
+
+    action second_starts(self) -> State {
+        require self.may_start(self.second);
+        let makes = self.row.phase == Absent && self.key == 0;
+        Self {
+            ..self,
+            second: self.fetched(2),
+            key: if makes { self.made + 1 } else { self.key },
+            made: if makes { self.made + 1 } else { self.made },
+        }
+    }
+
+    fn may_store(self, writer: Writer) -> Bool {
+        writer.step == 1 && (writer.open == self.open || OLD_OPEN_STORES)
+    }
+
+    fn stores(self, writer: Writer) -> Bool {
+        self.row.phase == Absent || KEEP_LAST_KEY && self.row.phase == Active
+    }
+
+    fn stored_row(self, writer: Writer) -> Row {
+        if self.stores(writer) {
+            Row {
+                ..self.row,
+                phase: Active,
+                key: writer.key,
+                data: writer.data,
+            }
+        } else {
+            self.row
+        }
+    }
+
+    fn stored_writer(self, writer: Writer) -> Writer {
+        let row = self.stored_row(writer);
+        if row.phase == Active {
+            Writer {
+                ..writer,
+                step: 2,
+                key: row.key,
+                data: row.data,
+            }
+        } else {
+            idle()
+        }
+    }
+
+    action first_stores(self) -> State {
+        require self.may_store(self.first);
+        Self {
+            ..self,
+            row: self.stored_row(self.first),
+            first: self.stored_writer(self.first),
+        }
+    }
+
+    action second_stores(self) -> State {
+        require self.may_store(self.second);
+        Self {
+            ..self,
+            row: self.stored_row(self.second),
+            second: self.stored_writer(self.second),
+        }
+    }
+
+    fn seals(self, writer: Writer) -> Bool {
+        SEAL_UNCHECKED
+        || self.row.phase == Active && self.row.key == writer.key && self.row.data == writer.data
+    }
+
+    action first_seals(self) -> State {
+        require self.first.step == 2;
+        let seals = self.seals(self.first);
+        Self {
+            ..self,
+            first: idle(),
+            row:
+                if seals {
+                    Row {
+                        ..self.row,
+                        text: self.first.data,
+                    }
+                } else {
+                    self.row
+                },
+            sealed_late: self.sealed_late || seals && self.row.phase != Active,
+        }
+    }
+
+    action second_seals(self) -> State {
+        require self.second.step == 2;
+        let seals = self.seals(self.second);
+        Self {
+            ..self,
+            second: idle(),
+            row:
+                if seals {
+                    Row {
+                        ..self.row,
+                        text: self.second.data,
+                    }
+                } else {
+                    self.row
+                },
+            sealed_late: self.sealed_late || seals && self.row.phase != Active,
+        }
+    }
+
+    action writer_gives_up(self) -> State {
+        require self.first.step > 0;
+        Self {
+            ..self,
+            first: idle(),
+        }
+    }
+
+    action suspend(self) -> State {
+        require self.row.phase == Active;
+        Self {
+            ..self,
+            row:
+                Row {
+                    ..self.row,
+                    phase: Suspended,
+                    until: self.day + 1,
+                },
+        }
+    }
+
+    action cancel(self) -> State {
+        require self.row.phase == Suspended
+        && self.day < self.row.until
+        || CANCEL_LATE && self.row.phase == Destroying;
+        Self {
+            ..self,
+            row:
+                Row {
+                    ..self.row,
+                    phase: Active,
+                    until: 0,
+                },
+        }
+    }
+
+    action begin(self) -> State {
+        require self.row.phase == Absent
+        || self.row.phase == Suspended && self.day >= self.row.until;
+        Self {
+            ..self,
+            row:
+                Row {
+                    ..self.row,
+                    phase: Destroying,
+                    until: 0,
+                },
+        }
+    }
+
+    action ask_deletion(self) -> State {
+        require self.deleting == 0 && self.key > 0;
+        require self.row.phase == Destroying || DATE_AFTER_DELETION && self.row.phase == Destroyed;
+        Self {
+            ..self,
+            deleting: self.open,
+        }
+    }
+
+    action deletion_lands(self) -> State {
+        require self.deleting > 0;
+        let meant = self.row.phase == Destroying
+        || self.row.phase == Destroyed
+        || CANCEL_LATE && self.row.phase == Active && self.deleting == self.open;
+        Self {
+            ..self,
+            deleting: 0,
+            key: 0,
+            killed_live: self.killed_live || self.key > 0 && !meant,
+        }
+    }
+
+    action confirm(self) -> State {
+        require self.row.phase == Destroying && self.deleting == 0;
+        require self.key == 0 || SILENCE_IS_GONE;
+        let date = later(self.row.recoverable, self.day + 2);
+        Self {
+            ..self,
+            row:
+                Row {
+                    ..self.row,
+                    phase: Destroyed,
+                    recoverable: date,
+                },
+            dead: later(self.dead, self.row.key),
+            first_date: if self.first_date == 0 { date } else { self.first_date },
+            keys_checked: true,
+            dates_checked: true,
+        }
+    }
+
+    action check(self) -> State {
+        require self.row.phase == Destroyed && self.deleting == 0;
+        let dated = self.dates_checked || TRUST_RESTORED_DATE;
+        let again = self.key > 0
+        && !DATE_AFTER_DELETION
+        && !SKIP_KEY_CHECK
+        || !dated
+        || DATE_EVERY_CHECK;
+        require again || self.key == 0 || SKIP_KEY_CHECK;
+        require !self.keys_checked || !self.dates_checked || DATE_EVERY_CHECK;
+        Self {
+            ..self,
+            row:
+                if again {
+                    Row {
+                        ..self.row,
+                        phase: Destroying,
+                    }
+                } else {
+                    self.row
+                },
+            keys_checked: !again,
+            dates_checked: !again,
+        }
+    }
+
+    action save_cell(self) -> State {
+        require CELL_RESTORES > 0 && self.open == 1 && self.saved != self.row;
+        Self {
+            ..self,
+            saved: self.row,
+        }
+    }
+
+    action restore_cell(self) -> State {
+        require self.open <= CELL_RESTORES;
+        require self.deleting == 0 || RESTORE_AT_ONCE;
+        let forgets = self.saved.phase != Destroying && self.saved.phase != Destroyed;
+        Self {
+            ..self,
+            row: self.saved,
+            open: self.open + 1,
+            dates_checked: false,
+            request_lost: self.request_lost || self.dead > 0 && forgets,
+            key_lost: self.key_lost || self.saved.key != 0 && self.saved.key != self.key,
+        }
+    }
+
+    action save_keys(self) -> State {
+        require KEY_RESTORES > 0;
+        require self.kept_day < self.day;
+        Self {
+            ..self,
+            kept_key: self.key,
+            kept_day: self.day,
+        }
+    }
+
+    action restore_keys(self) -> State {
+        require self.kept_day > 0 && self.key_restores < KEY_RESTORES && self.deleting == 0;
+        Self {
+            ..self,
+            key: self.kept_key,
+            key_restores: self.key_restores + 1,
+            keys_checked: false,
+            key_lost: self.key_lost || self.key != self.kept_key,
+        }
+    }
+
+    action clone_erases(self) -> State {
+        require CLONE_DELETES && self.saved.phase == Suspended && self.key > 0;
+        Self {
+            ..self,
+            key: 0,
+            killed_live: self.killed_live || self.row.phase == Active,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.day_passes(),
+            self.first_starts(),
+            self.second_starts(),
+            self.first_stores(),
+            self.second_stores(),
+            self.first_seals(),
+            self.second_seals(),
+            self.writer_gives_up(),
+            self.suspend(),
+            self.cancel(),
+            self.begin(),
+            self.ask_deletion(),
+            self.deletion_lands(),
+            self.confirm(),
+            self.check(),
+            self.save_cell(),
+            self.restore_cell(),
+            self.save_keys(),
+            self.restore_keys(),
+            self.clone_erases(),
+        }
+    }
+
+    fn answered_erased(self) -> Bool {
+        self.row.phase == Destroyed
+        && self.keys_checked
+        && self.dates_checked
+        && self.row.recoverable <= self.day
+    }
+
+    fn a_destroyed_key_opens_nothing(self) -> Bool {
+        (self.row.phase == Destroyed && self.keys_checked && self.row.key > 0)
+        ==> self.key != self.row.key
+    }
+
+    fn an_erased_person_stays_erased(self) -> Bool {
+        (self.dead > 0 && self.keys_checked && !self.request_lost) ==> self.key != self.dead
+    }
+
+    fn erased_means_no_copy_is_left(self) -> Bool {
+        (self.answered_erased() && self.row.key > 0)
+        ==> (self.key != self.row.key && self.kept_key != self.row.key)
+    }
+
+    fn a_live_person_stays_readable(self) -> Bool {
+        (self.row.phase == Active && !self.key_lost) ==> self.key == self.row.key
+    }
+
+    fn saved_text_opens_with_the_stored_key(self) -> Bool {
+        (self.row.phase == Active && self.row.text > 0) ==> self.row.text == self.row.data
+    }
+
+    fn nothing_is_sealed_after_the_request(self) -> Bool {
+        !self.sealed_late
+    }
+
+    fn a_late_deletion_never_meets_a_live_key(self) -> Bool {
+        !self.killed_live
+    }
+
+    fn a_check_leaves_the_date(self) -> Bool {
+        (self.open == 1 && self.key_restores == 0 && self.row.phase == Destroyed)
+        ==> self.row.recoverable == self.first_date
+    }
+
+    fn can_be_erased() -> Temporal {
+        possibly(fn(s: State) { s.row.text > 0 && s.answered_erased() })
+    }
+}
+
+model crypto_shred {
+    const KEEP_LAST_KEY = false;
+    const SEAL_UNCHECKED = false;
+    const CANCEL_LATE = false;
+    const SILENCE_IS_GONE = false;
+    const OLD_OPEN_STORES = false;
+    const RESTORE_AT_ONCE = false;
+    const CLONE_DELETES = false;
+    const SKIP_KEY_CHECK = false;
+    const DATE_AFTER_DELETION = false;
+    const TRUST_RESTORED_DATE = false;
+    const DATE_EVERY_CHECK = false;
+    const LAST_DAY = 5;
+    const CELL_RESTORES = 1;
+    const KEY_RESTORES = 0;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::a_destroyed_key_opens_nothing,
+        State::an_erased_person_stays_erased,
+        State::erased_means_no_copy_is_left,
+        State::a_live_person_stays_readable,
+        State::saved_text_opens_with_the_stored_key,
+        State::nothing_is_sealed_after_the_request,
+        State::a_late_deletion_never_meets_a_live_key,
+        State::a_check_leaves_the_date,
+    ];
+    deadlock = false;
+}
+
+model keys_restored {
+    ..crypto_shred;
+    const CELL_RESTORES = 0;
+    const KEY_RESTORES = 2;
+    const LAST_DAY = 7;
+}
+
+model both_restored {
+    ..crypto_shred;
+    const KEY_RESTORES = 1;
+    const LAST_DAY = 7;
+}
+
+model erase_paths {
+    ..crypto_shred;
+    properties = [State::can_be_erased];
+}
+
+model second_writer_replaces_the_key {
+    ..crypto_shred;
+    const KEEP_LAST_KEY = true;
+    invariants = [State::saved_text_opens_with_the_stored_key];
+    expect = invariant(State::saved_text_opens_with_the_stored_key);
+}
+
+model sealed_without_a_second_look {
+    ..crypto_shred;
+    const SEAL_UNCHECKED = true;
+    invariants = [State::nothing_is_sealed_after_the_request];
+    expect = invariant(State::nothing_is_sealed_after_the_request);
+}
+
+model cancel_after_the_wait {
+    ..crypto_shred;
+    const CANCEL_LATE = true;
+    invariants = [State::a_live_person_stays_readable];
+    expect = invariant(State::a_live_person_stays_readable);
+}
+
+model an_outage_taken_for_gone {
+    ..crypto_shred;
+    const SILENCE_IS_GONE = true;
+    invariants = [State::a_destroyed_key_opens_nothing];
+    expect = invariant(State::a_destroyed_key_opens_nothing);
+}
+
+model paused_writer_stores_an_old_key {
+    ..crypto_shred;
+    const OLD_OPEN_STORES = true;
+    invariants = [State::a_live_person_stays_readable];
+    expect = invariant(State::a_live_person_stays_readable);
+}
+
+model restore_during_a_deletion {
+    ..crypto_shred;
+    const RESTORE_AT_ONCE = true;
+    invariants = [State::a_late_deletion_never_meets_a_live_key];
+    expect = invariant(State::a_late_deletion_never_meets_a_live_key);
+}
+
+model a_copy_deletes {
+    ..crypto_shred;
+    const CLONE_DELETES = true;
+    invariants = [State::a_late_deletion_never_meets_a_live_key];
+    expect = invariant(State::a_late_deletion_never_meets_a_live_key);
+}
+
+model a_check_moves_the_date {
+    ..crypto_shred;
+    const DATE_EVERY_CHECK = true;
+    invariants = [State::a_check_leaves_the_date];
+    expect = invariant(State::a_check_leaves_the_date);
+}
+
+model restored_keys_not_checked {
+    ..keys_restored;
+    const SKIP_KEY_CHECK = true;
+    invariants = [State::an_erased_person_stays_erased];
+    expect = invariant(State::an_erased_person_stays_erased);
+}
+
+model date_lost_in_a_crash {
+    ..keys_restored;
+    const DATE_AFTER_DELETION = true;
+    invariants = [State::erased_means_no_copy_is_left];
+    expect = invariant(State::erased_means_no_copy_is_left);
+}
+
+model restored_date_trusted {
+    ..both_restored;
+    const TRUST_RESTORED_DATE = true;
+    invariants = [State::erased_means_no_copy_is_left];
+    expect = invariant(State::erased_means_no_copy_is_left);
+}

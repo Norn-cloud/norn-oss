@@ -160,6 +160,37 @@ A protected field compares the new text with the saved text and releases only wh
 
 `NORN-V2-PROSE` refuses such a field as a unique key, a `noOverlap` key or bound, a naming series, a row key, `titleProperty`, an access condition, a requester or actor in maker-checker and separation of duties, one of the `immutableTerms` of a prior approval, or the actor, principal, issuer, scope or source key field of a count. It also refuses `T.prose` inside a list, a record or an action input. A subtype cannot redeclare an inherited `T.text` field as `T.prose`, or the reverse (`NORN-V2-EXTENDS`).
 
+### Text about a person that can be erased
+
+Use `T.personal({ maxBytes })` for text about the person a record stands for, such as a case note. It holds up to 16,382 bytes. Norn encrypts it with a key made for that one record before anything is saved, so the record, its history, its receipts, exports, forks and backups hold only the encrypted text. Erasing the person means deleting that key.
+
+```ts
+export const Person = Norn.object(care, {
+  name: "Person",
+  implements: ["core.Entity"],
+  properties: { note: T.text({ maxBytes: 64 }), story: T.personal({ maxBytes: 2_000 }) },
+})
+
+export const rewrite = Norn.action(care, {
+  id: "rewrite",
+  pins: { person: Person },
+  decide: ({ input }) => ({ refuse: [], write: { person: { story: input.story } } }),
+})
+```
+
+Do not declare the input. An action that writes `input.story` to `story` takes it under that name, with the limit of the property.
+
+- Only a write of its own input and a view column that shows it may name a personal property. `norn check` refuses every other use: a rule, a condition, a key, a title, a sort, a search, a mapping, a policy. It also refuses another property with the same name.
+- Declare it in the type's own definition. A type with personal text cannot be extended by another type, and an extension cannot add personal text.
+- A signed-in person saves it by calling the action directly in the live cell. Timers, approvals, imports and MCP tools answer `personal.not_here`, and a fork refuses it. Studio leaves such actions out of the tools it offers.
+- A list or view shows the text to anyone who may read the field. An answer covers at most 100 people.
+- Where the text cannot be shown, its place holds `{ "personal": "withheld" }`, or `"suspended"`, `"destroying"`, `"destroyed"` or `"erased"`. `"missing"` means the key is lost although nobody asked for an erasure, which can follow a restore. Live updates and MCP answers always say `withheld`; read the record again to get the text. History, receipts and exports hold the encrypted text as it was saved.
+- The saved size shows roughly how long the text is, in steps of 64, 256, 1,024, 4,096 and 16,384 bytes. When it was written, by whom and for which record stay visible.
+- Text that an installed version keeps in clear cannot become `T.personal`, and the reverse is refused too. Add a new property instead.
+- What people write about someone in another field, in a chat or in an agent's proposal is not covered.
+
+The cell needs a key service. See "Erase a person's text" in `crates/norn-cell-rivet/README.md`. `norn dev` and `norn serve` have none and answer `personal.not_here`.
+
 ### Display names, scores and refusal messages
 
 Give an object a `title`, `description`, `titleProperty`, `summaryColumns` and `fields` where the default display would hide its meaning. On a view, use the names in `select`. Set `technical: true` for evidence keys and `hidden: true` to omit a field from normal presentation. These settings affect display only. Keep the marking and the read policy on every protected property. Titles and summaries use visible scalar fields.

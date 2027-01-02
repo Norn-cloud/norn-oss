@@ -175,6 +175,7 @@ pub(crate) fn project_object<E: SqlEngine>(
     let mut row = identity.with_values(values);
     let concealed = crate::fork_gate::conceal(&mut row, markings);
     let mut projected = project(host, actor, catalog, markings, &mut row);
+    crate::personal::shown_in_row(&mut row);
     projected.withheld.extend(concealed);
     DisclosedObject {
         inner: NornObjectRecord::projected(row, projected),
@@ -238,6 +239,7 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
             let mut row = identity.with_values(values);
             let concealed = crate::fork_gate::conceal(&mut row, markings.by_field());
             let mut projected = project(host, actor, catalog, markings.by_field(), &mut row);
+            crate::personal::shown_in_row(&mut row);
             projected.withheld.extend(concealed);
             Some(DisclosedListed::Projected { row, projected })
         }

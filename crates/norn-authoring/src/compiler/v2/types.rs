@@ -76,6 +76,14 @@ pub(super) fn property_type(
     {
         prose = true;
         super::dx_prose::prose_type(scope, *spec)?
+    } else if let Some((Namespace::Type, "personal", call)) = scope.builder_call(node)
+        && let [spec] = call.as_call_expression().arguments().nodes()
+        && contract.named.is_none()
+    {
+        contract.personal = Some(personal(scope, *spec)?);
+        CoreType::Text {
+            max_bytes: norn_ir::SEALED_TEXT_MAX_BYTES,
+        }
     } else {
         nested(scope, node, usize::from(optional.is_some()))?
     };
@@ -103,6 +111,26 @@ pub(super) fn property_type(
         ty
     };
     Ok((contract, ty, prose))
+}
+
+fn personal(scope: &Scope, spec: P<Node>) -> Result<norn_ir::PersonalText, CompileError> {
+    let record = scope.record(spec, &["maxBytes"], &["maxBytes"])?;
+    let node = record.require("maxBytes")?;
+    let stated = scope.integer(node)?;
+    u32::try_from(stated)
+        .ok()
+        .filter(|max| (1..=norn_ir::PERSONAL_TEXT_MAX_BYTES).contains(max))
+        .map(|max_bytes| norn_ir::PersonalText { max_bytes })
+        .ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-LITERAL",
+                format!(
+                    "T.personal holds 1 to {} bytes, not {stated}",
+                    norn_ir::PERSONAL_TEXT_MAX_BYTES
+                ),
+                node,
+            )
+        })
 }
 
 fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, CompileError> {
@@ -136,6 +164,13 @@ fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, Compi
             return Err(super::dx_prose::prose_error(
                 call,
                 "T.prose({ maxBytes }) types a whole object property; use T.text here",
+            ));
+        }
+        ("personal", _) => {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "T.personal({ maxBytes }) types a whole object property; leave it out of an action's input, which takes its type from the property",
+                call,
             ));
         }
         ("enum", [values]) => enumeration(scope, *values)?,
