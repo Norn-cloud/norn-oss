@@ -2803,7 +2803,8 @@
           "version": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NornArtifactEnvelopePropertyPayload": {
         "type": "object",
@@ -3076,7 +3077,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NornIrArtifactKind": {
         "type": "string",
@@ -3140,7 +3142,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NornIrDataQualityRuleRef": {
         "oneOf": [
@@ -3391,7 +3394,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NornIrSourceRecordRef": {
         "type": "object",

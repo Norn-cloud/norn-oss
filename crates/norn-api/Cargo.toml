@@ -11,6 +11,10 @@ autotests = false
 name = "suites"
 path = "tests/suites.rs"
 
+[[test]]
+name = "adversarial_security"
+path = "tests/adversarial_security.rs"
+
 [features]
 default = []
 http-server = ["dep:tokio", "dep:ureq", "dep:rustls", "dep:flate2", "dep:rustix"]

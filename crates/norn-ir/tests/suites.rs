@@ -8,6 +8,8 @@
 
 #[path = "artifact_governance.rs"]
 mod artifact_governance;
+#[path = "envelope_wire.rs"]
+mod envelope_wire;
 #[path = "limit_profile.rs"]
 mod limit_profile;
 #[path = "membership.rs"]
@@ -33,6 +35,51 @@ mod typed_payload_roots_schema {
         crate::support::assert_oracle(
             [("artifact_envelope.schema.json", envelope)],
             "typed_payload_roots_schema::envelope_labels_match_the_typed_catalog",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn envelope_wire_objects_are_closed_in_schema() -> Result<(), Box<dyn std::error::Error>> {
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(include_str!("../schema/artifact_envelope.schema.json"))?;
+        let generated = serde_json::to_value(schemars::schema_for!(norn_ir::ArtifactEnvelope))?;
+        let root_additional = generated
+            .get("additionalProperties")
+            .ok_or("missing root additionalProperties in generated envelope schema")?
+            .clone();
+        envelope
+            .as_object_mut()
+            .ok_or("envelope schema root must be object")?
+            .insert("additionalProperties".to_owned(), root_additional);
+        let mut missing: Option<&'static str> = None;
+        crate::check_property(
+            [
+                "/$defs/ScopeRef",
+                "/$defs/ArtifactDependency",
+                "/$defs/ArtifactProvenance",
+            ],
+            |path| {
+                if missing.is_some() {
+                    return;
+                }
+                let Some(expected) = generated.pointer(path) else {
+                    missing = Some("missing wire definition in generated envelope schema");
+                    return;
+                };
+                let Some(slot) = envelope.pointer_mut(path) else {
+                    missing = Some("missing wire definition in checked-in envelope schema");
+                    return;
+                };
+                slot.clone_from(expected);
+            },
+        );
+        if let Some(error) = missing {
+            return Err(error.into());
+        }
+        crate::support::assert_oracle(
+            [("artifact_envelope.schema.json", envelope)],
+            "typed_payload_roots_schema::envelope_wire_objects_are_closed_in_schema",
         );
         Ok(())
     }

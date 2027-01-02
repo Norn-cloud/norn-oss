@@ -1262,6 +1262,7 @@
       "type": "object"
     },
     "ArtifactDependency": {
+      "additionalProperties": false,
       "properties": {
         "artifactId": {
           "type": "string"
@@ -1353,6 +1354,7 @@
       "type": "string"
     },
     "ArtifactProvenance": {
+      "additionalProperties": false,
       "properties": {
         "actorId": {
           "type": [
@@ -13976,6 +13978,7 @@
       "type": "string"
     },
     "ScopeRef": {
+      "additionalProperties": false,
       "properties": {
         "businessUnitId": {
           "type": [
@@ -20100,6 +20103,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "A canonical artifact. Decoding goes through the wire form, whose flattened\n[`ArtifactPayload`] pairs `kind` with the matching closed payload root; the JSON Schema\nis derived from that same wire form (one `oneOf` branch per kind).\n\nThe wire `kind` is not stored separately: it is the tag of [`Self::payload`], read with\n[`Self::kind`], so an envelope whose kind disagrees with its payload root cannot be\nconstructed. Wire bytes and hashes are unchanged (the serializer writes the tag back as\n`kind`).",
   "oneOf": [
     {

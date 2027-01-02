@@ -183,7 +183,7 @@ pub mod artifact_governance;
 pub use artifact_governance::{ArtifactKind, ArtifactLifecycle, direct_artifact_write_allowed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScopeRef {
     pub org_id: Option<String>,
     pub tenant_id: Option<String>,
@@ -193,7 +193,7 @@ pub struct ScopeRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArtifactRef {
     pub artifact_id: String,
     pub kind: ArtifactKind,
@@ -201,7 +201,7 @@ pub struct ArtifactRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArtifactDependency {
     pub artifact_id: String,
     pub kind: ArtifactKind,
@@ -220,7 +220,7 @@ pub enum ProvenanceSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArtifactProvenance {
     pub source: ProvenanceSource,
     pub source_path: Option<String>,
@@ -944,7 +944,7 @@ impl<'a> From<&'a ArtifactProvenance> for ArtifactProvenanceJson<'a> {
 }
 
 #[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(rename = "ArtifactEnvelope")]
 struct ArtifactEnvelopeWire {
     ir_version: String,
@@ -1011,7 +1011,7 @@ pub fn refusal_reason_schema() -> Schema {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Diagnostic {
     pub code: String,
     pub severity: DiagnosticSeverity,
