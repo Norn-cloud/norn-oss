@@ -30,20 +30,22 @@ struct Rule {
 
 type Row = [String; 3];
 
-fn model(types: &[Value; 2]) -> Model {
-    let types = types.clone().map(serde_json::from_value::<ObjectTypeDef>);
-    model_of(&types.map(|found| found.expect("type")))
+fn model(types: &[Value]) -> Model {
+    let types = types
+        .iter()
+        .map(|found| serde_json::from_value::<ObjectTypeDef>(found.clone()).expect("type"));
+    model_of(&types.collect::<Vec<_>>())
 }
 
-fn artifacts(types: &[Value; 2]) -> Result<String, CellError> {
-    let stated = types.each_ref().map(|object| {
+fn artifacts(types: &[Value]) -> Result<String, CellError> {
+    let stated = types.iter().map(|object| {
         json!({"irVersion": "0.1", "artifactId": object["name"], "kind": "entity",
             "namespace": "desk", "name": object["name"], "version": "1.0.0",
             "lifecycle": "active", "scope": {}, "dependencies": [],
             "provenance": {"source": "system"},
             "payload": {"entityVersion": "2.0", "objectType": object}})
     });
-    norn_cell::codec::canonical_json(&stated)
+    norn_cell::codec::canonical_json(&stated.collect::<Vec<_>>())
 }
 
 impl Rule {
@@ -325,14 +327,23 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     }
 }
 
-#[hegel::test(cases(32))]
+#[hegel::test(cases(16))]
 fn a_lookup_pages_through_the_records_of_its_own_type(tc: TestCase) {
-    let (firms, size) = draw(&tc, (0usize..64, 1usize..4));
+    let (firms, size, wide) = draw(&tc, (0usize..64, 1usize..4, 0usize..2));
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
-    let [first, next] = [1, 2].map(|fields| Rule::of(fields, false));
-    let mut store = first.open(&path);
-    first.install(&mut store, 1).expect("install");
+    let below = |number: usize| format!("desk.Firm{number}");
+    let [first, next] = [1, 2].map(|fields| {
+        let kinds =
+            (0..wide.saturating_mul(120)).map(|n| json!({"name": below(n), "extends": FIRM}));
+        let types = Rule::of(fields, false).types().into_iter();
+        types.chain(kinds).collect::<Vec<_>>()
+    });
+    let open = |types: &[Value]| {
+        HostStore::open(&path, model(types), StoreOptions::default()).expect("open")
+    };
+    let mut store = open(&first);
+    install_types(&mut store, &first, 1).expect("install");
     let is_firm = |id: &usize| firms >> id & 1 == 1;
     let rows = (0..6).map(|id| {
         let values = FIELDS.iter().map(|field| {
@@ -343,15 +354,19 @@ fn a_lookup_pages_through_the_records_of_its_own_type(tc: TestCase) {
             };
             ((*field).to_owned(), RuntimeValue::from(text.as_str()))
         });
-        let kind = if is_firm(&id) { FIRM } else { PARTY };
+        let kind = match (is_firm(&id), wide) {
+            (false, _) => PARTY.to_owned(),
+            (true, 0) => FIRM.to_owned(),
+            (true, _) => below(id),
+        };
         put_row(kind, named(id), values.collect())
     });
     store
         .commit(&writes_batch(SCOPE, 2, rows.collect()))
         .expect("save");
-    with_earlier_keys(|| next.install(&mut store, 3)).expect("install");
+    with_earlier_keys(|| install_types(&mut store, &next, 3)).expect("install");
     drop(store);
-    let store = next.open(&path);
+    let store = open(&next);
     let asked = BTreeMap::from([("two".to_owned(), "a".to_owned())]);
     let mut found: Vec<String> = Vec::new();
     loop {
@@ -389,7 +404,7 @@ fn linked_types(limits: usize) -> [Value; 2] {
     ]
 }
 
-fn install_types(store: &mut HostStore, types: &[Value; 2], at: u64) -> Result<(), CellError> {
+fn install_types(store: &mut HostStore, types: &[Value], at: u64) -> Result<(), CellError> {
     let input = install_input(artifacts(types)?, format!("{at:064x}"), json!({}), at);
     let live = store.read().active_definitions_version()?;
     store

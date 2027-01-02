@@ -565,10 +565,14 @@ pub(crate) fn sharing<E: SqlEngine>(
                 .iter()
                 .map(|part| SqlValue::from(part.as_str()))
                 .collect();
-            if let Some(seen) = engine.query(&unique.place, &asked)?.pop()
-                && let Some(SqlValue::Integer(count)) = seen.last()
-                && crate::stored_keys_core::is_shared(*count)
-            {
+            let Some(seen) = engine.query(&unique.place, &asked)?.pop() else {
+                continue;
+            };
+            let counted = match seen.last() {
+                Some(SqlValue::Integer(count)) => crate::stored_keys_core::is_shared(*count),
+                Some(_) | None => true,
+            };
+            if counted {
                 found.insert((unique.index.clone(), row.clone()), seen);
             }
         }

@@ -1360,7 +1360,7 @@ guard = "crate::stored_keys_core::stands"
 [mediation."crates/norn-cell/src/stored_keys.rs::sharing -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/stored_keys_core.rs"
-law = "strict-serializability"
+law = "migration"
 guard = "crate::stored_keys_core::is_shared"
 
 [mediation."crates/norn-cell/src/system.rs::check_marking_slot_schema -> query"]

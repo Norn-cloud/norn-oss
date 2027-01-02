@@ -248,27 +248,25 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
             }
             let id = quote_identifier(ID_COLUMN);
+            let root = crate::history_selection::storage_root(owner, self.model().chain(owner)?)
+                .ok_or(CellError::OutOfRange("governed key root"))?;
             if owner != object_type {
-                let root =
-                    crate::history_selection::storage_root(owner, self.model().chain(owner)?)
-                        .ok_or(CellError::OutOfRange("governed key root"))?;
                 let root = self.model().table(root)?;
-                let mut kinds = Vec::new();
-                for kind in self.model().object_types() {
-                    let kind = kind.name.as_str();
-                    if self.model().is_a(kind, object_type) {
-                        args.push(SqlValue::from(kind));
-                        kinds.push(format!("?{}", args.len()));
-                    }
-                }
+                let kinds: Vec<&str> = self
+                    .model()
+                    .object_types()
+                    .map(|kind| kind.name.as_str())
+                    .filter(|kind| self.model().is_a(kind, object_type))
+                    .collect();
+                args.push(SqlValue::from(crate::codec::canonical_json(&kinds)?));
                 let _own = write!(
                     sql,
-                    " AND EXISTS (SELECT 1 FROM {} AS kind WHERE kind.{}=?2 AND kind.{id}={}.{id} AND kind.{} IN ({}))",
+                    " AND EXISTS (SELECT 1 FROM {} AS kind WHERE kind.{}=?2 AND kind.{id}={}.{id} AND kind.{} IN (SELECT value FROM json_each(?{})))",
                     quote_identifier(&root.table),
                     quote_identifier(WORLD_COLUMN),
                     quote_identifier(name),
                     quote_identifier(TYPE_COLUMN),
-                    kinds.join(", "),
+                    args.len(),
                 );
             }
             if let Some(after) = after {
