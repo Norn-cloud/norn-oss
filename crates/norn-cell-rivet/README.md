@@ -99,7 +99,7 @@ first 8,000 characters of a record count. If the endpoint refuses a
 record's text twice with status 400, 413 or 422 and accepts another text in
 between, the record is left out until its text changes. After any other failure,
 such as a rate limit, a timeout or a wrong key, the record waits and is asked
-for again later, after the ones that failed less often. Until it has its vector,
+for again later. Records that failed take turns, the longest waiting first. Until it has its vector,
 people who can read it get `catching_up`. Vectors are stored in one file per workspace. Those of changed or
 deleted records are dropped the next time the file is written. Vectors are
 kept in memory up to `most_megabytes` per workspace. 256 MB holds about 170,000
