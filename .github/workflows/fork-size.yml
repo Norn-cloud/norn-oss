@@ -1,0 +1,40 @@
+name: Fork size
+on:
+  push:
+    branches: [ci/fork-size]
+permissions: {}
+jobs:
+  size:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref:
+          - 92df3a8cd13ca783c3dbc4b136e2f7694cf10ed3
+          - 44a82e943a887584a2653ff1ca692bb599ac2da1
+          - 7993359d7b11446204d169a643c63140578a2bc9
+          - ed5567d59862559dbb601e9e12b0db932083d976
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_STRIP: none
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --locked --release -p norn-cli --bin norn
+      - run: |
+          strip -o stripped target/release/norn
+          stat -c %s stripped
+          size -A stripped
+          nm -S --size-sort -C target/release/norn > symbols.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: size-${{ matrix.ref }}
+          path: symbols.txt
