@@ -7,6 +7,8 @@ use norn_cell::{DataKey, KeyName};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use crate::key_service_core::{Told, gone};
+
 const CALL: Duration = Duration::from_secs(10);
 const MOST_BYTES: u64 = 65_536;
 const DAY_MS: u64 = 86_400_000;
@@ -68,6 +70,18 @@ enum Method<'a> {
     Delete,
 }
 
+fn no_help(told: Told) -> KeyTrouble {
+    KeyTrouble::Unreachable(
+        match told {
+            Told::Done => "the key service did something else",
+            Told::NotThere => "the key service does not know that address",
+            Told::Refused => "the key service refused the call",
+            Told::Unknown => "the key service failed",
+        }
+        .to_owned(),
+    )
+}
+
 fn is_local(address: &str) -> bool {
     ["http://127.0.0.1", "http://localhost", "http://[::1]"]
         .iter()
@@ -97,13 +111,10 @@ impl KeyService {
         let kept: u64 = needed("NORN_OPENBAO_BACKUPS_KEPT_DAYS")?
             .parse()
             .map_err(|_error| "NORN_OPENBAO_BACKUPS_KEPT_DAYS is a number of days".to_owned())?;
-        let roots = lookup("NORN_OPENBAO_CA_FILE")
-            .map(|path| {
-                std::fs::read(&path)
-                    .map_err(|error| format!("NORN_OPENBAO_CA_FILE: {error}"))
-                    .and_then(|pem| crate::http_server::private_roots(&pem))
-            })
-            .transpose()?;
+        let roots = lookup("NORN_OPENBAO_CA")
+            .map(|pem| crate::http_server::private_roots(pem.as_bytes()))
+            .transpose()
+            .map_err(|error| format!("NORN_OPENBAO_CA: {error}"))?;
         let agent = ureq::Agent::config_builder()
             .tls_config(crate::http_server::tls_config_trusting(roots))
             .timeout_global(Some(CALL))
@@ -128,11 +139,11 @@ impl KeyService {
         self.backups_kept_ms
     }
 
-    fn send(
+    fn ask(
         &self,
         method: &Method<'_>,
         path: &str,
-    ) -> Result<(u16, Zeroizing<Vec<u8>>), KeyTrouble> {
+    ) -> Result<(Told, Zeroizing<Vec<u8>>), KeyTrouble> {
         use std::io::Read as _;
         let unreachable = |why: String| KeyTrouble::Unreachable(why);
         let token = std::fs::read_to_string(&self.token_file)
@@ -167,25 +178,22 @@ impl KeyService {
             .take(MOST_BYTES)
             .read_to_end(&mut body)
             .map_err(|error| unreachable(format!("the key service: {error}")))?;
-        Ok((answer.status().as_u16(), body))
+        let status = answer.status().as_u16();
+        Ok((crate::key_service_core::told(status), body))
     }
 
     fn done(&self, method: &Method<'_>, path: &str) -> Result<(), KeyTrouble> {
-        match self.send(method, path)? {
-            (200..=299, _) => Ok(()),
-            (status, _) => Err(KeyTrouble::Unreachable(format!(
-                "the key service answered {status}"
-            ))),
+        match self.ask(method, path)?.0 {
+            Told::Done => Ok(()),
+            told => Err(no_help(told)),
         }
     }
 
-    fn has(&self, name: &KeyName) -> Result<bool, KeyTrouble> {
-        match self.send(&Method::Get, &format!("keys/{}", name.as_str()))? {
-            (200..=299, _) => Ok(true),
-            (404, _) => Ok(false),
-            (status, _) => Err(KeyTrouble::Unreachable(format!(
-                "the key service answered {status}"
-            ))),
+    fn held(&self, name: &KeyName) -> Result<Told, KeyTrouble> {
+        let (told, _about) = self.ask(&Method::Get, &format!("keys/{}", name.as_str()))?;
+        match told {
+            Told::Done | Told::NotThere => Ok(told),
+            Told::Refused | Told::Unknown => Err(no_help(told)),
         }
     }
 
@@ -195,13 +203,13 @@ impl KeyService {
         path: &str,
         body: &str,
     ) -> Result<(DataKey, String), KeyTrouble> {
-        let (status, answer) = self.send(&Method::Post(body), path)?;
-        if !(200..=299).contains(&status) {
-            return Err(if (400..=499).contains(&status) && !self.has(name)? {
-                KeyTrouble::Missing
-            } else {
-                KeyTrouble::Unreachable(format!("the key service answered {status}"))
-            });
+        let (told, answer) = self.ask(&Method::Post(body), path)?;
+        match told {
+            Told::Done => {}
+            Told::NotThere | Told::Refused if self.held(name)? == Told::NotThere => {
+                return Err(KeyTrouble::Missing);
+            }
+            Told::NotThere | Told::Refused | Told::Unknown => return Err(no_help(told)),
         }
         let unread = || KeyTrouble::Unreachable("the key service's answer is not a key".to_owned());
         let answer: Answer<'_> = serde_json::from_slice(&answer).map_err(|_error| unread())?;
@@ -250,11 +258,12 @@ impl KeyService {
         name: &KeyName,
         (canary, wrapped): (&KeyName, &str),
     ) -> Result<bool, KeyTrouble> {
-        if self.has(name)? {
+        let held = self.held(name)?;
+        if held == Told::Done {
             return Ok(false);
         }
         match self.open(canary, wrapped) {
-            Ok(_opens) => Ok(true),
+            Ok(_opens) => Ok(gone(held, true)),
             Err(KeyTrouble::Missing) => Err(KeyTrouble::Unreachable(
                 "the key service does not hold this cell's test key, so a missing key proves nothing"
                     .to_owned(),

@@ -65,10 +65,7 @@ pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
 }
 
 fn whole(artifact: &ArtifactEnvelope) -> Value {
-    serde_json::to_string(artifact.payload.as_object_map())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null)
+    serde_json::to_value(artifact.payload.as_object_map()).unwrap_or_default()
 }
 
 fn at<'v>(value: &'v Value, path: &[&str]) -> Option<&'v Value> {

@@ -194,6 +194,7 @@ sources = [
     "crates/norn-api/src/object_routes.rs",
     "crates/norn-api/src/object_routes/indexed_grid.rs",
     "crates/norn-api/src/pack_registry.rs",
+    "crates/norn-api/src/personal.rs",
     "crates/norn-api/src/policy.rs",
     "crates/norn-api/src/principal.rs",
     "crates/norn-api/src/privacy.rs",
@@ -217,6 +218,7 @@ sources = [
     "crates/norn-cell/src/disclosure/mod.rs",
     "crates/norn-cell/src/disclosure/tally.rs",
     "crates/norn-cell/src/fork_reads.rs",
+    "crates/norn-cell/src/personal_seal.rs",
     "crates/norn-checker/src/ifc/mod.rs",
     "crates/norn-checker/src/ifc/v2/lattice.rs",
     "crates/norn-checker/src/ifc/v2/row_projection.rs",
@@ -230,8 +232,10 @@ units = [
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
+    "crates/norn-api/src/text_release_core.rs",
     "crates/norn-authz/src/permission_core.rs",
     "crates/norn-authz/src/scope_core.rs",
+    "crates/norn-cell/src/binding_core.rs",
     "crates/norn-checker/src/ifc/flow_core.rs",
     "crates/norn-checker/src/ifc/v2/coverage_core.rs",
     "crates/norn-checker/src/ifc/v2/normalize_core.rs",
@@ -243,6 +247,8 @@ units = [
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
 [layers.authority.callers]
+"crates/norn-api/src/text_release_core.rs#releases" = ["crates/norn-api/src/personal.rs::Shown::opens_with", "crates/norn-api/src/personal.rs::Shown::text"]
+"crates/norn-cell/src/binding_core.rs#bind" = ["crates/norn-cell/src/personal_seal.rs::KeyName::of", "crates/norn-cell/src/personal_seal.rs::bound"]
 "crates/norn-api/src/fork_access_core.rs#releases" = ["crates/norn-api/src/fork_gate.rs::both"]
 "crates/norn-api/src/fork_access_core.rs#sources_are_whole" = ["crates/norn-api/src/fork_gate.rs::certified"]
 "crates/norn-api/src/fork_access_core.rs#usable" = ["crates/norn-api/src/fork_gate.rs::uses"]
@@ -356,10 +362,12 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
 sources = [
+    "crates/norn-api/src/personal_erase.rs",
     "crates/norn-cell-rivet/src/fork_host.rs",
     "crates/norn-cell-rivet/src/fork_promotion.rs",
     "crates/norn-cell-rivet/src/fork_registry.rs",
     "crates/norn-cell-rivet/src/home.rs",
+    "crates/norn-cell-rivet/src/personal_text.rs",
     "crates/norn-cell/src/added_fields.rs",
     "crates/norn-cell/src/commit_log.rs",
     "crates/norn-cell/src/companion.rs",
@@ -398,6 +406,7 @@ sources = [
     "crates/norn-cell/src/store/held_records.rs",
     "crates/norn-cell/src/store/held_texts.rs",
     "crates/norn-cell/src/store/marking_changes.rs",
+    "crates/norn-cell/src/subject_keys.rs",
     "crates/norn-cell/src/system.rs",
     "crates/norn-cell/src/type_heads.rs",
     "crates/norn-cell/src/write.rs",
@@ -413,10 +422,12 @@ units = [
     "crates/norn-cell/src/fork_rebase_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
+    "crates/norn-cell/src/personal_core.rs",
     "crates/norn-cell/src/promotion_core.rs",
     "crates/norn-cell/src/record_vouch.rs",
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/store/decision.rs",
+    "crates/norn-cell/src/subject_key_core.rs",
     "crates/norn-cell/src/type_head_core.rs",
     "spock:prove:tallies",
     "spock:traces",
@@ -424,6 +435,10 @@ units = [
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the order and one-time choice of timers in a fork beyond its bounded model, the stored set of authors a rebase carries, and recovery correspondence"
 
 [layers.durable.callers]
+"crates/norn-cell/src/subject_key_core.rs#waits" = ["crates/norn-cell/src/subject_keys.rs::HostReader::ending_subject_keys", "crates/norn-cell/src/subject_keys.rs::list_ending"]
+"crates/norn-cell/src/subject_key_core.rs#erased" = ["crates/norn-cell/src/subject_keys.rs::SubjectKeyState::is_erased"]
+"crates/norn-cell/src/subject_key_core.rs#moved" = ["crates/norn-cell/src/subject_keys.rs::SubjectKeyState::after"]
+"crates/norn-cell/src/personal_core.rs#admits" = ["crates/norn-cell/src/subject_keys.rs::guard_writes"]
 "crates/norn-cell/src/fork_clock_core.rs#aim" = ["crates/norn-cell/src/fork_clock.rs::HostStore::aim_clock"]
 "crates/norn-cell/src/fork_clock_core.rs#reached" = ["crates/norn-cell/src/fork_clock.rs::HostReader::untried_timer", "crates/norn-cell/src/fork_clock.rs::HostStore::kept_clock", "crates/norn-cell/src/fork_clock.rs::HostStore::open_clock", "crates/norn-cell/src/fork_clock.rs::HostStore::pass_timer", "crates/norn-cell/src/fork_clock.rs::HostStore::reach_target"]
 "crates/norn-cell/src/fork_clock_core.rs#tries_again" = ["crates/norn-cell/src/fork_clock.rs::forget_tried"]
@@ -478,6 +493,7 @@ requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
 sources = [
     "crates/norn-api/src/actions/timers.rs",
+    "crates/norn-api/src/key_service.rs",
     "crates/norn-api/src/timer_service.rs",
     "crates/norn-cell-rivet/src/actor.rs",
     "crates/norn-cell-rivet/src/alarm.rs",
@@ -493,6 +509,7 @@ sources = [
     "packages/norn-sdk/src/perform.ts",
 ]
 units = [
+    "crates/norn-api/src/key_service_core.rs",
     "crates/norn-cell-rivet/src/blob_upload_core.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
     "crates/norn-kernel/src/timer_schedule.rs",
@@ -504,6 +521,8 @@ units = [
 gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
 [layers.external.callers]
+"crates/norn-api/src/key_service_core.rs#gone" = ["crates/norn-api/src/key_service.rs::KeyService::is_gone"]
+"crates/norn-api/src/key_service_core.rs#told" = ["crates/norn-api/src/key_service.rs::KeyService::ask"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#is_reserved_temp_name" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobStore::resolve_path", "crates/norn-cell-rivet/src/blob_store.rs::sweep_stale_temp_files"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_publish_temp" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::finish"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_remove_temp" = ["crates/norn-cell-rivet/src/blob_store.rs::remove_staged_temp_file"]
@@ -600,6 +619,7 @@ sources = [
     "crates/norn-cell-rivet/src/bin/norn-cell-rivet.rs",
     "crates/norn-cell-rivet/src/live.rs",
     "crates/norn-cell-rivet/src/live_route.rs",
+    "crates/norn-cell-rivet/src/personal_text.rs",
     "crates/norn-cell-rivet/src/readiness.rs",
     "crates/norn-cell-rivet/src/router.rs",
     "crates/norn-cell-rivet/src/search_follow.rs",
@@ -1456,6 +1476,42 @@ unit = "crates/norn-cell-rivet/src/ignored_rule.rs"
 law = "diagnostic-redaction"
 guard = "crate::ignored_rule::at_open"
 
+[mediation."crates/norn-cell/src/subject_keys.rs::HostReader::ending_subject_keys -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/subject_key_core.rs"
+law = "retention"
+guard = "crate::subject_key_core::waits"
+
+[mediation."crates/norn-cell/src/subject_keys.rs::list_ending -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/subject_key_core.rs"
+law = "retention"
+guard = "crate::subject_key_core::waits"
+
+[mediation."crates/norn-api/src/personal.rs::Shown::text -> serde_json::to_string"]
+layer = "authority"
+unit = "crates/norn-api/src/text_release_core.rs"
+law = "explicit-declassification"
+guard = "crate::text_release_core::releases"
+
+[mediation."crates/norn-api/src/key_service.rs::KeyService::ask -> std::fs::read_to_string"]
+layer = "external"
+unit = "crates/norn-api/src/key_service_core.rs"
+law = "lost-ack-reconciliation"
+guard = "crate::key_service_core::told"
+
+[mediation."crates/norn-api/src/key_service.rs::KeyService::ask -> send"]
+layer = "external"
+unit = "crates/norn-api/src/key_service_core.rs"
+law = "lost-ack-reconciliation"
+guard = "crate::key_service_core::told"
+
+[mediation."crates/norn-cell-rivet/src/personal_text.rs::tell -> tracing::warn!"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/ignored_rule.rs"
+law = "diagnostic-redaction"
+guard = "crate::ignored_rule::at_open"
+
 [features.service-independence]
 role = "Operator checking a local service layout before a rollout"
 when = "A bounded layout identifies each service and its local dependencies, with optional read access to running system units"
@@ -1572,6 +1628,15 @@ forbid = "Ending the sign-ins of someone who was neither named nor acts for the 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable"]
 entries = ["POST /v1/cell/sign-ins:end CellAuthz Commits"]
+
+[features.personal-text]
+role = "Tenant administrator or owner"
+when = "The caller may administer the cell, the cell is the main one and a key service is set up"
+success = "Start the 7 to 14 day wait before a person's key is deleted, stop that wait, state how far a deletion has come, or delete and date every ended key again after the key service was restored"
+forbid = "Deleting a key before its wait is over, saying erased while a backup of the key may still exist, stopping a wait alone when a second person could, or reading text whose key is waiting or gone"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "external"]
+entries = ["POST /v1/cell/personal:erase CellAuthz Commits", "POST /v1/cell/personal:keep CellAuthz Commits", "POST /v1/cell/personal:recheck CellAuthz Commits", "POST /v1/cell/personal:state CellAuthz Reads"]
 
 [features.definition-catalog]
 role = "Authorized tenant administrator or definition consumer"

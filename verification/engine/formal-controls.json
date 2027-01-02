@@ -3444,7 +3444,7 @@
     },
     {
       "name": "fork-time-goes-back",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "aim",
       "before": "if to < now",
@@ -3452,7 +3452,7 @@
     },
     {
       "name": "open-advance-shortened",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "aim",
       "before": "Some(target) if to < target => Aim::Open",
@@ -3460,7 +3460,7 @@
     },
     {
       "name": "fork-time-without-a-limit",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "aim",
       "before": "if to > limit",
@@ -3468,7 +3468,7 @@
     },
     {
       "name": "late-timer-turns-time-back",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "reached",
       "before": "if due > now { due } else { now }",
@@ -3476,7 +3476,7 @@
     },
     {
       "name": "refused-timer-tried-again",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "tries_again",
       "before": "Some(target) => target != to",
@@ -3484,7 +3484,7 @@
     },
     {
       "name": "fork-moves-onto-itself",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "!facts.from_itself\n                && ",
@@ -3492,7 +3492,7 @@
     },
     {
       "name": "fork-of-another-main",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "facts.holds_old_base\n                && ",
@@ -3500,7 +3500,7 @@
     },
     {
       "name": "changed-fork-overwritten",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "facts.untouched\n                && ",
@@ -3508,7 +3508,7 @@
     },
     {
       "name": "fork-moves-to-an-older-main",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "facts.untouched\n                && facts.old_base <= facts.new_base",
@@ -3516,7 +3516,7 @@
     },
     {
       "name": "fork-moves-twice",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "(Some(false), _) | (None, None) => Step::Refused",
@@ -4289,6 +4289,126 @@
       "function": "read_head",
       "before": "if bytes.len() < size {\n        return HeadRead::Need(size);",
       "after": "if bytes.len() <= size {\n        return HeadRead::Need(size.saturating_add(1));"
+    },
+    {
+      "name": "key-deleted-before-its-wait",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "moved",
+      "before": "if until <= now {",
+      "after": "if until >= now {"
+    },
+    {
+      "name": "wait-shorter-than-seven-days",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "moved",
+      "before": "wait >= 604_800_000",
+      "after": "wait >= 604_799_999"
+    },
+    {
+      "name": "wait-stopped-after-it-ended",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "moved",
+      "before": "(KeyState::Suspended { until }, KeyMove::Cancel { now }) => {\n            if now < until {",
+      "after": "(KeyState::Suspended { until }, KeyMove::Cancel { now }) => {\n            if now <= until {"
+    },
+    {
+      "name": "backup-date-moves-back",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "moved",
+      "before": "Some(_) => Some(KeyState::Destroyed { recoverable_until })",
+      "after": "Some(later) => Some(KeyState::Destroyed {\n                    recoverable_until: later,\n                })"
+    },
+    {
+      "name": "started-deletion-left-off-the-list",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "waits",
+      "before": "KeyState::Absent | KeyState::Active",
+      "after": "KeyState::Absent | KeyState::Active | KeyState::Destroyed { .. }"
+    },
+    {
+      "name": "erased-while-a-backup-remains",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "erased",
+      "before": "checked && recoverable_until <= now",
+      "after": "checked"
+    },
+    {
+      "name": "erased-without-asking-the-key-service",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/subject_key_core.rs",
+      "function": "erased",
+      "before": "checked && recoverable_until <= now",
+      "after": "recoverable_until <= now"
+    },
+    {
+      "name": "places-run-together",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/binding_core.rs",
+      "function": "bind",
+      "before": "        bytes.push((size >> 24_u32) as u8);\n",
+      "after": ""
+    },
+    {
+      "name": "text-of-another-person-saved",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/personal_core.rs",
+      "function": "admits",
+      "before": "by.direct && by.sealed_for_this_person && by.key_in_use",
+      "after": "by.direct && by.key_in_use"
+    },
+    {
+      "name": "text-saved-under-a-waiting-key",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/personal_core.rs",
+      "function": "admits",
+      "before": "by.direct && by.sealed_for_this_person && by.key_in_use",
+      "after": "by.direct && by.sealed_for_this_person"
+    },
+    {
+      "name": "text-saved-by-an-automation",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/personal_core.rs",
+      "function": "admits",
+      "before": "by.direct && by.sealed_for_this_person && by.key_in_use",
+      "after": "by.sealed_for_this_person && by.key_in_use"
+    },
+    {
+      "name": "failing-key-service-shows-a-key-gone",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/key_service_core.rs",
+      "function": "told",
+      "before": "status == 404",
+      "after": "status == 404 || status >= 500"
+    },
+    {
+      "name": "key-gone-without-the-test-key",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/key_service_core.rs",
+      "function": "gone",
+      "before": "matches!(key, Told::NotThere) && test_key_opens",
+      "after": "matches!(key, Told::NotThere)"
+    },
+    {
+      "name": "text-shown-with-a-waiting-key",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/text_release_core.rs",
+      "function": "releases",
+      "before": "holder.key_in_use && holder.wrapped",
+      "after": "holder.wrapped"
+    },
+    {
+      "name": "text-shown-with-another-persons-key",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/text_release_core.rs",
+      "function": "releases",
+      "before": " && !holder.other_record",
+      "after": ""
     }
   ],
   "bridges": {

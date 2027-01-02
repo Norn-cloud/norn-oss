@@ -80,6 +80,20 @@ verus! {
         state is Destroying || state is Destroyed
     }
 
+    pub(crate) closed spec fn waits_spec(state: KeyState) -> bool {
+        !(state is Absent || state is Active)
+    }
+
+    proof fn every_started_deletion_is_on_the_list(state: KeyState)
+        requires ending(state),
+        ensures waits_spec(state),
+    {}
+
+    proof fn a_key_leaves_the_list_only_by_being_kept(state: KeyState, by: KeyMove)
+        requires waits_spec(state), moved_spec(state, by) matches Some(next) && !waits_spec(next),
+        ensures by is Cancel, state is Suspended,
+    {}
+
     proof fn a_started_deletion_never_opens_again(from: KeyState, moves: Seq<KeyMove>)
         requires ending(from),
         ensures
@@ -141,14 +155,12 @@ pub(crate) const fn moved(state: KeyState, by: KeyMove) -> Option<KeyState> {
         (KeyState::Absent, KeyMove::Begin { .. }) => Some(KeyState::Destroying {
             recoverable_until: 0,
         }),
-        (KeyState::Active, KeyMove::Suspend { now, until }) => {
-            match until.checked_sub(now) {
-                Some(wait) if wait >= 604_800_000 && wait <= 1_209_600_000 => {
-                    Some(KeyState::Suspended { until })
-                }
-                _ => None,
+        (KeyState::Active, KeyMove::Suspend { now, until }) => match until.checked_sub(now) {
+            Some(wait) if wait >= 604_800_000 && wait <= 1_209_600_000 => {
+                Some(KeyState::Suspended { until })
             }
-        }
+            _ => None,
+        },
         (KeyState::Suspended { until }, KeyMove::Cancel { now }) => {
             if now < until {
                 Some(KeyState::Active)
@@ -179,6 +191,11 @@ pub(crate) const fn moved(state: KeyState, by: KeyMove) -> Option<KeyState> {
         }
         _ => None,
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == waits_spec(state)))]
+pub(crate) const fn waits(state: KeyState) -> bool {
+    !matches!(state, KeyState::Absent | KeyState::Active)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

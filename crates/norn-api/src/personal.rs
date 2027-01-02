@@ -5,13 +5,14 @@ use std::collections::btree_map::Entry;
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::subject_keys::{SubjectKeyRow, SubjectKeyState};
-use norn_cell::{DataKey, KeyName, Sealed};
+use norn_cell::{DataKey, KeyName, ObjectRecord, Sealed};
 use norn_ir::RuntimeValue;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::refusal::Refusal;
 use crate::runtime::CellRuntime;
+use crate::text_release_core::Holder;
 
 #[doc = "`pub const KEY_NEEDED: &str`"]
 pub const KEY_NEEDED: &str = "personal.key_needed";
@@ -151,12 +152,31 @@ impl Shown {
     pub fn opens_with(&self) -> Option<(KeyName, &str)> {
         let row = self.row.as_ref()?;
         let wrapped = row.wrapped.as_deref()?;
-        let same_record = self
-            .record
-            .as_ref()
-            .is_none_or(|record| *record == row.record);
-        (row.state == SubjectKeyState::Active && same_record && row.object_type == self.object_type)
+        crate::text_release_core::releases(self.holder())
             .then(|| self.sealed.key().map(|key| (key, wrapped)))?
+    }
+
+    fn holder(&self) -> Holder {
+        let row = self.row.as_ref();
+        Holder {
+            key_in_use: row.is_some_and(|row| row.state == SubjectKeyState::Active),
+            wrapped: row.is_some_and(|row| row.wrapped.is_some()),
+            same_type: row.is_some_and(|row| row.object_type == self.object_type),
+            other_record: row
+                .zip(self.record.as_ref())
+                .is_some_and(|(row, record)| row.record != *record),
+        }
+    }
+
+    #[doc = "`pub fn text(&self, key: &DataKey) -> Option<Zeroizing<String>>`"]
+    pub fn text(&self, key: &DataKey) -> Option<Zeroizing<String>> {
+        if !crate::text_release_core::releases(self.holder()) {
+            return None;
+        }
+        let text = key.open(&self.sealed.key()?, &self.property, &self.sealed)?;
+        serde_json::to_string(text.as_str())
+            .ok()
+            .map(Zeroizing::new)
     }
 
     #[must_use]
@@ -200,7 +220,7 @@ pub fn filled(body: &str, text: &BTreeMap<String, Zeroizing<String>>) -> Zeroizi
     out
 }
 
-pub(crate) fn shown(
+fn shown(
     (object_type, record): (&str, Option<&str>),
     property: &str,
     value: RuntimeValue,
@@ -236,6 +256,13 @@ pub(crate) fn shown(
         SHOWN.to_owned(),
         RuntimeValue::String(word.unwrap_or_else(|| "withheld".to_owned())),
     )]))
+}
+
+pub(crate) fn shown_in_row(row: &mut ObjectRecord) {
+    for (property, value) in &mut row.values {
+        let found = std::mem::replace(value, RuntimeValue::Null);
+        *value = shown((&row.object_type, Some(&row.id)), property, found);
+    }
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]

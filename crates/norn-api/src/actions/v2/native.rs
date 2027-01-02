@@ -442,6 +442,11 @@ fn execute<E: SqlEngine>(
         Some(&retained.policy),
         opens.is_some().then_some(&told),
     );
+    let keys = match given {
+        personal::Inputs::Sealed(keys) => Some(keys),
+        personal::Inputs::Plain | personal::Inputs::Checked(_) => None,
+    };
+    let mut cell = cell.directly(keys);
     let result = cell
         .with_definitions_version(retained.version, |cell| match mode {
             Execution::Preview => {
@@ -452,14 +457,7 @@ fn execute<E: SqlEngine>(
                 cell, &catalog, &call, &authority,
             )
             .map(Some),
-            Execution::Commit => match given {
-                personal::Inputs::Sealed(keys) => cell.directly(keys, |cell| {
-                    commit_action(cell, &catalog, &call, &authority).map(Some)
-                }),
-                personal::Inputs::Plain | personal::Inputs::Checked(_) => {
-                    commit_action(cell, &catalog, &call, &authority).map(Some)
-                }
-            },
+            Execution::Commit => commit_action(cell, &catalog, &call, &authority).map(Some),
         })
         .map_err(Refusal::host)?
         .map_err(|err| {

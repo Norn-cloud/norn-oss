@@ -25,6 +25,13 @@
     "sources_are_whole": "r => ensures\n    r == closes(asked@, edges@, marked@, whole@),\n    r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),",
     "usable": "r => ensures r == usable_spec(source)"
   },
+  "crates/norn-api/src/key_service_core.rs": {
+    "@specification": "811680d0912548890dedc2f0e74a460802e6ce17a9f61cd4f9b132fdaa23a4d5",
+    "gone": "r => ensures r == gone_spec(key, test_key_opens)",
+    "proof:a_failing_service_shows_nothing": "proof fn a_failing_service_shows_nothing(status: u16, test_key_opens: bool)\n        requires status < 200 || status > 499,\n        ensures\n            told_spec(status) is Unknown,\n            !gone_spec(told_spec(status), test_key_opens),",
+    "proof:only_a_service_that_still_opens_the_test_key_shows_a_key_gone": "proof fn only_a_service_that_still_opens_the_test_key_shows_a_key_gone(status: u16, test_key_opens: bool)\n        requires gone_spec(told_spec(status), test_key_opens),\n        ensures status == 404, test_key_opens,",
+    "told": "r => ensures r == told_spec(status)"
+  },
   "crates/norn-api/src/live/budget_core.rs": {
     "@specification": "15cf9bd5821b49866b30314271cbadd8cdd553c40dfc67ac46df6995b8aea570",
     "Ledger::admit": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        match r {\n            Some(ticket) => old(self).weighs(ticket) is None\n                && !old(self).spent(ticket)\n                && final(self).weighs(ticket) == Some(bytes)\n                && final(self).said() == old(self).said() + bytes\n                && forall|other: Ticket| other != ticket\n                    ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),\n            None => old(self).said() + bytes > usize::MAX && *final(self) == *old(self),\n        },",
@@ -92,6 +99,12 @@
     "proof:lost_or_stale_evidence_hides_counts_and_values": "proof fn lost_or_stale_evidence_hides_counts_and_values(\n        grant: Grant, held: bool, outcome: Presentation,\n    )\n        requires permits(grant, false, held, outcome),\n        ensures outcome == Presentation::Omit,",
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
+  },
+  "crates/norn-api/src/text_release_core.rs": {
+    "@specification": "0fc2b29f84361650d6bb284167e555176f99a887d67565a777497bacbfdfae99",
+    "proof:a_key_waiting_for_deletion_releases_nothing": "proof fn a_key_waiting_for_deletion_releases_nothing(holder: Holder)\n        requires !holder.key_in_use,\n        ensures !releases_spec(holder),",
+    "proof:another_persons_key_releases_nothing": "proof fn another_persons_key_releases_nothing(holder: Holder)\n        requires holder.other_record || !holder.same_type,\n        ensures !releases_spec(holder),",
+    "releases": "r => ensures r == releases_spec(holder)"
   },
   "crates/norn-api/src/wire_order_core.rs": {
     "@specification": "e162b99366ba4390b96fd98893766a0617408a901ee3f2021a8046591d17c44d",
@@ -216,6 +229,12 @@
     "proof:only_a_move_replaces_a_displaced_paper": "proof fn only_a_move_replaces_a_displaced_paper(now: Facts, offer: Offer)\n        requires now.paper is Displaced, admits_spec(now, offer),\n        ensures offer is Move,",
     "seat": "r => ensures r == seat_spec(facts)"
   },
+  "crates/norn-cell/src/binding_core.rs": {
+    "@specification": "86c2a6522aa19438e0028980e93095258d6cf65f2dd10adda7c45e410d33675e",
+    "bind": "r => ensures\n    r matches Some(bytes) ==> fits(contents(parts@)) && bytes@ == bound(contents(parts@)),\n    r is None ==> !fits(contents(parts@)),",
+    "proof:different_places_bind_differently": "proof fn different_places_bind_differently(a: Seq<Seq<u8>>, b: Seq<Seq<u8>>)\n        requires fits(a), fits(b), bound(a) =~= bound(b),\n        ensures a =~= b,\n        decreases a.len(),",
+    "proof:size_bytes_differ": "proof fn size_bytes_differ(a: u32, b: u32)\n        requires size_bytes(a) =~= size_bytes(b),\n        ensures a == b,"
+  },
   "crates/norn-cell/src/bucket_sums.rs": {
     "@specification": "0f8be785adcb15d4c8c9587b437efde64cd8c434907822b13dfce01209fd226b",
     "BucketSum::joined": "all => ensures\n        all matches Some(all) ==> all.counted() == self.counted() + more.counted()\n            && all.valued() == self.valued() + more.valued()\n            && all.total() == self.total() + more.total(),\n        self.counted() + more.counted() <= u64::MAX && self.valued() + more.valued() <= u64::MAX\n            && small(self.total()) && small(more.total()) ==> all is Some,",
@@ -301,6 +320,12 @@
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
+  "crates/norn-cell/src/personal_core.rs": {
+    "@specification": "4385e9eaf3d55f1d2b1d0b1a15722868aae97b915922c6d62c998d8f06cba720",
+    "admits": "r => ensures r == admits_spec(by)",
+    "proof:a_record_stays_editable_after_erasure": "proof fn a_record_stays_editable_after_erasure(by: Change)\n        requires !by.changed,\n        ensures admits_spec(by),",
+    "proof:new_text_is_saved_only_sealed_directly_and_under_a_key_in_use": "proof fn new_text_is_saved_only_sealed_directly_and_under_a_key_in_use(by: Change)\n        requires admits_spec(by), by.changed, !by.empty,\n        ensures by.direct, by.sealed_for_this_person, by.key_in_use,"
+  },
   "crates/norn-cell/src/promotion_core.rs": {
     "@specification": "8588bfcff8463d7dcf4f9c5aeef9de40fc1d7270ac0e6e97fb3dfb42588859de",
     "approved": "r => ensures\n    r == approved_spec(proposed_under, now, holders, approver)",
@@ -375,6 +400,19 @@
     "@specification": "144facfb0fc3545f0b741c0effefd1494ff1a953c09d09a1f1ce7470287b1e64",
     "fresh": "result => ensures\n    result == route::<u8, ()>(None, Seq::empty(), expected as nat, current as nat),",
     "replay": "result => ensures\n    forall |expected: nat, current: nat|\n        #[trigger] route(Some((recorded@, receipt)), incoming@, expected, current) == result,"
+  },
+  "crates/norn-cell/src/subject_key_core.rs": {
+    "@specification": "1684430e11b6053086f03d3c6b90f708f8321c0200b5b7687741b04d9288d904",
+    "erased": "r => ensures\n    r == (checked && (state matches KeyState::Destroyed { recoverable_until } && recoverable_until <= now)),",
+    "moved": "r => ensures r == moved_spec(state, by)",
+    "proof:a_key_in_use_is_deleted_only_after_its_wait": "proof fn a_key_in_use_is_deleted_only_after_its_wait(\n        asked: u64, until: u64, begun: u64, next: KeyState, last: KeyState,\n    )\n        requires\n            moved_spec(KeyState::Active, KeyMove::Suspend { now: asked, until }) == Some(next),\n            moved_spec(next, KeyMove::Begin { now: begun }) == Some(last),\n        ensures\n            last is Destroying,\n            begun >= asked + 604_800_000,\n            moved_spec(next, KeyMove::Cancel { now: begun }) is None,",
+    "proof:a_key_leaves_the_list_only_by_being_kept": "proof fn a_key_leaves_the_list_only_by_being_kept(state: KeyState, by: KeyMove)\n        requires waits_spec(state), moved_spec(state, by) matches Some(next) && !waits_spec(next),\n        ensures by is Cancel, state is Suspended,",
+    "proof:a_key_seen_again_is_dated_by_its_last_deletion": "proof fn a_key_seen_again_is_dated_by_its_last_deletion(\n        state: KeyState, at: u64, backups_kept: u64, back: KeyState, gone: KeyState,\n    )\n        requires\n            moved_spec(state, KeyMove::Back) == Some(back),\n            moved_spec(back, KeyMove::Deleted { at, backups_kept }) == Some(gone),\n        ensures\n            !(back is Destroyed),\n            at + backups_kept <= recoverable(gone),\n            recoverable(state) <= recoverable(gone),",
+    "proof:a_record_takes_a_key_once": "proof fn a_record_takes_a_key_once(from: KeyState, moves: Seq<KeyMove>)\n        requires !(from is Absent),\n        ensures\n            !(after(from, moves) is Absent),\n            moved_spec(after(from, moves), KeyMove::Keep) is None,\n        decreases moves.len(),",
+    "proof:a_started_deletion_never_opens_again": "proof fn a_started_deletion_never_opens_again(from: KeyState, moves: Seq<KeyMove>)\n        requires ending(from),\n        ensures\n            ending(after(from, moves)),\n            recoverable(from) <= recoverable(after(from, moves)),\n        decreases moves.len(),",
+    "proof:every_started_deletion_is_on_the_list": "proof fn every_started_deletion_is_on_the_list(state: KeyState)\n        requires ending(state),\n        ensures waits_spec(state),",
+    "proof:only_a_wait_or_a_record_without_a_key_leads_to_deletion": "proof fn only_a_wait_or_a_record_without_a_key_leads_to_deletion(state: KeyState, by: KeyMove)\n        requires !ending(state), moved_spec(state, by) matches Some(next) && ending(next),\n        ensures by is Begin, state is Suspended || state is Absent,",
+    "waits": "r => ensures r == waits_spec(state)"
   },
   "crates/norn-cell/src/timer_hold_core.rs": {
     "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",

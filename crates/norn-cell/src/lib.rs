@@ -112,6 +112,9 @@ extern crate self as norn_cell;
 #[allow(dead_code, reason = "shared test harness helpers")]
 #[path = "../tests/support/hegel.rs"]
 mod hegel_support;
+mod subject_key_core;
+#[doc = "`pub mod subject_keys`"]
+pub mod subject_keys;
 #[cfg(test)]
 #[allow(
     dead_code,
@@ -124,9 +127,6 @@ mod suites;
 #[cfg(test)]
 mod test_door;
 pub mod transparency;
-mod subject_key_core;
-#[doc = "`pub mod subject_keys`"]
-pub mod subject_keys;
 mod type_head_core;
 pub mod type_heads;
 mod write;
@@ -144,7 +144,7 @@ pub use function_receipt::ResultAuthority;
 pub use history::{
     FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff, ProvenObject,
 };
-pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
+pub use host::{ClaimOutcome, CommitRecord, Directly, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
 pub use migration::v2_laws::{
@@ -152,6 +152,7 @@ pub use migration::v2_laws::{
 };
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
+pub use personal_seal::{DataKey, KeyName, KeyOwner, Sealed};
 pub use read::{
     CarriedMarkings, HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord, day_in,
@@ -161,7 +162,6 @@ pub use restore::{
     HistoryDiagnosis, PrefixBackup, PrefixRestore, RestoreError, RestoreReport, RestoreSights,
     RestoreStop, RestoreTrial, StoreDiagnosis, UnprovenEntry, WithoutSights,
 };
-pub use personal_seal::{DataKey, KeyName, KeyOwner, Sealed};
 pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption, CopiedMarkings,

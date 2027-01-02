@@ -32,6 +32,8 @@ pub mod intelligence_routes;
 pub mod kernel_set;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod key_service;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod key_service_core;
 pub mod label_routes;
 pub mod live;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
@@ -68,6 +70,7 @@ pub mod socket_host;
 mod socket_io;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod store_share;
+mod text_release_core;
 pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;

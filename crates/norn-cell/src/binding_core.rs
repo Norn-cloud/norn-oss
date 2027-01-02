@@ -42,7 +42,7 @@ verus! {
                 a as u8 == b as u8;
     }
 
-    pub(crate) proof fn different_places_bind_differently(a: Seq<Seq<u8>>, b: Seq<Seq<u8>>)
+    proof fn different_places_bind_differently(a: Seq<Seq<u8>>, b: Seq<Seq<u8>>)
         requires fits(a), fits(b), bound(a) =~= bound(b),
         ensures a =~= b,
         decreases a.len(),

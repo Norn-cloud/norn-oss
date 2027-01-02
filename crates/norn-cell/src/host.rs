@@ -200,6 +200,30 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     events: PhantomData<fn() -> E>,
 }
 
+#[derive(Debug)]
+#[doc = "`pub struct Directly`"]
+pub struct Directly<'a, E, C, I, S: SqlEngine>(&'a mut SqliteCell<E, C, I, S>);
+
+impl<E, C, I, S: SqlEngine> Drop for Directly<'_, E, C, I, S> {
+    fn drop(&mut self) {
+        self.0.direct = false;
+        self.0.attached.clear();
+    }
+}
+
+impl<E, C, I, S: SqlEngine> std::ops::Deref for Directly<'_, E, C, I, S> {
+    type Target = SqliteCell<E, C, I, S>;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl<E, C, I, S: SqlEngine> std::ops::DerefMut for Directly<'_, E, C, I, S> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+    }
+}
+
 impl<E, C, I, S: SqlEngine + std::fmt::Debug> std::fmt::Debug for SqliteCell<E, C, I, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqliteCell")
@@ -1097,12 +1121,11 @@ where
         answer
     }
 
-    #[doc = "`pub fn directly<T>(&mut self, keys: Vec<Value>, act: impl FnOnce(&mut Self) -> T) -> T`"]
-    pub fn directly<T>(&mut self, keys: Vec<Value>, act: impl FnOnce(&mut Self) -> T) -> T {
-        self.direct = true;
-        let answer = self.attributed(keys, act);
-        self.direct = false;
-        answer
+    #[doc = "`pub fn directly(&mut self, keys: Option<Vec<Value>>) -> Directly<'_, E, C, I, S>`"]
+    pub fn directly(&mut self, keys: Option<Vec<Value>>) -> Directly<'_, E, C, I, S> {
+        self.direct = keys.is_some();
+        self.attached = keys.unwrap_or_default();
+        Directly(self)
     }
 
     #[doc = "`pub fn move_subject_key(&mut self, event: &SubjectKeyEvent, held: SubjectKeyState) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]

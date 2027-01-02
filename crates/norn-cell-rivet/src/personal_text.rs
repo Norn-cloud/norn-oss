@@ -102,9 +102,15 @@ pub(crate) fn next_erasure_on(
         .unwrap_or_else(|_refusal| Some(now.saturating_add(LATER_MS)))
 }
 
+fn tell(line: &str) {
+    if let Some(line) = crate::ignored_rule::at_open(true, line) {
+        tracing::warn!("{line}");
+    }
+}
+
 fn unanswered(trouble: &KeyTrouble) -> HttpResponse {
     if *trouble == KeyTrouble::Missing {
-        tracing::error!("a key in use is missing from the key service");
+        tell("a key in use is missing from the key service");
         return HttpResponse::refusal(&Refusal::new(
             http::StatusCode::INTERNAL_SERVER_ERROR,
             "personal.key_missing",
@@ -112,7 +118,7 @@ fn unanswered(trouble: &KeyTrouble) -> HttpResponse {
             "this is not an erasure; the operator restores the key service or the cell to a matching time",
         ));
     }
-    tracing::warn!(%trouble, "the key service did not help");
+    tell(&format!("the key service did not help: {trouble}"));
     let mut refusal = Refusal::new(
         http::StatusCode::SERVICE_UNAVAILABLE,
         "personal.keys_unavailable",
@@ -210,17 +216,12 @@ pub(crate) async fn with_text(_main: &MainExecution, turned: Turned) -> HttpResp
     let now = now_ms();
     let mut texts = BTreeMap::new();
     for one in &shown {
-        let text = one.opens_with().and_then(|(name, _wrapped)| {
-            found
-                .get(name.as_str())
-                .map(|key| key.open(&name, &one.property, &one.sealed))
-        });
+        let text = one
+            .opens_with()
+            .and_then(|(name, _wrapped)| found.get(name.as_str()).map(|key| one.text(key)));
         let text = match text {
             None => Zeroizing::new(one.without_text(checked, now)),
-            Some(Some(text)) => match serde_json::to_string(text.as_str()) {
-                Ok(text) => Zeroizing::new(text),
-                Err(error) => return HttpResponse::refusal(&Refusal::host(error)),
-            },
+            Some(Some(text)) => text,
             Some(None) => {
                 return HttpResponse::refusal(&Refusal::host(
                     "a person's text does not open with its own key",
@@ -289,7 +290,7 @@ impl CellActor {
         })
         .await
         .map_err(|error| {
-            tracing::warn!(error = %format!("{error:#}"), "the key service could not be set up");
+            tell(&format!("the key service could not be set up: {error:#}"));
             crate::actor::unavailable_response("the key service could not be set up")
         })
     }
@@ -322,7 +323,7 @@ impl CellActor {
         let checked = match self.check_erasures(main, keys, scope, now).await {
             Ok(checked) => checked,
             Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "erasures could not be checked");
+                tell(&format!("erasures could not be checked: {error:#}"));
                 false
             }
         };
@@ -384,7 +385,7 @@ impl CellActor {
             };
             for (name, row) in rows {
                 if let Err(error) = self.end_one(main, &checked, (&name, row), now).await {
-                    tracing::warn!(error = %format!("{error:#}"), "an erasure is not finished");
+                    tell(&format!("an erasure is not finished: {error:#}"));
                     settled = false;
                 }
             }

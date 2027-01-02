@@ -7,6 +7,8 @@ use crate::error::CellError;
 use crate::host::to_runtime;
 use crate::personal_core::{Change, admits};
 use crate::personal_seal::{KeyName, Sealed};
+use crate::promotion::{keep, read_kept};
+use crate::promotion_core::Decision;
 use crate::read::HostReader;
 use crate::store::{CommitOutcome, HostStore, MAIN_WORLD};
 use crate::subject_key_core::{KeyMove, KeyState, erased, moved};
@@ -230,26 +232,20 @@ fn is_service_event(event: &RuntimeValue) -> bool {
     event.get("type").and_then(RuntimeValue::as_str) == Some(SERVICE_EVENT)
 }
 
-fn decoded<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, CellError> {
-    serde_json::from_str(text).map_err(|error| CellError::Encoding(error.to_string()))
-}
-
 impl<E: SqlEngine> HostReader<'_, E> {
     #[doc = "`pub fn subject_key(&self, name: &KeyName) -> Result<Option<SubjectKeyRow>, CellError>`\n\n# Errors\n\n`Result<Option<SubjectKeyRow>, CellError>`"]
     pub fn subject_key(&self, name: &KeyName) -> Result<Option<SubjectKeyRow>, CellError> {
-        read_row(self.conn, name.as_str())
+        read_kept(self.conn, &format!("{ROW}{}", name.as_str()))
     }
 
     #[doc = "`pub fn personal_service(&self) -> Result<Option<PersonalService>, CellError>`\n\n# Errors\n\n`Result<Option<PersonalService>, CellError>`"]
     pub fn personal_service(&self) -> Result<Option<PersonalService>, CellError> {
-        read_meta(self.conn, SERVICE)?
-            .map(|text| decoded(&text))
-            .transpose()
+        read_kept(self.conn, SERVICE)
     }
 
     #[doc = "`pub fn erase_dates_in_doubt(&self) -> Result<bool, CellError>`\n\n# Errors\n\n`Result<bool, CellError>`"]
     pub fn erase_dates_in_doubt(&self) -> Result<bool, CellError> {
-        Ok(read_meta(self.conn, DATES_IN_DOUBT)?.is_some())
+        Ok(read_kept(self.conn, DATES_IN_DOUBT)?.unwrap_or_default())
     }
 
     #[doc = "`pub fn ending_subject_keys(&self, after: Option<&KeyName>, limit: u32) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`\n\n# Errors\n\n`Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`"]
@@ -273,7 +269,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     .strip_prefix(ENDING)
                     .and_then(KeyName::stored)
                     .ok_or(CellError::ComputeRefused(KEY_MOVED))?;
-                Ok((name, decoded(&row.get::<String>(1)?)?))
+                let held: SubjectKeyRow = serde_json::from_str(&row.get::<String>(1)?)?;
+                if !crate::subject_key_core::waits(held.state.core()) {
+                    return Err(CellError::ComputeRefused(KEY_MOVED));
+                }
+                Ok((name, held))
             })
             .collect()
     }
@@ -291,69 +291,43 @@ impl crate::Model {
     }
 }
 
-fn read_meta<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
-    engine.query_optional(
-        &format!(r#"SELECT "value" FROM "{META}" WHERE "key"=?1"#),
-        params![key],
-        |row| row.get::<String>(0),
+fn write<E: SqlEngine>(engine: &E, slot: &str, value: &impl Serialize) -> Result<(), CellError> {
+    keep(engine, (slot, value), (None, Decision::Pending))
+}
+
+fn list_ending<E: SqlEngine>(engine: &E, name: &str, row: &SubjectKeyRow) -> Result<(), CellError> {
+    let slot = format!("{ENDING}{name}");
+    if crate::subject_key_core::waits(row.state.core()) {
+        return write(engine, &slot, row);
+    }
+    engine.execute(
+        &format!(r#"DELETE FROM "{META}" WHERE "key"=?1"#),
+        params![slot],
     )
 }
 
-fn write_meta<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
-    engine.execute(
-        &format!(r#"INSERT OR REPLACE INTO "{META}" ("key","value") VALUES (?1,?2)"#),
-        params![key, value],
-    )?;
-    Ok(())
-}
-
-fn forget_meta<E: SqlEngine>(engine: &E, key: &str) -> Result<(), CellError> {
-    engine.execute(
-        &format!(r#"DELETE FROM "{META}" WHERE "key"=?1"#),
-        params![key],
-    )?;
-    Ok(())
-}
-
-fn read_row<E: SqlEngine>(engine: &E, name: &str) -> Result<Option<SubjectKeyRow>, CellError> {
-    read_meta(engine, &format!("{ROW}{name}"))?
-        .map(|text| decoded(&text))
-        .transpose()
-}
-
 pub(crate) fn land<E: SqlEngine>(engine: &E, events: &[RuntimeValue]) -> Result<(), CellError> {
-    let encoded = |error: serde_json::Error| CellError::Encoding(error.to_string());
     for event in events {
         if is_service_event(event) {
-            if read_meta(engine, SERVICE)?.is_some() {
+            if read_kept::<E, PersonalService>(engine, SERVICE)?.is_some() {
                 return Err(CellError::ComputeRefused(KEY_MOVED));
             }
-            write_meta(
-                engine,
-                SERVICE,
-                &serde_json::to_string(event).map_err(encoded)?,
-            )?;
+            write(engine, SERVICE, event)?;
             continue;
         }
         let Some(event) = SubjectKeyEvent::read(event)? else {
             continue;
         };
-        let row = event.lands_on(read_row(engine, &event.name)?)?;
-        let text = serde_json::to_string(&row).map_err(encoded)?;
-        write_meta(engine, &format!("{ROW}{}", event.name), &text)?;
-        let ending = format!("{ENDING}{}", event.name);
-        match row.state {
-            SubjectKeyState::Absent | SubjectKeyState::Active => forget_meta(engine, &ending)?,
-            SubjectKeyState::Suspended { .. }
-            | SubjectKeyState::Destroying { .. }
-            | SubjectKeyState::Destroyed { .. } => write_meta(engine, &ending, &text)?,
-        }
+        let slot = format!("{ROW}{}", event.name);
+        let row = event.lands_on(read_kept(engine, &slot)?)?;
+        write(engine, &slot, &row)?;
+        list_ending(engine, &event.name, &row)?;
     }
     Ok(())
 }
 
 pub(crate) fn doubt_erase_dates<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
-    write_meta(engine, DATES_IN_DOUBT, "restored")
+    write(engine, DATES_IN_DOUBT, &true)
 }
 
 impl<E: SqlEngine> HostStore<E> {
@@ -421,13 +395,7 @@ impl<E: SqlEngine> HostStore<E> {
 
     #[doc = "`pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
     pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), CellError> {
-        self.write_tx(|| {
-            if in_doubt {
-                doubt_erase_dates(&self.conn)
-            } else {
-                forget_meta(&self.conn, DATES_IN_DOUBT)
-            }
-        })
+        self.write_tx(|| write(&self.conn, DATES_IN_DOUBT, &in_doubt))
     }
 }
 
