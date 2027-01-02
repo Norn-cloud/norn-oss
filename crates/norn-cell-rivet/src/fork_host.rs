@@ -25,6 +25,7 @@ use crate::fork_registry::{
 use crate::home::{
     FORK_SEGMENT, HOME_PATH, HomeCertificate, HomeMove, HomeProbe, is_world, written,
 };
+use crate::work_fence::{WORK_FENCE_PATH, WorkFence, WorkFenced};
 
 const PATIENCE: Duration = Duration::from_secs(90);
 const PAUSE: Duration = Duration::from_millis(250);
@@ -232,6 +233,17 @@ pub struct Rehomed {
     pub elsewhere: Vec<String>,
     #[doc = "`pub skipped: Vec<String>`"]
     pub skipped: Vec<String>,
+    #[doc = "`pub failed: Vec<String>`"]
+    pub failed: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+#[doc = "`pub struct FencedCells`"]
+pub struct FencedCells {
+    #[doc = "`pub planned: Vec<String>`"]
+    pub planned: Vec<String>,
+    #[doc = "`pub fenced: Vec<String>`"]
+    pub fenced: Vec<String>,
     #[doc = "`pub failed: Vec<String>`"]
     pub failed: Vec<String>,
 }
@@ -772,6 +784,60 @@ impl RivetForkHost {
                 .await?;
         }
         Ok(found)
+    }
+
+    #[doc = "`pub async fn fence_work(&self, operator: &str, only: Option<&CellScope>, apply: bool) -> Result<FencedCells>`\n\n# Errors\n\n`Result<FencedCells>`"]
+    pub async fn fence_work(
+        &self,
+        operator: &str,
+        only: Option<&CellScope>,
+        apply: bool,
+    ) -> Result<FencedCells> {
+        ensure!(
+            valid_creator(operator),
+            "an operator is named by 1 to {MAX_CREATOR_BYTES} JSON bytes without control characters"
+        );
+        let mut told = FencedCells::default();
+        for cell in self.every(CELL_ACTOR).await? {
+            let (Some(Address::Main(scope)), None) = (address(&cell.key), &cell.forked_from) else {
+                continue;
+            };
+            if only.is_some_and(|only| only != &scope) {
+                continue;
+            }
+            if !apply {
+                told.planned.push(cell.key);
+                continue;
+            }
+            match tokio::time::timeout(ONE_CELL, self.fence_cell(operator, &cell.actor_id))
+                .await
+                .unwrap_or_else(|_late| Err(anyhow!("the cell did not answer in time")))
+            {
+                Ok(count) => told.fenced.push(format!("{}: {count}", cell.key)),
+                Err(error) => told.failed.push(format!("{}: {error:#}", cell.key)),
+            }
+        }
+        Ok(told)
+    }
+
+    async fn fence_cell(&self, operator: &str, actor_id: &str) -> Result<u64> {
+        let mut order = WorkFence {
+            deployment: self.signer.deployment.clone(),
+            namespace: self.namespace.clone(),
+            actor_id: actor_id.to_owned(),
+            operator: operator.to_owned(),
+            asked_ms: now_ms(),
+            signature: String::new(),
+        };
+        order.signature = self.signer.sign(&order.message());
+        let told: WorkFenced = self
+            .ask(
+                (CELL_ACTOR, actor_id),
+                WORK_FENCE_PATH,
+                Some(written(&order)?),
+            )
+            .await?;
+        Ok(told.fenced)
     }
 
     #[must_use]

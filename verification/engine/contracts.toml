@@ -1444,6 +1444,24 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable"]
 entries = ["POST /v1/cell/sign-ins:end CellAuthz Commits"]
 
+[features.connector-work]
+role = "Service with the serve permission for one connector"
+when = "The connector has an open command without a function binding, no claim on it is running, and nothing before it waits for a decision"
+success = "Claim the oldest open command for at most 15 minutes and report succeeded, failed, timed out or unknown once, with each claim and report recorded before it is answered"
+forbid = "Handing one command to two running claims, reaching another connector's work, telling the service anything but the operation, document type, record name, declared fields, operation key, expiry and token, taking a report after the claim ended as the outcome, or trying an unknown outcome again by itself"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = ["POST /v1/connectors/{connector}/work:claim CellAuthz Commits", "POST /v1/connectors/{connector}/work:report CellAuthz Commits"]
+
+[features.connector-settlement]
+role = "Person with the settle permission for one connector"
+when = "A command's claim ended without an outcome, a restore fenced it, or it was never claimed"
+success = "List the connector's open commands with their claims and reports, and record one decision with its reason: confirm the outcome, issue it again, require or record compensation, or mark it not dispatched"
+forbid = "A decision by the service that claimed the command, by a service at all, on a running claim, or that replaces a recorded outcome"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = ["GET /v1/connectors/{connector}/work CellAuthz Reads", "POST /v1/connectors/{connector}/work:settle CellAuthz Commits"]
+
 [features.definition-catalog]
 role = "Authorized tenant administrator or definition consumer"
 when = "A cell identity and scoped read authorization are valid"

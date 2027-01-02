@@ -248,6 +248,7 @@ runner that does not enforce certificates refuses to fork.
 | `norn-homes SETTINGS fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS]` | Makes a fork. `WORLD` is 32 random hex digits. Running it again returns the same fork. |
 | `norn-homes SETTINGS list ORG/ENV` | Lists the cell's forks and their stage. |
 | `norn-homes SETTINGS rehome OLD_DEPLOYMENT [ORG/ENV] [--apply]` | Gives cells from another deployment name a certificate for this one. Lists them first; `--apply` does it. |
+| `norn-homes SETTINGS fence-work OPERATOR [ORG/ENV] [--apply]` | Takes every open connector command out of the hands of services until a person decides on it. Lists the cells first; `--apply` does it. |
 | `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
 
 To change the signing key:
@@ -263,6 +264,7 @@ After you restore the whole engine from a backup:
 2. Choose a new deployment name. Set it on every runner and in `SETTINGS` before any runner connects to the restored engine. Cells with an older certificate now refuse to act.
 3. Run `norn-homes SETTINGS rehome OLD_DEPLOYMENT`, check the list, then run it again with `--apply`. A list with another old name needs one more run with that name.
 4. Start `watch`. It certifies cells that never had a certificate.
+5. Settle the open connector commands. The backup is older than what services did since, so a command that looks open may be done already. `rehome --apply` fences them before a cell gets its new certificate. For cells that never had a certificate, run `norn-homes SETTINGS fence-work OPERATOR --apply` before any service connects again. A fenced command is not handed out until someone with the settle permission has checked it.
 
 `rehome` with the current deployment name also brings back cells whose signing key was dropped too early. `sweep` and `watch` never replace a certificate from another deployment or an unknown key. A certificate that names another actor or namespace, or that can't be read, stays refused, so one cell's store can't be moved into another actor.
 

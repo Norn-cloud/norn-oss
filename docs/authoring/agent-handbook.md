@@ -240,6 +240,37 @@ A caller needs one record whose `subject` is their id (`user:ada`), whose `statu
 - To sign one person out everywhere in a workspace, an administrator or owner sends `POST /v1/cell/sign-ins:end` with `{"person": "user:ada", "reason": "left the company"}`. Their live connections close, and every sign-in issued up to 30 seconds later is refused. The same goes for services that act for them, such as their API keys. A later sign-in works again, so end their access record too if they should stay out.
 - If nobody can get in, start the server with `--emergency-access user:ada --emergency-operator NAME --emergency-reason TEXT`. It lets one person in for eight hours and records who, by whom and why.
 
+### Connector commands for outside services
+
+An action's `commands` entry without a `functionBinding` waits in its connector's queue until a service does it. Each connector has its own queue, so one that stands still doesn't hold up another.
+
+Grant both permissions in an access policy, for one connector each. Conditions may only name roles:
+
+```ts
+{ ruleId: "serve_mail", resourceType: "norn.Connector", actions: ["norn.serve:messaging.connector"],
+  scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["mail_worker"] } }] },
+{ ruleId: "settle_mail", resourceType: "norn.Connector", actions: ["norn.settle:messaging.connector"],
+  scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["operations"] } }] },
+```
+
+Only a service account can serve, and only a person can settle.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `POST /v1/connectors/NAME/work:claim` | `requestKey`, `leaseMillis` | `state` is `claimed` with `work`, `empty`, `busy` with `until`, or `needs_settlement` |
+| `POST /v1/connectors/NAME/work:report` | `token`, `outcome` (`succeeded`, `failed`, `timed_out`, `unknown`), `value` | `recordedAt`, `repeated` |
+| `GET /v1/connectors/NAME/work` | | The open commands with their claims and reports |
+| `POST /v1/connectors/NAME/work:settle` | `operationKey`, `generation`, `decision`, `note` | `settledAt` |
+
+- A claim lasts `leaseMillis`, at most 15 minutes. Sending the same `requestKey` again while it lasts returns the same claim. Use a new key for the next command.
+- Give `operationKey` to the other system as its idempotency key. It stays the same when a command is issued again.
+- `work` holds only what the command declares: `operation`, `doctype`, `name` and `fields`. A marking added to a record later doesn't take back a command that already waits.
+- Sending the same report again gives the first answer. A report after the claim ended is refused and kept for whoever settles the command. Don't do the work again in that case.
+- `failed` means that the other system surely did nothing. Report `unknown` when you can't tell.
+- After `timed_out`, `unknown` or an expired claim the command is never tried again by itself, and the ones behind it wait. `decision` is `"reissue"`, `{"confirm": {"ok": true, "value": …}}`, `"require_compensation"`, later `{"compensated": {"ok": true}}`, or `"not_dispatched"` for a command that was never claimed. Everyone with the settle permission sees record names and reports of that connector.
+- Commands that were queued before this release stay in the old queue. The list shows them under `earlier`, and they can only be marked `not_dispatched`.
+- Once a cell has queued such a command, older releases refuse the cell.
+
 ### Installed report pages
 
 A typed screen can reuse a view from its pack. For the ratings view above, put the domain in `src/desk.ts` and the screen in `exact/ratings.screen.ts`. Reference the view export directly so admission can resolve each column without running application code.

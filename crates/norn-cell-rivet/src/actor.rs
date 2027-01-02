@@ -288,7 +288,15 @@ impl CellActor {
 
     async fn serve_home(self: &Arc<Self>, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
         let answer = match home_certificate(req).await {
-            Ok(certificate) => self.home.answer(ctx, certificate).await?,
+            Ok(certificate) => {
+                let fence = |from: String| async move {
+                    let _fenced = self
+                        .fence_work(ctx, format!("operator: rehome from {from}"))
+                        .await?;
+                    Ok(())
+                };
+                self.home.answer(ctx, certificate, fence).await?
+            }
             Err(refused) => return Ok(*refused),
         };
         if let Standing::Main(main) = self.home.now().await.as_ref() {
@@ -310,6 +318,36 @@ impl CellActor {
             return Ok(refused);
         }
         host_answer(self.forks.take(ctx, main, req.body()).await?.as_ref())
+    }
+
+    async fn fence_work(&self, ctx: &Ctx<Self>, operator: String) -> Result<u64> {
+        if !crate::work_fence::has_work(ctx).await? {
+            return Ok(0);
+        }
+        let Some(scope) = scope_from_actor_key(ctx.key()) else {
+            anyhow::bail!("the cell has no readable key");
+        };
+        self.cell
+            .call(move |slot| -> Result<u64, String> {
+                runtime_on_slot(slot, scope, now_ms())
+                    .and_then(|runtime| runtime.fence_external_work(&operator))
+                    .map_err(|refusal| refusal.code)
+            })
+            .await?
+            .map_err(|code| anyhow::anyhow!("the open work was not fenced: {code}"))
+    }
+
+    async fn serve_work_fence(&self, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
+        if let Some(refused) = collect_body(req, HOST_BODY_BYTES).await {
+            return Ok(refused);
+        }
+        let Some(order) = crate::work_fence::ordered(ctx, req.body(), now_ms()) else {
+            return host_answer(None::<&crate::work_fence::WorkFenced>);
+        };
+        let count = self
+            .fence_work(ctx, format!("operator: {}", order.operator))
+            .await?;
+        host_answer(Some(&crate::work_fence::fenced(count)))
     }
 
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
@@ -464,6 +502,14 @@ impl CellActor {
                 Err(error) => {
                     unavailable_rivet(&format!("the cell cannot answer for its forks: {error:#}"))
                         .into()
+                }
+            };
+        }
+        if req.uri().path() == crate::work_fence::WORK_FENCE_PATH {
+            return match self.serve_work_fence(ctx, &mut req).await {
+                Ok(response) => response.into(),
+                Err(error) => {
+                    unavailable_rivet(&format!("the cell cannot fence its work: {error:#}")).into()
                 }
             };
         }

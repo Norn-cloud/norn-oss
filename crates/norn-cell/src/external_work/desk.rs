@@ -11,6 +11,7 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
+use crate::host::SqliteCell;
 use crate::read::{HostReader, PendingCommand, to_i64, to_u64};
 use crate::store::{At, CommitOutcome, HostStore, MAIN_WORLD, SystemWrite};
 use crate::system::OUTBOX;
@@ -534,5 +535,37 @@ impl<E: SqlEngine> HostStore<E> {
             }],
         )?;
         u64::try_from(waiting).map_err(|_overflow| CellError::OutOfRange("external work"))
+    }
+}
+
+impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
+    pub fn claim_external(
+        &mut self,
+        key: &[u8; 32],
+        asked: &ClaimRequest<'_>,
+    ) -> Result<ClaimAnswer, CellError> {
+        let now = self.now().as_millis();
+        self.store.claim_external(&self.scope, now, key, asked)
+    }
+
+    pub fn report_external(
+        &mut self,
+        worker: (&str, &str),
+        token: &str,
+        reported: (ReportedOutcome, &Value),
+    ) -> Result<ReportAnswer, CellError> {
+        let now = self.now().as_millis();
+        self.store
+            .report_external(&self.scope, now, worker, token, reported)
+    }
+
+    pub fn settle_external(&mut self, settling: &Settling<'_>) -> Result<SettleAnswer, CellError> {
+        let now = self.now().as_millis();
+        self.store.settle_external(&self.scope, now, settling)
+    }
+
+    pub fn fence_external(&mut self, actor: &str) -> Result<u64, CellError> {
+        let now = self.now().as_millis();
+        self.store.fence_external(&self.scope, now, actor)
     }
 }
