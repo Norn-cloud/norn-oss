@@ -188,8 +188,8 @@ machine, never beside the runner.
 
 | Runner setting | Meaning |
 | --- | --- |
-| `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine. |
-| `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. |
+| `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine, and never use a name twice. |
+| `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. The first key is the current one. |
 | `NORN_HOME_ENFORCED` | `true`: refuse to act without a certificate. The runner does not start without a name and a key. `false` or unset: a cell that has none acts as before, and no forks can be made. |
 
 `SETTINGS` is a JSON file with `endpoint`, `deployment`, `signingKey` (32 random
@@ -209,7 +209,24 @@ runner that does not enforce certificates refuses to fork.
 | --- | --- |
 | `norn-homes SETTINGS fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS]` | Makes a fork. `WORLD` is 32 random hex digits. Running it again returns the same fork. |
 | `norn-homes SETTINGS list ORG/ENV` | Lists the cell's forks and their stage. |
+| `norn-homes SETTINGS rehome OLD_DEPLOYMENT [ORG/ENV] [--apply]` | Gives cells from another deployment name a certificate for this one. Lists them first; `--apply` does it. |
 | `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
+
+To change the signing key:
+
+1. Update `norn-homes` first, then every runner.
+2. Stop `watch`. Set `NORN_HOME_KEYS=NEW,OLD` on every runner and restart them.
+3. Put the new key in `SETTINGS` and start `watch`. It signs every cell, agent and fork again.
+4. Run `norn-homes SETTINGS sweep` until it reports nothing certified, finished or failed. Then set `NORN_HOME_KEYS=NEW`.
+
+After you restore the whole engine from a backup:
+
+1. Stop the original engine and its runners for good. A restored cell is the same as its original, so nothing else can tell them apart. Two that both hold certificates both run timers and send work.
+2. Choose a new deployment name. Set it on every runner and in `SETTINGS` before any runner connects to the restored engine. Cells with an older certificate now refuse to act.
+3. Run `norn-homes SETTINGS rehome OLD_DEPLOYMENT`, check the list, then run it again with `--apply`. A list with another old name needs one more run with that name.
+4. Start `watch`. It certifies cells that never had a certificate.
+
+`rehome` with the current deployment name also brings back cells whose signing key was dropped too early. `sweep` and `watch` never replace a certificate from another deployment or an unknown key. A certificate that names another actor or namespace, or that can't be read, stays refused, so one cell's store can't be moved into another actor.
 
 `watch` also finishes forks that were cut off half way and deletes those past
 their keeping time. It asks an unchanged cell again every ten minutes

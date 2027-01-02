@@ -195,16 +195,25 @@
     "same_reader": "result => ensures\n    result == reader(opened, current),"
   },
   "crates/norn-cell-rivet/src/seat_core.rs": {
-    "@specification": "04dc73591a3e90c33a937f5e58939dae13c2790a7f3f95246c5f1b9a23404814",
+    "@specification": "ea2b3a0769c3592071cf8677f0e425a00b039650cba9ee01567418ba5d520958",
+    "admits": "r => ensures r == admits_spec(now, offer)",
     "fits": "r => ensures r == fits_spec(count as nat, most as nat)",
+    "proof:a_copy_is_admitted_only_as_an_adopted_fork_without_a_move": "proof fn a_copy_is_admitted_only_as_an_adopted_fork_without_a_move(from: Facts, to: Facts, offer: Offer)\n        requires\n            copied(from, to), !(offer is Move),\n            to.paper is Missing ==> !(to.lineage is Origin),\n        ensures admits_spec(to, offer) ==> to.paper is Missing && to.key == Some(Kind::Fork) && to.pin is Named,",
     "proof:a_copy_never_acts": "proof fn a_copy_never_acts(from: Facts, to: Facts)\n        requires copied(from, to), to.enforced || !(to.lineage is Origin),\n        ensures !acts(to), !(seat_spec(to) is Preview),",
     "proof:a_fork_key_never_acts": "proof fn a_fork_key_never_acts(facts: Facts)\n        requires facts.key == Some(Kind::Fork),\n        ensures !acts(facts),",
     "proof:a_forked_store_has_no_effects": "proof fn a_forked_store_has_no_effects(wakes: Seq<Facts>)\n        requires forall|i: int| 0 <= i < wakes.len() ==>\n            (#[trigger] wakes[i]).pin !is Absent || wakes[i].lineage !is Origin\n                || (wakes[i].enforced && !(wakes[i].paper is Own)),\n        ensures effects(wakes) == 0,\n        decreases wakes.len()",
+    "proof:a_forked_store_is_never_admitted_as_main": "proof fn a_forked_store_is_never_admitted_as_main(now: Facts, offer: Offer)\n        requires now.key == Some(Kind::Main), !(now.pin is Absent) || !(now.lineage is Origin),\n        ensures !admits_spec(now, offer),",
     "proof:a_home_store_acts": "proof fn a_home_store_acts(facts: Facts)\n        requires\n            facts.key == Some(Kind::Main), facts.paper == Paper::Own(Kind::Main),\n            facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,\n        ensures acts(facts), effects(seq![facts]) == 1,",
+    "proof:a_moved_store_refuses_the_same_move": "proof fn a_moved_store_refuses_the_same_move(now: Facts)\n        requires admits_spec(now, Offer::Move),\n        ensures !admits_spec(seated(now), Offer::Move),",
+    "proof:a_quarantined_store_is_never_admitted": "proof fn a_quarantined_store_is_never_admitted(now: Facts, offer: Offer)\n        requires now.quarantined,\n        ensures !admits_spec(now, offer),",
     "proof:a_quarantined_store_never_acts": "proof fn a_quarantined_store_never_acts(facts: Facts)\n        requires facts.quarantined,\n        ensures seat_spec(facts) is Refused,",
+    "proof:an_admitted_store_takes_its_own_seat": "proof fn an_admitted_store_takes_its_own_seat(now: Facts, offer: Offer)\n        requires admits_spec(now, offer),\n        ensures\n            now.key == Some(Kind::Main) ==> seat_spec(seated(now)) is Main,\n            now.key == Some(Kind::Fork) ==> seat_spec(seated(now)) is Preview,\n            now.key is Some,",
+    "proof:an_honest_store_is_always_admitted": "proof fn an_honest_store_is_always_admitted(now: Facts)\n        requires honest(now),\n        ensures\n            now.paper is Missing ==> admits_spec(now, Offer::Current) && admits_spec(now, Offer::Previous),\n            now.paper is Own ==> admits_spec(now, Offer::Current),\n            now.paper is Displaced ==> admits_spec(now, Offer::Move),",
     "proof:an_uncertified_home_waits_only_when_enforced": "proof fn an_uncertified_home_waits_only_when_enforced(facts: Facts)\n        requires\n            facts.key == Some(Kind::Main), facts.paper is Missing,\n            facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,\n        ensures seat_spec(facts) == (if facts.enforced { Seat::Uncertified } else { Seat::Main }),",
     "proof:nothing_past_the_limit_fits": "proof fn nothing_past_the_limit_fits(count: nat, most: nat)\n        requires count > most,\n        ensures !fits_spec(count, most), fits_spec(most, most),",
+    "proof:nothing_replaces_a_foreign_paper": "proof fn nothing_replaces_a_foreign_paper(now: Facts, offer: Offer)\n        requires now.paper is Foreign,\n        ensures !admits_spec(now, offer),",
     "proof:only_a_certificate_acts_when_enforced": "proof fn only_a_certificate_acts_when_enforced(facts: Facts)\n        requires facts.enforced, acts(facts),\n        ensures facts.paper == Paper::Own(Kind::Main),",
+    "proof:only_a_move_replaces_a_displaced_paper": "proof fn only_a_move_replaces_a_displaced_paper(now: Facts, offer: Offer)\n        requires now.paper is Displaced, admits_spec(now, offer),\n        ensures offer is Move,",
     "seat": "r => ensures r == seat_spec(facts)"
   },
   "crates/norn-cell/src/bucket_sums.rs": {

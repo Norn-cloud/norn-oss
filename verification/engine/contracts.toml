@@ -407,6 +407,7 @@ units = [
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/store/decision.rs",
     "crates/norn-cell/src/type_head_core.rs",
+    "spock:prove:tallies",
     "spock:traces",
 ]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, and recovery correspondence"
@@ -426,6 +427,7 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell-rivet/src/fork_core.rs#stage_of" = ["crates/norn-cell-rivet/src/fork_registry.rs::record"]
 "crates/norn-cell-rivet/src/fork_core.rs#tidy" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::tidy_forks"]
 "crates/norn-cell-rivet/src/seat_core.rs#fits" = ["crates/norn-cell-rivet/src/fork_host.rs::HostSettings::read", "crates/norn-cell-rivet/src/home.rs::rows", "crates/norn-cell-rivet/src/home.rs::written"]
+"crates/norn-cell-rivet/src/seat_core.rs#admits" = ["crates/norn-cell-rivet/src/home.rs::accepted"]
 "crates/norn-cell-rivet/src/seat_core.rs#seat" = ["crates/norn-cell-rivet/src/home.rs::standing"]
 "crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
 "crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]

@@ -49,6 +49,7 @@ const Home = Schema.Struct({
   certified: Schema.Boolean,
   adopted: Schema.Boolean,
   commits: Schema.NullOr(Schema.Finite),
+  paper: Schema.NullOr(Schema.Struct({ signature: Schema.String })),
 })
 const Fork = Schema.Struct({
   world: Schema.String,
@@ -97,7 +98,8 @@ const refused = (message: string) => new ScriptError({ message })
 const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
   Effect.mapError(decoded, cause => refused(String(cause)))
 const world = () => randomBytes(16).toString("hex")
-const keyOf = (fork: string) => `org_demo\\/dev/fork/${fork}`
+const MAIN = "org_demo\\/dev"
+const keyOf = (fork: string) => `${MAIN}/fork/${fork}`
 const median = (values: readonly number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0
 
 function sealed(parts: readonly string[]): Buffer {
@@ -192,12 +194,13 @@ function desk(lab: Lab) {
   const homesBin = join(lab.bin, "norn-homes")
   let checks = 0
 
+  const signsAs = (deployment: string, signingKey: string) => Effect.sync(() => {
+    const setting = { endpoint: api, namespace: "default", token: admin, deployment, signingKey }
+    writeFileSync(settings, JSON.stringify(setting), { mode: 0o600 })
+    writeFileSync(watching, JSON.stringify({ ...setting, askAgainMs: 3000 }), { mode: 0o600 })
+  })
   const prepare = Effect.gen(function* () {
-    const setting = { endpoint: api, namespace: "default", token: admin, deployment: "conformance", signingKey: seed }
-    yield* Effect.sync(() => {
-      writeFileSync(settings, JSON.stringify(setting), { mode: 0o600 })
-      writeFileSync(watching, JSON.stringify({ ...setting, askAgainMs: 3000 }), { mode: 0o600 })
-    })
+    yield* signsAs("conformance", seed)
     for (const name of ["logs", "objects"]) yield* ensureDir(join(lab.dir, name))
   })
   const engineEnv: EnvMap = {
@@ -343,7 +346,7 @@ function desk(lab: Lab) {
   }
   const runnerBin = join(lab.bin, "norn-cell-rivet")
   return {
-    web, person, settings, watching, homesBin, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
+    web, person, settings, watching, homesBin, seed, signsAs, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
     rivet, actors, copy, main, as, within, act, order, inside, probe, wakes, standsAs, requested,
     runner: (env: EnvMap) => start(lab, "runner", runnerBin, env),
     refusedRunner: (env: EnvMap) => bounded(runAsyncCapture([runnerBin], { env }), 10),
@@ -390,6 +393,12 @@ function opensMain(d: Desk): Effect.Effect<number, AppError> {
     yield* d.ok("a timer is set in main", waiting.status === 200, waiting)
     return Date.now() + 20_000
   })
+}
+
+interface Pair {
+  readonly source: string
+  readonly fork: string
+  readonly name: string
 }
 
 interface Made {
@@ -515,6 +524,7 @@ function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppErr
     const [fork = "", other = ""] = forks
     const artifacts = opened(yield* readFileText(FIXTURE))
     const planned = yield* d.within(fork, `${DEFINITIONS}plan`, { artifacts })
+    yield* d.ok("a change of definitions is planned in the fork", planned.status === 200, planned)
     const { baseVersion } = yield* shaped(Schema.decodeUnknownEffect(Plan)(planned.body))
     const tested = yield* d.within(fork, `${DEFINITIONS}apply`, { artifacts, expectedVersion: baseVersion })
     yield* d.ok("changed definitions are installed in the fork", tested.status === 200, { planned, tested })
@@ -671,6 +681,73 @@ function needsEnforcement(d: Desk, source: string): Effect.Effect<void, AppError
   })
 }
 
+function changesKey(d: Desk, running: Child, env: EnvMap, { source, fork, name }: Pair) {
+  return Effect.gen(function* () {
+    const next = randomBytes(32).toString("base64")
+    yield* d.signsAs("conformance", next)
+    const key = yield* d.told("key")
+    const both = yield* restarts(d, running, { ...env, NORN_HOME_KEYS: `${key},${env.NORN_HOME_KEYS}` })
+    yield* until("main with two keys", d.standsAs(source, "main"), 60)
+    const signed = (yield* d.told("sweep")).split("\n").filter(line => line.startsWith("certified: "))
+    const everyone = signed.some(line => line.endsWith(MAIN)) && signed.some(line => line.includes(`#${name}`))
+    yield* d.ok("the sweep signs main and its forks again with the new key", everyone, signed)
+    const quiet = yield* d.told("sweep")
+    yield* d.ok("the next sweep has nothing left to sign", !quiet.includes("certified: "), quiet)
+    yield* d.signsAs("conformance", d.seed)
+    const before = yield* d.probe(source)
+    const stale = yield* d.homes("sweep")
+    const after = yield* d.probe(source)
+    const kept = after.certified && after.paper?.signature === before.paper?.signature
+    yield* d.ok("a sweep with the old key fails and changes nothing", stale.exitCode !== 0 && kept, stale)
+    yield* d.signsAs("conformance", next)
+    const alone = { ...env, NORN_HOME_KEYS: key }
+    const last = yield* restarts(d, both, alone)
+    yield* until("main with the new key alone", d.standsAs(source, "main"), 60)
+    yield* until("the fork with the new key alone", d.standsAs(fork, "preview"), 60)
+    yield* d.ok("nothing is locked out when the old key is dropped", true)
+    return { running: last, env: alone, next }
+  })
+}
+
+function changesName(d: Desk, keyed: Child, old: EnvMap, next: string, { source, fork, name }: Pair) {
+  return Effect.gen(function* () {
+    yield* d.act("open", "o9", { note: "o9" })
+    const waiting = yield* d.act("wait", "o9")
+    yield* d.ok("a timer waits while the engine is renamed", waiting.status === 200, waiting)
+    yield* d.signsAs("restored", next)
+    const env = { ...old, NORN_HOME_DEPLOYMENT: "restored" }
+    const renamed = yield* restarts(d, keyed, env)
+    yield* until("main under another name", d.standsAs(source, "refused"), 60)
+    const swept = yield* d.homes("sweep")
+    const still = yield* d.probe(source)
+    yield* d.ok("no sweep takes over a cell of another engine", swept.exitCode !== 0 && !still.certified, still)
+    const wrong = yield* d.homes("rehome", "elsewhere", "--apply")
+    yield* d.ok("a wrong old name moves nothing", wrong.exitCode !== 0 && !(yield* d.probe(source)).certified, wrong)
+    const plan = yield* d.told("rehome", "conformance")
+    const listed = plan.includes(`would rehome: ${MAIN}`) && plan.includes(keyOf(name))
+    yield* d.ok("rehome first only lists", listed && !(yield* d.probe(source)).certified, plan)
+    const moved = yield* d.told("rehome", "conformance", "--apply")
+    const copies = (yield* d.actors).filter(one => one.forked_from && !one.key.startsWith(`${MAIN}/fork/`))
+    const held = yield* Effect.forEach(copies, one => d.probe(one.actor_id))
+    const aside = held.length > 0 && held.every(one => !one.certified && one.standing === "refused")
+    yield* d.ok("rehome leaves copies nobody asked for alone", aside && moved.includes("nobody asked for"), held)
+    yield* d.ok("rehome moves main and its forks", moved.includes(`rehomed: ${MAIN}`) && moved.includes(keyOf(name)), moved)
+    const fired = yield* until("the timer after rehome", Effect.map(d.order("o9"), seen => seen.status === "expired" && seen), 60)
+    yield* d.ok("main's timer fires after rehome", fired.status === "expired", fired)
+    const before = yield* d.probe(source)
+    yield* Effect.sleep(4000)
+    const after = yield* d.probe(source)
+    yield* d.ok("it fires once", after.commits === before.commits, { before, after })
+    const again = yield* d.told("rehome", "conformance", "--apply")
+    yield* d.ok("rehome again changes nothing", !again.includes("rehomed: ") && again.includes("already certified: "), again)
+    const last = yield* restarts(d, renamed, env)
+    yield* until("main after rehome and a crash", d.standsAs(source, "main"), 60)
+    yield* until("the fork after rehome and a crash", d.standsAs(fork, "preview"), 60)
+    yield* d.ok("a crash after rehome changes nothing", true)
+    return { running: last, env }
+  })
+}
+
 function scenario(lab: Lab): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const d = desk(lab)
@@ -701,9 +778,13 @@ function scenario(lab: Lab): Effect.Effect<void, AppError> {
 
     const child = many[0]?.forkActorId ?? ""
     const name = many[0]?.world ?? ""
+    running = yield* restarts(d, running, env)
+    const pair = { source: made.source, fork: child, name }
+    const keyed = yield* changesKey(d, running, env, pair)
+    const renamed = yield* changesName(d, keyed.running, keyed.env, keyed.next, pair)
     yield* d.rivet("DELETE", `/actors/${made.source}`)
     yield* until("main's removal", gone(d, made.source))
-    yield* restarts(d, running, env)
+    yield* restarts(d, renamed.running, renamed.env)
     const orphan = yield* until("the fork of a removed main", d.standsAs(child, "preview"), 60)
     const whole = (orphan.commits ?? 0) >= made.atFork
     yield* d.ok("a fork stays whole after its source is removed", whole, orphan)
