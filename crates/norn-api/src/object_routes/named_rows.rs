@@ -85,6 +85,9 @@ pub(crate) fn get_named_rows<E: SqlEngine>(
             }
             answer.push(row);
         }
+        if listed.next().is_some() {
+            return Err(Refusal::host("a checked row has no place in its batch"));
+        }
     }
     Ok(answer)
 }

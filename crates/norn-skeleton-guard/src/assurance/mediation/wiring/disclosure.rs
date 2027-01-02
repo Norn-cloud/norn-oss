@@ -457,6 +457,9 @@ fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
             }
             answer.push(row);
         }
+        if listed.next().is_some() {
+            return Err(Refusal::host("a checked row has no place in its batch"));
+        }
     }
     Ok(answer)
 }",
@@ -667,6 +670,7 @@ mod tests {
             ("row.object_type == object_type &&", ""),
             ("bytes > most_bytes", "false"),
             ("!answer.is_empty()", "true"),
+            ("listed.next().is_some()", "false"),
         ] {
             let mutant = source.replacen(old, new, 1);
             assert_ne!(source, mutant, "{old}");
