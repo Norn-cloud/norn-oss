@@ -238,7 +238,8 @@ impl Shelf {
             ..HttpRequest::default()
         };
         for role in ROLES {
-            let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]).attested();
+            let roles = [role, "viewer"].map(str::to_owned).to_vec();
+            let actor = LocalActor::new(format!("{role}@demo"), roles).attested();
             let (told, noted) =
                 noting_marked_records(|| self.runtime.project_batch(&request, Some(&actor)));
             let told = told.map_err(|refusal| refusal.explanation)?;
