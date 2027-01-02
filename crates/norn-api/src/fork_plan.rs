@@ -468,9 +468,9 @@ impl<E: SqlEngine> CellRuntime<E> {
                 one_by_one,
             },
             reading: Reading {
-                needs_all,
                 asked,
                 one_by_one,
+                needs_all,
                 tested,
             },
             lineage: plan_lineage,

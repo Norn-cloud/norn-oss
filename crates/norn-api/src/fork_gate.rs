@@ -25,7 +25,6 @@ thread_local! {
 #[derive(Debug)]
 pub(crate) struct MainView {
     operation: ForkOperation,
-    permitted: bool,
     reads_definitions: bool,
     audits: bool,
     explains: bool,
@@ -257,7 +256,6 @@ pub(crate) fn judge(
     }
     let view = MainView {
         operation: plan.question.operation.clone(),
-        permitted: answer.permitted,
         reads_definitions: answer.reads_definitions,
         audits: answer.audits,
         explains: answer.explains,
@@ -380,17 +378,14 @@ impl MainView {
     }
 
     fn acts(&self, action_id: &str) -> bool {
-        self.permitted
-            && matches!(&self.operation, ForkOperation::Act { action_id: asked, .. } if asked == action_id)
+        matches!(&self.operation, ForkOperation::Act { action_id: asked, .. } if asked == action_id)
     }
 
     fn admits(&self, operation: &Operation) -> bool {
         match operation {
             Operation::ReadDefinitions => self.reads_definitions,
             Operation::CallAction(action_id) => self.acts(action_id),
-            Operation::WriteDefinitions => {
-                self.permitted && self.operation == ForkOperation::Define
-            }
+            Operation::WriteDefinitions => self.operation == ForkOperation::Define,
             Operation::QueryStorage
             | Operation::ManageStorage
             | Operation::EndSignIns
@@ -417,7 +412,7 @@ fn refused_action() -> ActionDenial {
 impl Authorizer for InFork {
     fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {
         both(
-            |view| view.permitted,
+            |_admitted| true,
             || self.0.verifies_mandate(actor, evidence),
         )
     }

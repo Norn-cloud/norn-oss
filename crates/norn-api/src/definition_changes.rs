@@ -170,8 +170,8 @@ pub struct ApprovalRulePlan {
 #[serde(untagged)]
 #[doc = "`pub enum DefinitionsChangePlan`"]
 pub enum DefinitionsChangePlan {
-    #[doc = "`Definitions(DefinitionsPlan)`"]
-    Definitions(DefinitionsPlan),
+    #[doc = "`Definitions(Box<DefinitionsPlan>)`"]
+    Definitions(Box<DefinitionsPlan>),
     #[doc = "`ApprovalRule(ApprovalRulePlan)`"]
     ApprovalRule(ApprovalRulePlan),
 }
@@ -731,12 +731,12 @@ impl<E: SqlEngine> CellRuntime<E> {
             return Ok(state_of(change, None));
         };
         let plan = self.still_as_reviewed(scope, actor, (change.submission.as_deref(), review))?;
-        let stale = plan.is_none();
-        let mut state = state_of(change, plan);
-        if stale {
-            state.terms = None;
-        }
-        Ok(state)
+        let holds = plan.is_some();
+        let state = state_of(change, plan);
+        Ok(DefinitionsChangeState {
+            terms: state.terms.filter(|_terms| holds),
+            ..state
+        })
     }
 
     fn still_as_reviewed(
