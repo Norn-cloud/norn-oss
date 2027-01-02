@@ -19,6 +19,12 @@ pub const NOT_SEALED: &str = "personal.not_sealed";
 
 const EVENT: &str = "norn.personal.key/v1";
 const ROW: &str = "personal:";
+const ENDING: &str = "personal-ending:";
+const SERVICE_EVENT: &str = "norn.personal.service/v1";
+const SERVICE: &str = "personal-service";
+const DATES_IN_DOUBT: &str = "personal-dates-in-doubt";
+#[doc = "`pub const SAME_PERSON: &str`"]
+pub const SAME_PERSON: &str = "personal.same_person";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -64,7 +70,10 @@ impl SubjectKeyState {
     #[must_use]
     #[doc = "`pub fn after(self, by: &SubjectKeyMove) -> Option<Self>`"]
     pub fn after(self, by: &SubjectKeyMove) -> Option<Self> {
-        moved(self.core(), by.core()).map(Self::of)
+        match by.core() {
+            Some(by) => moved(self.core(), by).map(Self::of),
+            None => matches!(self, Self::Destroying { .. }).then_some(self),
+        }
     }
 }
 
@@ -76,22 +85,25 @@ impl SubjectKeyState {
 )]
 pub enum SubjectKeyMove {
     Keep { wrapped: String },
-    Suspend { now: u64, until: u64 },
-    Cancel { now: u64 },
+    Suspend { now: u64, until: u64, by: String },
+    Cancel { now: u64, by: String },
     Begin { now: u64 },
     Deleted { at: u64, backups_kept: u64 },
     Back,
+    Stuck { why: String },
+    Retry,
 }
 
 impl SubjectKeyMove {
-    const fn core(&self) -> KeyMove {
+    const fn core(&self) -> Option<KeyMove> {
         match *self {
-            Self::Keep { .. } => KeyMove::Keep,
-            Self::Suspend { now, until } => KeyMove::Suspend { now, until },
-            Self::Cancel { now } => KeyMove::Cancel { now },
-            Self::Begin { now } => KeyMove::Begin { now },
-            Self::Deleted { at, backups_kept } => KeyMove::Deleted { at, backups_kept },
-            Self::Back => KeyMove::Back,
+            Self::Keep { .. } => Some(KeyMove::Keep),
+            Self::Suspend { now, until, .. } => Some(KeyMove::Suspend { now, until }),
+            Self::Cancel { now, .. } => Some(KeyMove::Cancel { now }),
+            Self::Begin { now } => Some(KeyMove::Begin { now }),
+            Self::Deleted { at, backups_kept } => Some(KeyMove::Deleted { at, backups_kept }),
+            Self::Back => Some(KeyMove::Back),
+            Self::Stuck { .. } | Self::Retry => None,
         }
     }
 }
@@ -104,6 +116,41 @@ pub struct SubjectKeyRow {
     pub state: SubjectKeyState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalService {
+    #[serde(rename = "type")]
+    kind: String,
+    pub origin: String,
+    pub canary: String,
+}
+
+impl PersonalService {
+    #[must_use]
+    pub fn new(origin: String, canary: String) -> Self {
+        Self {
+            kind: SERVICE_EVENT.to_owned(),
+            origin,
+            canary,
+        }
+    }
+
+    #[doc = "`pub fn canary_name(origin: &str) -> Result<KeyName, CellError>`\n\n# Errors\n\n`Result<KeyName, CellError>`"]
+    pub fn canary_name(origin: &str) -> Result<KeyName, CellError> {
+        KeyName::of(&crate::personal_seal::KeyOwner {
+            organization: "",
+            environment: "",
+            home: origin,
+            object_type: "",
+            record: "canary",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +182,7 @@ impl SubjectKeyEvent {
     }
 
     fn read(event: &RuntimeValue) -> Result<Option<Self>, CellError> {
-        if !is_key_event(event) {
+        if !is_key_move(event) {
             return Ok(None);
         }
         norn_ir::runtime::decode(event)
@@ -151,32 +198,39 @@ impl SubjectKeyEvent {
             record: self.record.clone(),
             state: SubjectKeyState::Absent,
             wrapped: None,
+            asked_by: None,
+            stuck: None,
         });
         if held.object_type != self.object_type || held.record != self.record {
             return Err(refused());
         }
         let state = held.state.after(&self.by).ok_or_else(refused)?;
-        let wrapped = match &self.by {
-            SubjectKeyMove::Keep { wrapped } => Some(wrapped.clone()),
-            SubjectKeyMove::Suspend { .. }
-            | SubjectKeyMove::Cancel { .. }
-            | SubjectKeyMove::Begin { .. }
-            | SubjectKeyMove::Deleted { .. }
-            | SubjectKeyMove::Back => held.wrapped.clone(),
-        };
-        Ok(SubjectKeyRow {
-            state,
-            wrapped,
-            ..held
-        })
+        let mut row = SubjectKeyRow { state, ..held };
+        match &self.by {
+            SubjectKeyMove::Keep { wrapped } => row.wrapped = Some(wrapped.clone()),
+            SubjectKeyMove::Suspend { by, .. } => row.asked_by = Some(by.clone()),
+            SubjectKeyMove::Cancel { .. } => row.asked_by = None,
+            SubjectKeyMove::Stuck { why } => row.stuck = Some(why.clone()),
+            SubjectKeyMove::Retry | SubjectKeyMove::Deleted { .. } => row.stuck = None,
+            SubjectKeyMove::Begin { .. } | SubjectKeyMove::Back => {}
+        }
+        Ok(row)
     }
 }
 
-pub(crate) fn is_key_event(event: &RuntimeValue) -> bool {
+fn is_key_move(event: &RuntimeValue) -> bool {
     event.get("type").and_then(RuntimeValue::as_str) == Some(EVENT)
 }
 
-fn decoded(text: &str) -> Result<SubjectKeyRow, CellError> {
+pub(crate) fn is_key_event(event: &RuntimeValue) -> bool {
+    is_key_move(event) || is_service_event(event)
+}
+
+fn is_service_event(event: &RuntimeValue) -> bool {
+    event.get("type").and_then(RuntimeValue::as_str) == Some(SERVICE_EVENT)
+}
+
+fn decoded<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, CellError> {
     serde_json::from_str(text).map_err(|error| CellError::Encoding(error.to_string()))
 }
 
@@ -186,16 +240,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
         read_row(self.conn, name.as_str())
     }
 
-    #[doc = "`pub fn subject_keys(&self, after: Option<&KeyName>, limit: u32) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`\n\n# Errors\n\n`Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`"]
-    pub fn subject_keys(
+    #[doc = "`pub fn personal_service(&self) -> Result<Option<PersonalService>, CellError>`\n\n# Errors\n\n`Result<Option<PersonalService>, CellError>`"]
+    pub fn personal_service(&self) -> Result<Option<PersonalService>, CellError> {
+        read_meta(self.conn, SERVICE)?
+            .map(|text| decoded(&text))
+            .transpose()
+    }
+
+    #[doc = "`pub fn erase_dates_in_doubt(&self) -> Result<bool, CellError>`\n\n# Errors\n\n`Result<bool, CellError>`"]
+    pub fn erase_dates_in_doubt(&self) -> Result<bool, CellError> {
+        Ok(read_meta(self.conn, DATES_IN_DOUBT)?.is_some())
+    }
+
+    #[doc = "`pub fn ending_subject_keys(&self, after: Option<&KeyName>, limit: u32) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`\n\n# Errors\n\n`Result<Vec<(KeyName, SubjectKeyRow)>, CellError>`"]
+    pub fn ending_subject_keys(
         &self,
         after: Option<&KeyName>,
         limit: u32,
     ) -> Result<Vec<(KeyName, SubjectKeyRow)>, CellError> {
-        let from = format!("{ROW}{}", after.map_or("", KeyName::as_str));
+        let from = format!("{ENDING}{}", after.map_or("", KeyName::as_str));
         let rows = self.conn.query(
             &format!(
-                r#"SELECT "key","value" FROM "{META}" WHERE "key">?1 AND "key"<'personal;' ORDER BY "key" LIMIT ?2"#
+                r#"SELECT "key","value" FROM "{META}" WHERE "key">?1 AND "key"<'personal-ending;' ORDER BY "key" LIMIT ?2"#
             ),
             params![from, i64::from(limit)],
         )?;
@@ -204,7 +270,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 let row = crate::engine::SqlRow(values);
                 let key: String = row.get(0)?;
                 let name = key
-                    .strip_prefix(ROW)
+                    .strip_prefix(ENDING)
                     .and_then(KeyName::stored)
                     .ok_or(CellError::ComputeRefused(KEY_MOVED))?;
                 Ok((name, decoded(&row.get::<String>(1)?)?))
@@ -225,43 +291,119 @@ impl crate::Model {
     }
 }
 
+fn read_meta<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
+    engine.query_optional(
+        &format!(r#"SELECT "value" FROM "{META}" WHERE "key"=?1"#),
+        params![key],
+        |row| row.get::<String>(0),
+    )
+}
+
+fn write_meta<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
+    engine.execute(
+        &format!(r#"INSERT OR REPLACE INTO "{META}" ("key","value") VALUES (?1,?2)"#),
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn forget_meta<E: SqlEngine>(engine: &E, key: &str) -> Result<(), CellError> {
+    engine.execute(
+        &format!(r#"DELETE FROM "{META}" WHERE "key"=?1"#),
+        params![key],
+    )?;
+    Ok(())
+}
+
 fn read_row<E: SqlEngine>(engine: &E, name: &str) -> Result<Option<SubjectKeyRow>, CellError> {
-    engine
-        .query_optional(
-            &format!(r#"SELECT "value" FROM "{META}" WHERE "key"=?1"#),
-            params![format!("{ROW}{name}")],
-            |row| row.get::<String>(0),
-        )?
+    read_meta(engine, &format!("{ROW}{name}"))?
         .map(|text| decoded(&text))
         .transpose()
 }
 
 pub(crate) fn land<E: SqlEngine>(engine: &E, events: &[RuntimeValue]) -> Result<(), CellError> {
+    let encoded = |error: serde_json::Error| CellError::Encoding(error.to_string());
     for event in events {
+        if is_service_event(event) {
+            if read_meta(engine, SERVICE)?.is_some() {
+                return Err(CellError::ComputeRefused(KEY_MOVED));
+            }
+            write_meta(
+                engine,
+                SERVICE,
+                &serde_json::to_string(event).map_err(encoded)?,
+            )?;
+            continue;
+        }
         let Some(event) = SubjectKeyEvent::read(event)? else {
             continue;
         };
         let row = event.lands_on(read_row(engine, &event.name)?)?;
-        let text =
-            serde_json::to_string(&row).map_err(|error| CellError::Encoding(error.to_string()))?;
-        engine.execute(
-            &format!(r#"INSERT OR REPLACE INTO "{META}" ("key","value") VALUES (?1,?2)"#),
-            params![format!("{ROW}{}", event.name), text],
-        )?;
+        let text = serde_json::to_string(&row).map_err(encoded)?;
+        write_meta(engine, &format!("{ROW}{}", event.name), &text)?;
+        let ending = format!("{ENDING}{}", event.name);
+        match row.state {
+            SubjectKeyState::Absent | SubjectKeyState::Active => forget_meta(engine, &ending)?,
+            SubjectKeyState::Suspended { .. }
+            | SubjectKeyState::Destroying { .. }
+            | SubjectKeyState::Destroyed { .. } => write_meta(engine, &ending, &text)?,
+        }
     }
     Ok(())
+}
+
+pub(crate) fn doubt_erase_dates<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
+    write_meta(engine, DATES_IN_DOUBT, "restored")
 }
 
 impl<E: SqlEngine> HostStore<E> {
     pub(crate) fn move_subject_key(
         &mut self,
-        (scope, now): (&str, u64),
+        at: (&str, u64),
         event: &SubjectKeyEvent,
         held: SubjectKeyState,
     ) -> Result<CommitOutcome, CellError> {
-        let name = KeyName::stored(&event.name)
-            .filter(|_name| self.fork_pin().is_none())
-            .ok_or(CellError::ComputeRefused(KEY_MOVED))?;
+        let name = KeyName::stored(&event.name).ok_or(CellError::ComputeRefused(KEY_MOVED))?;
+        self.keep_personal_event(at, event.written()?, |reader| {
+            let row = reader.subject_key(&name)?;
+            let found = row
+                .as_ref()
+                .map_or(SubjectKeyState::Absent, |row| row.state);
+            if found != held {
+                return Err(CellError::ComputeRefused(KEY_MOVED));
+            }
+            if let SubjectKeyMove::Cancel { by, .. } = &event.by
+                && row.and_then(|row| row.asked_by).as_ref() == Some(by)
+                && crate::promotion::holders(reader.conn)? > 1
+            {
+                return Err(CellError::ComputeRefused(SAME_PERSON));
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn keep_personal_service(
+        &mut self,
+        at: (&str, u64),
+        service: &PersonalService,
+    ) -> Result<CommitOutcome, CellError> {
+        self.keep_personal_event(at, to_runtime(service)?, |reader| {
+            if reader.personal_service()?.is_some() {
+                return Err(CellError::ComputeRefused(KEY_MOVED));
+            }
+            Ok(())
+        })
+    }
+
+    fn keep_personal_event(
+        &mut self,
+        (scope, now): (&str, u64),
+        event: RuntimeValue,
+        check: impl FnOnce(&HostReader<'_, E>) -> Result<(), CellError>,
+    ) -> Result<CommitOutcome, CellError> {
+        if self.fork_pin().is_some() {
+            return Err(CellError::ComputeRefused(KEY_MOVED));
+        }
         self.apply_system_guarded(
             &crate::store::At {
                 world: MAIN_WORLD,
@@ -270,20 +412,22 @@ impl<E: SqlEngine> HostStore<E> {
             },
             crate::store::SystemWrite::HostEvents {
                 idempotency_key: None,
-                events: vec![event.written()?],
+                events: vec![event],
             },
-            |reader| {
-                let found = reader
-                    .subject_key(&name)?
-                    .map_or(SubjectKeyState::Absent, |row| row.state);
-                if found == held {
-                    Ok(())
-                } else {
-                    Err(CellError::ComputeRefused(KEY_MOVED))
-                }
-            },
+            check,
             &mut |_| Ok(()),
         )
+    }
+
+    #[doc = "`pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
+    pub fn settle_erase_dates(&self, in_doubt: bool) -> Result<(), CellError> {
+        self.write_tx(|| {
+            if in_doubt {
+                doubt_erase_dates(&self.conn)
+            } else {
+                forget_meta(&self.conn, DATES_IN_DOUBT)
+            }
+        })
     }
 }
 
