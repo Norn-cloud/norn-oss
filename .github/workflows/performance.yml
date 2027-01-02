@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
-      - run: cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --lib wiring::
+      - run: cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --lib mediation::wiring
       - if: always()
         run: cargo run --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate -- check --root . --base origin/main --no-proofs --no-locks --no-cargo
   hosted:
