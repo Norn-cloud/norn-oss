@@ -23,7 +23,10 @@ fn entry(ledger: &OperationLedger, g: u64) -> Value {
         "payload": r.payload_digest.as_bytes()[0],
         "dedup": r.dedup_contract == Dedup::OperationKeyIdempotent,
         "claim": r.dispatch().map_or(0, |p| p.claim_commit_seq),
-        "result": r.outcome().map_or(0, |o| o.outcome_digest.as_bytes()[0]),
+        "result": r.outcome().map_or(0, |o| {
+            let told = o.outcome_digest.as_bytes()[0];
+            if o.ok == (told == 1) { told } else { u8::MAX }
+        }),
         "source": match r.outcome().map(|o| o.source) {
             None => "Nobody",
             Some(OutcomeSource::DispatchProof { .. }) => "Service",

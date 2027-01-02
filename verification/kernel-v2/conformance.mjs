@@ -205,6 +205,7 @@ async function replayEveryShape(name) {
     writeFileSync(files.at(-1), lines.map(line => JSON.stringify(line)).join("\n") + "\n");
   };
   const answers = { Applied: 0, Repeated: 0, Refused: 0 };
+  const examples = {};
   let line = 0;
   for (const steps of histories) {
     const path = [];
@@ -214,6 +215,7 @@ async function replayEveryShape(name) {
       const tried = action.startsWith("try:");
       const seen = { action: action.replace("try:", ""), ...action === "init" ? {} : { args }, state };
       if (tried) answers[state.answer] += 1;
+      if (tried) examples[state.answer] ??= [...path, seen];
       if (!tried) path.push(seen);
       else if (state.answer === "Applied") keep([...path, seen]);
       else unmoved.push(seen);
@@ -234,11 +236,12 @@ async function replayEveryShape(name) {
       }
     };
     await Promise.all(Array.from({ length: availableParallelism() }, replayRest));
-    const wrong = states.slice(0, histories[0].length - commands.length)
-      .map((state, i) => ({ ...histories[0][i], state }));
-    wrong.at(-1).state.answer = "Repeated";
-    keep(wrong);
-    assert.equal((await replayed(files.slice(-1))).status, 14);
+    for (const [answer, steps] of Object.entries(examples)) {
+      const last = steps.at(-1);
+      const wrong = answer === "Refused" ? "Applied" : "Refused";
+      keep([...steps.slice(0, -1), { ...last, state: { ...last.state, answer: wrong } }]);
+      assert.equal((await replayed(files.slice(-1))).status, 14);
+    }
   } finally {
     rmSync(folder, { recursive: true });
   }

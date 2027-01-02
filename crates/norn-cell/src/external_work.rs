@@ -24,7 +24,7 @@ pub(crate) const DDL: [&str; 5] = [
   "command_id" TEXT NOT NULL, "generation" INTEGER NOT NULL, "operation" TEXT NOT NULL,
   "connector" TEXT NOT NULL, "target" TEXT, "position" INTEGER NOT NULL,
   "service" TEXT, "request" TEXT, "token" TEXT, "expires_at" INTEGER,
-  "responsible" TEXT, "nonce" TEXT, "closed" TEXT, "report" TEXT, "evidence" TEXT, "evidence_commit" INTEGER, "left_commit" INTEGER,
+  "responsible" TEXT, "nonce" TEXT, "closed" INTEGER NOT NULL DEFAULT 0, "report" TEXT, "evidence" TEXT, "evidence_commit" INTEGER, "changed_commit" INTEGER NOT NULL, "left_commit" INTEGER,
   PRIMARY KEY ("command_id", "generation")
 )"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_external_work/lane" ON "_norn_external_work" ("connector", "position") WHERE "left_commit" IS NULL"#,
@@ -45,13 +45,13 @@ external_enum! {
     pub enum ExternalChange {
         Claim {
             command_id: String, generation: u64, connector: String, service: String,
-            responsible: Option<String>, request: String, nonce: String, token: String, expires_at: u64,
+            responsible: String, request: String, nonce: String, token: String, expires_at: u64,
         },
         Expire { command_id: String, generation: u64 },
         Report { command_id: String, generation: u64, service: String, outcome: ReportedOutcome, value: Value },
         KeepEvidence { command_id: String, generation: u64, service: String, outcome: ReportedOutcome, value: Value },
         Settle {
-            command_id: String, generation: u64, actor: String, decision: Settlement, note: String,
+            command_id: String, generation: u64, revision: String, actor: String, decision: Settlement, note: String,
             fenced_at: Option<u64>,
         },
         FenceAll { actor: String },
@@ -121,6 +121,12 @@ impl WorkRow {
         self.unanswered() && self.expires_at.is_some_and(|expires_at| now < expires_at)
     }
 
+    fn learns_from(&self, outcome: ReportedOutcome) -> bool {
+        self.evidence.as_ref().is_none_or(|kept| {
+            outcome == ReportedOutcome::Succeeded && kept.outcome != ReportedOutcome::Succeeded
+        })
+    }
+
     const fn unanswered(&self) -> bool {
         self.token.is_some() && !self.closed && self.report.is_none()
     }
@@ -167,7 +173,7 @@ fn work_row(row: &SqlRow) -> Result<WorkRow, CellError> {
             .get::<Option<i64>>(7)?
             .map(|at| to_u64(at, "claim expiry"))
             .transpose()?,
-        closed: row.get::<Option<String>>(8)?.is_some(),
+        closed: row.get::<i64>(8)? != 0,
         report: kept(row.get(9)?)?,
         evidence: kept(row.get(10)?)?,
         nonce: row.get(11)?,
@@ -226,6 +232,22 @@ impl<E: SqlEngine> HostReader<'_, E> {
             "\"command_id\"=?1 AND \"generation\"<?2 ORDER BY \"generation\"",
             params![row.command_id, to_i64(row.generation, "generation")?],
         )
+    }
+
+    fn external_revision(&self, command_id: &str) -> Result<String, CellError> {
+        let changed = self.conn.query_row(
+            &format!("SELECT MAX(\"changed_commit\") FROM \"{WORK}\" WHERE \"command_id\"=?1"),
+            params![command_id],
+            |row| row.get::<Option<i64>>(0),
+        )?;
+        let fenced = self
+            .outbox_ledger(command_id)?
+            .and_then(|ledger| ledger.active().fenced_commit_seq());
+        Ok(format!(
+            "{}.{}",
+            changed.unwrap_or_default(),
+            fenced.unwrap_or_default()
+        ))
     }
 
     fn claimed_by(&self, command_id: &str, actor: &str) -> Result<bool, CellError> {

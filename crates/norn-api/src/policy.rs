@@ -511,7 +511,9 @@ const fn may_hold(duty: ConnectorDuty, kind: ActorKind) -> bool {
 
 fn permits_connector(rules: &[AccessRule], actor_id: &str, wanted: (ConnectorDuty, &str)) -> bool {
     current_actor(actor_id)
-        .filter(|actor| may_hold(wanted.0, actor.actor_kind) && !actor.is_legacy_static_key())
+        .filter(|actor| {
+            actor.verified && may_hold(wanted.0, actor.actor_kind) && !actor.is_legacy_static_key()
+        })
         .is_some_and(|actor| {
             rules.iter().any(|rule| {
                 rule.actions

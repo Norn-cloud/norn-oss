@@ -42,6 +42,7 @@ desk_types! {
     pub struct ExternalEntry {
         pub operation_key: String,
         pub generation: u64,
+        pub revision: String,
         pub connector: String,
         pub target: Option<String>,
         pub stage: ExternalStage,
@@ -73,7 +74,7 @@ pub enum ExternalStage {
 pub struct ClaimRequest<'a> {
     pub connector: &'a str,
     pub service: &'a str,
-    pub responsible: Option<&'a str>,
+    pub responsible: &'a str,
     pub nonce: [u8; 16],
     pub request_key: &'a str,
     pub lease_millis: u64,
@@ -98,6 +99,7 @@ pub enum ReportAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettleAnswer {
     Settled { at: u64 },
+    Changed,
     Unknown,
 }
 
@@ -106,6 +108,7 @@ pub struct Settling<'a> {
     pub connector: &'a str,
     pub operation_key: &'a str,
     pub generation: u64,
+    pub revision: &'a str,
     pub actor: &'a str,
     pub decision: &'a Settlement,
     pub note: &'a str,
@@ -253,6 +256,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .collect();
             entries.push(ExternalEntry {
                 stage: self.external_stage(&row, now)?,
+                revision: self.external_revision(&row.command_id)?,
                 operation_key: row.operation,
                 generation: row.generation,
                 connector: row.connector,
@@ -292,22 +296,24 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         connector: &str,
     ) -> Result<Vec<ExternalEntry>, CellError> {
-        Ok(self
-            .earlier_connector_commands(connector)?
+        self.earlier_connector_commands(connector)?
             .into_iter()
-            .map(|(operation_key, row)| ExternalEntry {
-                operation_key,
-                generation: row.command.generation,
-                connector: connector.to_owned(),
-                target: None,
-                stage: ExternalStage::NotServed,
-                service: None,
-                expires_at: None,
-                report: None,
-                evidence: None,
-                attempts: Vec::new(),
+            .map(|(operation_key, row)| {
+                Ok(ExternalEntry {
+                    operation_key,
+                    generation: row.command.generation,
+                    revision: self.external_revision(&row.command.command_id)?,
+                    connector: connector.to_owned(),
+                    target: None,
+                    stage: ExternalStage::NotServed,
+                    service: None,
+                    expires_at: None,
+                    report: None,
+                    evidence: None,
+                    attempts: Vec::new(),
+                })
             })
-            .collect())
+            .collect()
     }
 
     fn external_command_id(
@@ -426,7 +432,7 @@ impl<E: SqlEngine> HostStore<E> {
                 generation: head.generation,
                 connector: head.connector.clone(),
                 service: asked.service.to_owned(),
-                responsible: asked.responsible.map(ToOwned::to_owned),
+                responsible: asked.responsible.to_owned(),
                 request,
                 nonce,
                 token: token_digest(&token)?,
@@ -515,7 +521,7 @@ impl<E: SqlEngine> HostStore<E> {
             });
         }
         let differs = row.report.is_some();
-        if row.evidence.is_none() {
+        if row.learns_from(outcome) {
             self.close_expired(scope, now, connector)?;
             self.commit_external(
                 scope,
@@ -550,6 +556,9 @@ impl<E: SqlEngine> HostStore<E> {
         else {
             return Ok(SettleAnswer::Unknown);
         };
+        if self.read().external_revision(&command_id)? != settling.revision {
+            return Ok(SettleAnswer::Changed);
+        }
         self.close_expired(scope, now, settling.connector)?;
         let fenced_at = self.restore_fence(&command_id)?.generation();
         self.commit_external(
@@ -558,6 +567,7 @@ impl<E: SqlEngine> HostStore<E> {
             vec![ExternalChange::Settle {
                 command_id,
                 generation: settling.generation,
+                revision: settling.revision.to_owned(),
                 actor: settling.actor.to_owned(),
                 decision: settling.decision.clone(),
                 note: settling.note.to_owned(),

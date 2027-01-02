@@ -253,14 +253,14 @@ Grant both permissions in an access policy, for one connector each. Conditions m
   scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["operations"] } }] },
 ```
 
-Only a service account can serve, and only a person can settle. Whoever answers for a service account can't settle what it claimed, so give the settle permission to somebody else as well.
+Only a service account with a responsible person can serve, and only a person can settle. Whoever answers for a service account can't settle what it claimed, so give the settle permission to somebody else as well.
 
 | Request | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/connectors/NAME/work:claim` | `requestKey`, `leaseMillis` | `state` is `claimed` with `work`, `empty`, `busy` with `until`, or `needs_settlement` |
 | `POST /v1/connectors/NAME/work:report` | `token`, `outcome` (`succeeded`, `failed`, `timed_out`, `unknown`), `value` | `recordedAt`, `repeated` |
 | `GET /v1/connectors/NAME/work` | | The open commands with their claims and reports; `attempts` holds those of earlier generations |
-| `POST /v1/connectors/NAME/work:settle` | `operationKey`, `generation`, `decision`, `note` | `settledAt` |
+| `POST /v1/connectors/NAME/work:settle` | `operationKey`, `generation`, `revision`, `decision`, `note` | `settledAt` |
 
 - A claim lasts `leaseMillis`, at most 15 minutes. Sending the same `requestKey` again while it lasts returns the same claim. Use a new key for the next command.
 - Give `operationKey` to the other system as its idempotency key. It stays the same when a command is issued again.
@@ -268,6 +268,7 @@ Only a service account can serve, and only a person can settle. Whoever answers 
 - Sending the same report again gives the first answer. A report after the claim ended is refused and kept as `evidence` for whoever settles the command. Don't do the work again in that case.
 - `failed` means that the other system surely did nothing. Report `unknown` when you can't tell.
 - After `timed_out`, `unknown` or an expired claim the command is never tried again by itself, and the ones behind it wait. `decision` is `"reissue"`, `{"confirm": {"ok": true, "value": …}}`, `"require_compensation"`, later `{"compensated": {"ok": true}}`, or `"not_dispatched"` for a command that was never claimed. If an earlier generation is reported as done after the command was issued again, it waits for a person again: confirm that earlier `generation`, then mark the new one `not_dispatched`, or confirm it with `"ok": false` to let the new one go ahead. Everyone with the settle permission sees record names and reports of that connector.
+- Take `generation` and `revision` from the list. If a report or evidence arrived after you listed the work, settling answers `external.work_changed`. List it again before you decide.
 - Commands that were queued before this release stay in the old queue. The list shows them under `earlier`, and they can only be marked `not_dispatched`, or confirmed after a restore.
 - Once a cell has queued such a command, older releases refuse the cell.
 

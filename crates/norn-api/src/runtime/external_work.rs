@@ -37,7 +37,7 @@ bodies! {
     struct Claim { request_key: String, lease_millis: u64 }
     struct Report { token: String, outcome: ReportedOutcome, value: RuntimeValue }
     struct Settle {
-        operation_key: String, generation: u64, decision: Settlement, note: String,
+        operation_key: String, generation: u64, revision: String, decision: Settlement, note: String,
     }
 }
 
@@ -142,6 +142,14 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
 
     fn claim(&self, text: &str) -> Result<Turn, Refusal> {
         let mut cell = self.cell(ConnectorDuty::Serve)?;
+        let responsible = self.caller.responsible.as_deref().ok_or_else(|| {
+            Refusal::new(
+                StatusCode::FORBIDDEN,
+                "external.no_responsible_person",
+                "nobody answers for this service account",
+                "name its responsible person where the account is issued, then sign in again",
+            )
+        })?;
         let asked: Claim = body(
             text,
             "a claim needs a JSON object with requestKey and leaseMillis",
@@ -168,7 +176,7 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
                 &ClaimRequest {
                     connector: self.connector,
                     service: &self.caller.user_id,
-                    responsible: self.caller.responsible.as_deref(),
+                    responsible,
                     nonce,
                     request_key: &asked.request_key,
                     lease_millis: asked.lease_millis,
@@ -225,13 +233,14 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
         let mut cell = self.cell(ConnectorDuty::Settle)?;
         let asked: Settle = body(
             text,
-            "settling needs a JSON object with operationKey, generation, decision and note; decision is reissue, require_compensation, not_dispatched, {\"confirm\":{\"ok\":true,\"value\":null}} or {\"compensated\":{\"ok\":true}}",
+            "settling needs a JSON object with operationKey, generation, revision, decision and note; decision is reissue, require_compensation, not_dispatched, {\"confirm\":{\"ok\":true,\"value\":null}} or {\"compensated\":{\"ok\":true}}",
         )?;
         let answer = cell
             .settle_external(&Settling {
                 connector: self.connector,
                 operation_key: &asked.operation_key,
                 generation: asked.generation,
+                revision: &asked.revision,
                 actor: &self.caller.user_id,
                 decision: &asked.decision,
                 note: &asked.note,
@@ -239,6 +248,11 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
             .map_err(refused)?;
         match answer {
             SettleAnswer::Settled { at } => Ok(Settled { settled_at: at }),
+            SettleAnswer::Changed => Err(conflict(
+                "external.work_changed",
+                "the work has changed since it was listed",
+                "list the work again, look at its reports and evidence, and decide with the new revision",
+            )),
             SettleAnswer::Unknown => Err(Refusal::new(
                 StatusCode::NOT_FOUND,
                 "external.unknown_work",

@@ -1,4 +1,5 @@
-type Fault = | Sound | LateReport | UnaskedRetry | SkippedRound | RepeatedSuccess | FencedClaim | SecondClaim | ForgottenAttempt | KeptAuthorization | UncheckedResult | EarlyCompensation
+type Fault = | Sound | LateReport | UnaskedRetry | SkippedRound | RepeatedSuccess | FencedClaim | SecondClaim | ForgottenAttempt | KeptAuthorization | UncheckedResult | EarlyCompensation |
+    SameClaim | ForeignToken | CrashCloses | KeptConfirmation | OldDecision | LateReissue | LateResult | UnaskedCompensation
 const FAULT: Fault;
 type Generation = 0..3;
 type Stage = | Empty | Waiting | Claimed | Unknown | Resolved | Consumed | Withdrawn
@@ -7,11 +8,11 @@ type Compensation = | NoneDue | Pending | Retrying | Compensated
 type Answer = | Applied | Repeated | Refused
 type Work = | Close | Crash | Assume
 type End = | NotSent | Consume
-type Decision = | Authorize | RequireCompensation | Compensate
+type Deed = | Other | Took | Told | Shut | Crashed | Fenced | Overdue
 struct Record { stage: Stage, payload: 0..3, dedup: Bool, claim: 0..3, result: 0..3, source: Source, fenced: Bool, reconciled: Bool }
 struct Ledger { a: Record, b: Record, c: Record, head: Generation, authorized: -1..5, compensation: Compensation }
 struct Shape { a: Stage, b: Stage, c: Stage, told: Bool, authorized: Bool, fenced: Bool, reconciled: Bool, compensation: Compensation }
-struct State { data: Ledger, answer: Answer }
+struct State { data: Ledger, answer: Answer, deed: Deed, token: 0..3 }
 fn entry(d: Ledger, g: Int) -> Record { if g == 0 { d.a } else if g == 1 { d.b } else { d.c } }
 fn put(d: Ledger, g: Int, r: Record) -> Ledger {
     if g == 0 { Ledger { ..d, a: r } } else if g == 1 { Ledger { ..d, b: r } } else { Ledger { ..d, c: r } }
@@ -43,58 +44,67 @@ impl State {
     action init() -> State {
         let empty = fresh(Empty, 0, false);
         State { data: Ledger { a: fresh(Waiting, 1, true), b: empty, c: empty, head: 0,
-            authorized: -1, compensation: NoneDue }, answer: Applied }
+            authorized: -1, compensation: NoneDue }, answer: Applied, deed: Other, token: 0 }
     }
-    fn on(self, g: Int) -> Bool { g == self.data.head && !finished(self.data) && self.data.compensation == NoneDue }
-    fn step(self, ok: Bool, next: Ledger) -> State { State { data: if ok { next } else { self.data }, answer: if ok { Applied } else { Refused } } }
-    fn again(self) -> State { State { data: self.data, answer: Repeated } }
+    fn open(self, g: Int) -> Bool { g == self.data.head && !finished(self.data) }
+    fn on(self, g: Int) -> Bool { self.open(g) && self.data.compensation == NoneDue }
+    fn done(self, ok: Bool, next: Ledger, deed: Deed, token: Int) -> State {
+        if ok { State { data: next, answer: Applied, deed, token } }
+        else { State { data: self.data, answer: Refused, deed: Other, token: 0 } }
+    }
+    fn step(self, ok: Bool, next: Ledger) -> State { self.done(ok, next, Other, 0) }
+    fn decide(self, g: Int, old: Bool, ok: Bool, next: Ledger) -> State {
+        let late = old && entry(self.data, g).fenced;
+        self.done(ok && (!late || FAULT == OldDecision), next, if late { Overdue } else { Other }, 0)
+    }
+    fn again(self) -> State { State { data: self.data, answer: Repeated, deed: Other, token: 0 } }
     action request(self, g: Generation, payload: 1..3, dedup: Bool) -> State {
         let d = self.data;
         let old = entry(d, d.head);
         let known = entry(d, g);
         let agreed = d.authorized == g || (FAULT == UnaskedRetry && dedup && old.stage == Unknown);
         let same = old.payload == payload && old.dedup == dedup;
-        let ok = g > d.head && self.on(d.head) && agreed && same && old.result == 0;
+        let ok = g > d.head && (self.on(d.head) || (FAULT == LateReissue && self.open(d.head))) && agreed && same && old.result == 0;
         if g <= d.head && known.payload == payload && known.dedup == dedup { self.again() }
         else { self.step(ok, Ledger { ..put(d, g, fresh(Waiting, payload, dedup)), head: g, authorized: -1 }) }
     }
     action claim(self, g: Generation, token: 1..3) -> State {
         let d = self.data;
         let r = entry(d, g);
-        let free = r.stage == Waiting || (FAULT == SecondClaim && r.stage == Claimed);
+        let free = r.stage == Waiting || (r.stage == Claimed && (FAULT == SecondClaim || (FAULT == SameClaim && r.claim == token)));
         let ok = self.on(g) && free && (!r.fenced || FAULT == FencedClaim) && (!succeeded(d, g) || FAULT == RepeatedSuccess);
-        self.step(ok, put(d, g, Record { ..r, stage: Claimed, claim: token }))
+        self.done(ok, put(d, g, Record { ..r, stage: Claimed, claim: token }), Took, token)
     }
     action report(self, g: Generation, token: 1..3, result: 1..3) -> State {
         let d = self.data;
         let r = entry(d, g);
-        let mine = self.on(g) && !r.fenced && r.claim != 0 && r.claim == token;
-        let live = r.stage == Claimed || (FAULT == LateReport && r.stage == Unknown);
+        let mine = (self.on(g) || (FAULT == LateResult && self.open(g))) && !r.fenced && r.claim != 0 && (r.claim == token || FAULT == ForeignToken);
+        let live = r.stage == Claimed || (r.stage == Unknown && (FAULT == LateReport || (FAULT == LateResult && d.compensation != NoneDue)));
         if mine && r.stage == Resolved && r.source == Service && r.result == result { self.again() }
-        else { self.step(mine && live, put(d, g, Record { ..r, stage: Resolved, result, source: Service })) }
+        else { self.done(mine && live, put(d, g, Record { ..r, stage: Resolved, result, source: Service }), Told, token) }
     }
     action end(self, cmd: Work, g: Generation) -> State {
         let d = self.data;
         let r = entry(d, g);
-        let mine = self.on(g) && !r.fenced && cmd == Close;
+        let mine = self.on(g) && !r.fenced && (cmd == Close || (FAULT == CrashCloses && cmd == Crash));
         if mine && r.stage == Unknown { self.again() }
-        else { self.step(mine && r.stage == Claimed, put(d, g, Record { ..r, stage: Unknown })) }
+        else { self.done(mine && r.stage == Claimed, put(d, g, Record { ..r, stage: Unknown }), if cmd == Close { Shut } else { Crashed }, 0) }
     }
     action confirm(self, g: Generation, result: 1..3, old: Bool) -> State {
         let d = self.data;
         let r = entry(d, g);
-        let asked = if g == d.head { self.on(g) && ended(r) && !(old && r.fenced) } else { g < d.head && (r.claim != 0 || r.fenced) };
+        let asked = if g == d.head { self.on(g) && ended(r) && !(old && r.fenced && FAULT != OldDecision) } else { g < d.head && (r.claim != 0 || r.fenced) };
         if asked && r.result == result && r.reconciled { self.again() }
-        else { self.step(asked && (r.result == 0 || r.result == result),
+        else { self.done(asked && (r.result == 0 || r.result == result),
             put(d, g, if r.result == 0 { Record { ..r, stage: Resolved, result, source: Person, reconciled: true } }
-                else { Record { ..r, reconciled: true } })) }
+                else { Record { ..r, reconciled: true } }), if old && r.fenced && g == d.head { Overdue } else { Other }, 0) }
     }
     action restore(self, g: Generation) -> State {
         let d = self.data;
         let r = entry(d, g);
-        let after = put(d, g, Record { ..r, fenced: true, reconciled: false });
+        let after = put(d, g, Record { ..r, fenced: true, reconciled: FAULT == KeptConfirmation && r.reconciled });
         if g == d.head && !finished(d) && d.compensation != NoneDue { self.again() }
-        else { self.step(self.on(g), Ledger { ..after, authorized: if FAULT == KeptAuthorization { d.authorized } else { -1 } }) }
+        else { self.done(self.on(g), Ledger { ..after, authorized: if FAULT == KeptAuthorization { d.authorized } else { -1 } }, Fenced, 0) }
     }
     action close_out(self, cmd: End, g: Generation) -> State {
         let d = self.data;
@@ -105,17 +115,17 @@ impl State {
     }
     action authorize(self, g: Generation, next: 1..4, old: Bool) -> State {
         let r = entry(self.data, g);
-        let fits = self.on(g) && ended(r) && !(old && r.fenced) && (next == g + 1 || (FAULT == SkippedRound && next > g));
-        self.step(fits, Ledger { ..self.data, authorized: next })
+        let fits = self.on(g) && ended(r) && (next == g + 1 || (FAULT == SkippedRound && next > g));
+        self.decide(g, old, fits, Ledger { ..self.data, authorized: next })
     }
     action demand(self, g: Generation, old: Bool) -> State {
         let r = entry(self.data, g);
         let fits = ended(r) || (FAULT == EarlyCompensation && r.stage == Claimed);
-        self.step(self.on(g) && fits && !(old && r.fenced), Ledger { ..self.data, compensation: Pending })
+        self.decide(g, old, self.on(g) && fits, Ledger { ..self.data, compensation: Pending })
     }
     action compensate(self, g: Generation, done: Bool) -> State {
         let d = self.data;
-        let due = d.compensation != NoneDue || entry(d, g).fenced;
+        let due = d.compensation != NoneDue || entry(d, g).fenced || (FAULT == UnaskedCompensation && entry(d, g).stage == Unknown);
         self.step(g == d.head && !finished(d) && due, Ledger { ..d, compensation: if done { Compensated } else { Retrying } })
     }
     action next(self) -> State {
@@ -155,7 +165,8 @@ impl State {
             kept(a.a, b.a) && kept(a.b, b.b) && kept(a.c, b.c)
     }
     fn claim_once(self, n: State) -> Bool {
-        all g: Generation {
+        let now = entry(self.data, self.data.head);
+        (n.deed == Took ==> (now.stage == Waiting && entry(n.data, self.data.head).claim == n.token)) && all g: Generation {
             let r = entry(self.data, g);
             let s = entry(n.data, g);
             (s.claim != r.claim || (s.stage == Claimed && r.stage != Claimed)) ==>
@@ -163,7 +174,9 @@ impl State {
         }
     }
     fn evidence(self, n: State) -> Bool {
-        all g: Generation {
+        let now = entry(self.data, self.data.head);
+        n.deed != Crashed && n.deed != Overdue && (n.deed == Shut ==> now.stage == Claimed) &&
+            (n.deed == Told ==> (now.stage == Claimed && !now.fenced && now.claim == n.token)) && all g: Generation {
             let r = entry(self.data, g);
             let s = entry(n.data, g);
             (s.result != r.result) ==> (
@@ -194,13 +207,24 @@ impl State {
     fn restoring(self, n: State) -> Bool {
         let r = entry(self.data, self.data.head);
         let s = entry(n.data, self.data.head);
-        (s.fenced && (!r.fenced || (r.reconciled && !s.reconciled))) ==> n.data.authorized == -1
+        ((s.fenced && !r.fenced) ==> n.deed == Fenced) &&
+            (n.deed == Fenced ==> (n.data.authorized == -1 && s.fenced && !s.reconciled)) &&
+            ((r.reconciled && !s.reconciled) ==> n.deed == Fenced)
     }
     fn ending(self, n: State) -> Bool {
         let r = entry(self.data, self.data.head);
         let s = entry(n.data, self.data.head);
         ((s.stage == Consumed && r.stage != Consumed) ==> (r.result != 0 && (!r.fenced || r.reconciled))) &&
-            ((self.data.compensation == NoneDue && n.data.compensation != NoneDue) ==> ended(r))
+            ((self.data.compensation == NoneDue && n.data.compensation != NoneDue) ==> (ended(r) && (n.data.compensation == Pending || r.fenced)))
+    }
+    fn compensating(self, n: State) -> Bool {
+        let d = self.data;
+        d.compensation != NoneDue ==> (n.data.compensation != NoneDue && n.data.head == d.head &&
+            n.data.authorized == d.authorized && entry(n.data, d.head) == entry(d, d.head))
+    }
+    fn deciding(self, n: State) -> Bool {
+        let d = self.data;
+        (n.data.authorized != d.authorized && n.data.authorized != -1) ==> (ended(entry(d, d.head)) && n.data.authorized == d.head + 1)
     }
     fn reissued() -> Temporal { possibly(fn(s: State) { s.data.b.source == Service && s.data.a.source == Person }) }
     fn sent_before() -> Temporal { possibly(fn(s: State) { s.data.head == 1 && s.data.b.stage == Waiting && s.data.a.result == 1 }) }
@@ -215,7 +239,7 @@ model external_work {
     next = State::next;
     invariants = [State::well_formed, State::earlier_ended];
     inductive = [State::well_formed, State::earlier_ended];
-    step_properties = [State::stable, State::claim_once, State::evidence, State::reissue, State::withdrawal, State::restoring, State::ending];
+    step_properties = [State::stable, State::claim_once, State::evidence, State::reissue, State::withdrawal, State::restoring, State::ending, State::compensating, State::deciding];
     deadlock = false;
 }
 model external_work_paths { ..external_work; properties = [State::reissued, State::sent_before, State::withdrawn, State::restored, State::compensated, State::consumed]; }
@@ -229,3 +253,11 @@ model forgotten_attempt { ..external_work; const FAULT = ForgottenAttempt; expec
 model kept_authorization { ..external_work; const FAULT = KeptAuthorization; expect = step_property(State::restoring); }
 model unchecked_result { ..external_work; const FAULT = UncheckedResult; expect = step_property(State::ending); }
 model early_compensation { ..external_work; const FAULT = EarlyCompensation; expect = step_property(State::ending); }
+model same_claim { ..external_work; const FAULT = SameClaim; expect = step_property(State::claim_once); }
+model foreign_token { ..external_work; const FAULT = ForeignToken; expect = step_property(State::evidence); }
+model crash_closes { ..external_work; const FAULT = CrashCloses; expect = step_property(State::evidence); }
+model old_decision { ..external_work; const FAULT = OldDecision; expect = step_property(State::evidence); }
+model kept_confirmation { ..external_work; const FAULT = KeptConfirmation; expect = step_property(State::restoring); }
+model late_reissue { ..external_work; const FAULT = LateReissue; expect = step_property(State::compensating); }
+model late_result { ..external_work; const FAULT = LateResult; expect = step_property(State::evidence); }
+model unasked_compensation { ..external_work; const FAULT = UnaskedCompensation; expect = step_property(State::ending); }

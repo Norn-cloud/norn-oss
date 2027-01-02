@@ -400,6 +400,13 @@ impl<E: SqlEngine> Writer<'_, E> {
         confirmed: Option<&Value>,
         fenced_at: Option<u64>,
     ) -> Result<(), CellError> {
+        if decision == ReconciliationDecision::NotDispatched {
+            return Err(CellError::OutboxLedgerRefused {
+                command_id: command_id.to_owned(),
+                generation,
+                refusal: OutboxLedgerRefusal::QueueChanged,
+            });
+        }
         let mut payload = None;
         if let ReconciliationDecision::ConfirmedOutcome { ok, outcome_digest } = decision {
             if let Some(o) = confirmed {

@@ -612,7 +612,7 @@ impl CellActor {
                     (scope, failed_wakes),
                     &http_req,
                     asked_by.as_ref(),
-                    now,
+                    now_ms(),
                     is_mutating,
                     (live.as_deref(), guard),
                 )

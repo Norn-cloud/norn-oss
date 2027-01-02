@@ -21,6 +21,7 @@ const OUTCOMES: [&str; 4] = ["succeeded", "failed", "timed_out", "unknown"];
 const KEEPER: usize = 2;
 const KEPT: usize = 6;
 const SECOND: usize = 7;
+const UNKEPT: usize = 9;
 const COMMANDS: &str = "/payload/extensions/norn.v2~11.0.0/action";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,17 +93,20 @@ struct World {
     lanes: [VecDeque<Work>; 2],
 }
 
-fn actors() -> [LocalActor; 8] {
+fn actors() -> [LocalActor; 10] {
     let person = |name: &str, roles: &[&str]| {
         LocalActor::new(
             format!("user:{name}"),
             roles.iter().map(|role| (*role).to_owned()).collect(),
         )
+        .attested()
     };
     let service = |name: &str, role: &str| LocalActor {
         actor_kind: ActorKind::Service,
+        responsible: Some("user:issuer".to_owned()),
         ..LocalActor::new(format!("service:{name}"), vec![role.to_owned()])
             .with_auth_method("api_key")
+            .attested()
     };
     [
         service("mail", "mail_worker"),
@@ -119,12 +123,20 @@ fn actors() -> [LocalActor; 8] {
             ..service("kept", "mail_worker")
         },
         person("second", &["keeper"]),
+        LocalActor {
+            verified: false,
+            ..person("keeper", &["keeper"])
+        },
+        LocalActor {
+            responsible: None,
+            ..service("unkept", "mail_worker")
+        },
     ]
 }
 
 const fn permitted(who: usize, lane: usize, order: Order) -> bool {
     match order {
-        Order::Claim | Order::Report => who == lane || (who == KEPT && lane == 0),
+        Order::Claim | Order::Report => who == lane || (matches!(who, KEPT | UNKEPT) && lane == 0),
         Order::List | Order::Settle => (who == KEEPER || who == SECOND) && lane == 0,
     }
 }
@@ -356,11 +368,19 @@ impl World {
             .clone();
         let listed = self.listed()?;
         let first = listed.first();
-        let body = json!({
+        let mut body = json!({
             "operationKey": first.map_or_else(|| json!("none"), |work| work["operationKey"].clone()),
             "generation": first.map_or_else(|| json!(0), |work| work["generation"].clone()),
-            "decision": decision, "note": "checked with the provider"
+            "revision": "earlier", "decision": decision, "note": "checked with the provider"
         });
+        if let Some(work) = first {
+            let before = self.runtime.head_commit_seq();
+            let (status, told) = self.send(by, &path, &body.to_string())?;
+            let code = json!("external.work_changed");
+            assert_eq!((status, &told["code"]), (409, &code), "{told}");
+            assert_eq!(self.runtime.head_commit_seq(), before);
+            body["revision"] = work["revision"].clone();
+        }
         let (status, told) = self.send(by, &path, &body.to_string())?;
         self.close_expired(0);
         let Some(work) = self.lanes[0].front_mut() else {
@@ -422,7 +442,9 @@ impl World {
                     let path = format!("/v1/connectors/{}/work{}", CONNECTORS[lane], order.path());
                     let body = if order == Order::List { "" } else { "{}" };
                     let (status, told) = self.send(by, &path, body)?;
-                    let wanted = if permitted(who, lane, order) {
+                    let wanted = if (who, lane, order) == (UNKEPT, 0, Order::Claim) {
+                        (false, 403, json!("external.no_responsible_person"))
+                    } else if permitted(who, lane, order) {
                         (body.is_empty(), 400, json!("request.invalid"))
                     } else {
                         (false, 403, json!("authz.denied"))
@@ -470,7 +492,7 @@ fn step(tc: &hegel::TestCase) -> Step {
             }
         }
         _ => Step::Ask {
-            who: tc.draw(crate::ints(0_usize, 7)),
+            who: tc.draw(crate::ints(0_usize, 9)),
             lane: tc.draw(crate::ints(0_usize, 1)),
             order: tc.draw(gs::sampled_from(Order::ALL.to_vec())),
             choice: 0,

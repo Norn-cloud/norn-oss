@@ -15,6 +15,7 @@ use norn_cell::external_work::{
 use norn_cell::test_door::{TestCommit as _, with_earlier_queues};
 use norn_cell::{CellError, CommitBatch, EffectRow, HostStore, Model, OutboxCommand, StoreOptions};
 use norn_ir::RuntimeValue;
+use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use serde_json::json;
 
 use super::common::{export_all, restore_with_source_identity};
@@ -34,8 +35,12 @@ const OUTCOMES: [ReportedOutcome; 4] = [
     ReportedOutcome::Unknown,
 ];
 
-fn responsible(service: &str) -> Option<&'static str> {
-    (service == KEPT_BY_KEEPER).then_some("keeper")
+fn responsible(service: &str) -> &'static str {
+    if service == KEPT_BY_KEEPER {
+        "keeper"
+    } else {
+        "issuer"
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,9 +108,18 @@ struct Job {
     place: Place,
     past: Vec<Round>,
     round: Round,
+    changes: u64,
+    seen: Option<(u64, String)>,
 }
 
 impl Job {
+    fn fence(&mut self) {
+        if !self.round.fenced {
+            self.changes = self.changes.saturating_add(1);
+        }
+        self.round.fenced = true;
+    }
+
     fn generation(&self) -> u64 {
         u64::try_from(self.past.len()).unwrap_or(u64::MAX)
     }
@@ -128,9 +142,10 @@ impl Job {
 
     fn claimed_by(&self, actor: &str) -> bool {
         self.rounds().any(|round| {
-            round.claim.as_ref().is_some_and(|claim| {
-                claim.service == actor || responsible(claim.service) == Some(actor)
-            })
+            round
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.service == actor || responsible(claim.service) == actor)
         })
     }
 
@@ -260,7 +275,7 @@ fn said(mark: u64) -> Outcome<RuntimeValue> {
 fn settled(result: Result<SettleAnswer, CellError>) -> Result<bool, Box<dyn std::error::Error>> {
     match result {
         Ok(SettleAnswer::Settled { .. }) => Ok(true),
-        Ok(SettleAnswer::Unknown)
+        Ok(SettleAnswer::Unknown | SettleAnswer::Changed)
         | Err(CellError::OutboxLedgerRefused { .. } | CellError::ComputeRefused(_)) => Ok(false),
         Err(error) => Err(error.into()),
     }
@@ -340,6 +355,8 @@ impl Desk {
             place: Place::Open,
             past: Vec::new(),
             round: Round::new(),
+            changes: 0,
+            seen: None,
         });
         Ok(())
     }
@@ -403,6 +420,7 @@ impl Desk {
                 };
                 assert_eq!(claim.name, RuntimeValue::from(job.id.as_str()));
                 assert_eq!(claim.expires_at, now.saturating_add(lease));
+                job.changes = job.changes.saturating_add(1);
                 job.round.work = Work::Running;
                 job.round.claim = Some(Claimed {
                     token: claim.token,
@@ -483,16 +501,21 @@ impl Desk {
                 }
             );
             known.report = Some((outcome, mark, now));
+            held.changes = held.changes.saturating_add(1);
             match outcome {
                 ReportedOutcome::Succeeded | ReportedOutcome::Failed => held.place = Place::Gone,
                 ReportedOutcome::TimedOut | ReportedOutcome::Unknown => known.work = Work::Ended,
             }
         } else {
             let differs = known.report.is_some();
-            let first = known.evidence.is_none();
-            if first {
+            let done = ReportedOutcome::Succeeded;
+            let news = known
+                .evidence
+                .is_none_or(|kept| outcome == done && kept != done);
+            if news {
                 known.evidence = Some(outcome);
                 known.after_reissue = !current;
+                held.changes = held.changes.saturating_add(1);
                 self.expire(connector);
             }
             let expected = if differs {
@@ -508,7 +531,7 @@ impl Desk {
     fn settle(
         &mut self,
         index: usize,
-        back: u64,
+        (back, as_seen_before): (u64, bool),
         actor: &'static str,
         decision: &Settlement,
     ) -> Outcome<()> {
@@ -528,12 +551,28 @@ impl Desk {
         let before = entries
             .iter()
             .filter(|entry| (entry.stage == ExternalStage::NotServed) == job.earlier);
-        let Some(operation_key) = place
+        let Some((operation_key, listed)) = place
             .and_then(|place| before.clone().nth(place))
-            .map(|entry| entry.operation_key.clone())
+            .map(|entry| (entry.operation_key.clone(), entry.revision.clone()))
         else {
             return Ok(());
         };
+        let withdrawn = self.store.reconcile_outbox(
+            SCOPE,
+            self.now,
+            &job.id,
+            generation,
+            ReconciliationDecision::NotDispatched,
+            None,
+        );
+        assert!(withdrawn.is_err(), "{} left by another way", job.id);
+        let now_seen = (job.changes, listed.clone());
+        let (changes, revision) = job
+            .seen
+            .clone()
+            .filter(|_| as_seen_before)
+            .unwrap_or_else(|| now_seen.clone());
+        assert!(changes == job.changes || revision != listed, "{}", job.id);
         let taken = settled(self.store.settle_external(
             SCOPE,
             self.now,
@@ -541,16 +580,26 @@ impl Desk {
                 connector,
                 operation_key: &operation_key,
                 generation,
+                revision: &revision,
                 actor,
                 decision,
                 note: "checked with the other side",
             },
         ))?;
+        let Some(job) = self.jobs.get_mut(index) else {
+            return Ok(());
+        };
+        job.seen = Some(now_seen);
+        if revision != listed {
+            assert!(!taken, "{decision:?} by {actor} on an earlier listing");
+            return Ok(());
+        }
         self.expire(connector);
-        let expected = self
-            .jobs
-            .get_mut(index)
-            .is_some_and(|job| job.settle(generation, actor, decision));
+        let expected = self.jobs.get_mut(index).is_some_and(|job| {
+            let fits = job.settle(generation, actor, decision);
+            job.changes = job.changes.saturating_add(u64::from(fits));
+            fits
+        });
         assert_eq!(taken, expected, "{decision:?} by {actor} at {generation}");
         Ok(())
     }
@@ -560,7 +609,7 @@ impl Desk {
         let mut expected = 0_u64;
         for job in &mut self.jobs {
             if job.place == Place::Open && !job.earlier {
-                job.round.fenced = true;
+                job.fence();
                 expected = expected.saturating_add(1);
             }
         }
@@ -648,7 +697,7 @@ impl Desk {
         );
         for job in &mut self.jobs {
             if job.place == Place::Open {
-                job.round.fenced = true;
+                job.fence();
             }
         }
         Ok(())
@@ -763,7 +812,7 @@ fn history(tc: &TestCase) -> Outcome<()> {
             12..=15 => {
                 let decision = decision(tc, mark)?;
                 let back = u64::from(draw(tc, 0_u8..4) == 0);
-                desk.settle(job, back, service, &decision)?;
+                desk.settle(job, (back, draw(tc, 0_u8..3) == 0), service, &decision)?;
             }
             16 | 17 => desk.now = desk.now.saturating_add(draw(tc, 1_u64..60)),
             18 if draw(tc, 0_u8..2) == 0 => desk.fence()?,

@@ -64,19 +64,50 @@ impl<E: SqlEngine> Writer<'_, E> {
             params![self.commit_seq_sql()?, command.command_id],
         )?;
         self.conn.execute(
-            &format!("INSERT INTO \"{WORK}\" (\"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"position\") VALUES (?1,?2,?3,?4,?5,?6)"),
+            &format!("INSERT INTO \"{WORK}\" (\"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"position\",\"changed_commit\") VALUES (?1,?2,?3,?4,?5,?6,?7)"),
             params![
                 command.command_id,
                 to_i64(command.generation, "generation")?,
                 operation_text(self.conn, &command.command_id)?,
                 connector,
                 text("name").map(ToOwned::to_owned),
-                position
+                position,
+                self.commit_seq_sql()?
             ],
         )
     }
 
     pub(crate) fn apply_external(&self, change: &ExternalChange) -> Result<(), CellError> {
+        self.change_external(change)?;
+        match change {
+            ExternalChange::Claim {
+                command_id,
+                generation,
+                ..
+            }
+            | ExternalChange::Report {
+                command_id,
+                generation,
+                ..
+            }
+            | ExternalChange::KeepEvidence {
+                command_id,
+                generation,
+                ..
+            }
+            | ExternalChange::Settle {
+                command_id,
+                generation,
+                ..
+            } => self.conn.execute(
+                &format!("UPDATE \"{WORK}\" SET \"changed_commit\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3"),
+                params![self.commit_seq_sql()?, command_id, to_i64(*generation, "generation")?],
+            ),
+            ExternalChange::Expire { .. } | ExternalChange::FenceAll { .. } => Ok(()),
+        }
+    }
+
+    fn change_external(&self, change: &ExternalChange) -> Result<(), CellError> {
         match change {
             ExternalChange::Claim {
                 command_id,
@@ -90,7 +121,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 expires_at,
             } => self.claim_external(
                 (command_id, *generation),
-                (connector, service, responsible.as_ref()),
+                (connector, service, responsible),
                 (request, nonce, token),
                 *expires_at,
             ),
@@ -127,7 +158,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 value,
             } => {
                 let row = self.owned(command_id, *generation, service)?;
-                if row.evidence.is_some() {
+                if !row.learns_from(*outcome) {
                     return Err(refuse("external.evidence_kept"));
                 }
                 self.keep(&row, "evidence", *outcome, value)?;
@@ -144,6 +175,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 decision,
                 note,
                 fenced_at,
+                ..
             } => {
                 if note.trim().is_empty() || note.len() > MAX_NOTE_BYTES {
                     return Err(refuse("external.settlement_note"));
@@ -254,7 +286,7 @@ impl<E: SqlEngine> Writer<'_, E> {
     fn claim_external(
         &self,
         (command_id, generation): (&str, u64),
-        (connector, service, responsible): (&str, &str, Option<&String>),
+        (connector, service, responsible): (&str, &str, &str),
         (request, nonce, token): (&str, &str, &str),
         expires_at: u64,
     ) -> Result<(), CellError> {
@@ -290,8 +322,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 commit_seq: self.commit_seq,
             },
         )?;
-        let reason = canonical_json(&reason)?;
-        self.set_work(row, "closed", &SqlValue::Text(reason))
+        self.set_work(row, "closed", &SqlValue::from(&1_i64))
     }
 
     fn report_external(
