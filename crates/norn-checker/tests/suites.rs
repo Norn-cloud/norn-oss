@@ -10,6 +10,7 @@ mod carried_markings;
 mod checker_fixture;
 mod code_registry;
 mod concept_ownership;
+mod conservation_balance;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 mod core_units;

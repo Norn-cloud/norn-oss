@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use norn_cell::lake_store::manifest::{ReaderPinRegistry, StreamingSha256, sha256_hex};
+use norn_cell::search::Ready;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -990,10 +991,24 @@ impl BlockKey {
             digest: digest.into(),
         }
     }
+
+    pub(crate) fn part(object: &str, digest: &str, part: &str) -> Self {
+        Self {
+            object: object.into(),
+            range: None,
+            digest: format!("{digest}:{part}").into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Held {
+    Bytes(Arc<[u8]>),
+    Ready(Ready),
 }
 
 struct CachedBytes {
-    bytes: Arc<[u8]>,
+    held: Held,
     size: u64,
     last_access: u64,
 }
@@ -1008,16 +1023,16 @@ struct ByteCacheInner {
 }
 
 impl ByteCacheInner {
-    fn remove(&mut self, key: &BlockKey, retired: &mut Vec<Arc<[u8]>>) {
+    fn remove(&mut self, key: &BlockKey, retired: &mut Vec<Held>) {
         if let Some(entry) = self.entries.remove(key) {
-            retired.push(entry.bytes);
+            retired.push(entry.held);
             self.lru.remove(&entry.last_access);
             self.stats.cached_bytes = self.stats.cached_bytes.saturating_sub(entry.size);
             self.stats.entry_count = self.stats.entry_count.saturating_sub(1);
         }
     }
 
-    fn evict(&mut self, retired: &mut Vec<Arc<[u8]>>) -> bool {
+    fn evict(&mut self, retired: &mut Vec<Held>) -> bool {
         let Some((_, key)) = self.lru.pop_first() else {
             return false;
         };
@@ -1026,7 +1041,7 @@ impl ByteCacheInner {
         true
     }
 
-    fn lookup(&mut self, key: &BlockKey, tick: u64) -> Option<Arc<[u8]>> {
+    fn lookup(&mut self, key: &BlockKey, tick: u64) -> Option<Held> {
         let Some(entry) = self.entries.get_mut(key) else {
             self.stats.misses = self.stats.misses.saturating_add(1);
             return None;
@@ -1035,7 +1050,7 @@ impl ByteCacheInner {
             self.lru.insert(tick, owned);
         }
         entry.last_access = tick;
-        Some(Arc::clone(&entry.bytes))
+        Some(entry.held.clone())
     }
 }
 
@@ -1062,7 +1077,7 @@ impl TenantCache {
         Some(result)
     }
 
-    fn evict_lru(&mut self, retired: &mut Vec<Arc<[u8]>>) -> bool {
+    fn evict_lru(&mut self, retired: &mut Vec<Held>) -> bool {
         let Some(victim) = self
             .actors
             .iter()
@@ -1082,7 +1097,7 @@ impl TenantCache {
         entry: CachedBytes,
         limit: u64,
         available: u64,
-        retired: &mut Vec<Arc<[u8]>>,
+        retired: &mut Vec<Held>,
     ) {
         self.update(scope, |actor| {
             actor.remove(&key, retired);
@@ -1092,7 +1107,7 @@ impl TenantCache {
         });
         while self.bytes > available.saturating_sub(entry.size) {
             if !self.evict_lru(retired) {
-                retired.push(entry.bytes);
+                retired.push(entry.held);
                 return;
             }
         }
@@ -1113,7 +1128,7 @@ struct CachePool {
 }
 
 impl CachePool {
-    fn reclaim(&mut self, budget: u64, share: u64, retired: &mut Vec<Arc<[u8]>>) {
+    fn reclaim(&mut self, budget: u64, share: u64, retired: &mut Vec<Held>) {
         while self.bytes > budget {
             let Some(donor) = self
                 .tenants
@@ -1315,15 +1330,29 @@ impl DisposableByteCache {
         self.read_with_digest(key, sha256_hex)
     }
 
+    pub(crate) fn ready(&self, key: &BlockKey) -> Option<Ready> {
+        let Held::Ready(value) = self.look_up(key)? else {
+            return None;
+        };
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(value)
+    }
+
+    fn look_up(&self, key: &BlockKey) -> Option<Held> {
+        self.with_tenant(|tenant| {
+            tenant.tick = tenant.tick.saturating_add(1);
+            tenant.actors.get_mut(&self.actor)?.lookup(key, tenant.tick)
+        })?
+    }
+
     fn read_with_digest(
         &self,
         key: &BlockKey,
         digest: impl FnOnce(&[u8]) -> String,
     ) -> Option<Arc<[u8]>> {
-        let bytes = self.with_tenant(|tenant| {
-            tenant.tick = tenant.tick.saturating_add(1);
-            tenant.actors.get_mut(&self.actor)?.lookup(key, tenant.tick)
-        })??;
+        let Held::Bytes(bytes) = self.look_up(key)? else {
+            return None;
+        };
         if digest(&bytes) == key.digest.as_ref() {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Some(bytes);
@@ -1331,11 +1360,9 @@ impl DisposableByteCache {
         let mut retired = Vec::new();
         self.with_tenant(|tenant| {
             tenant.update(&self.actor, |actor| {
-                if actor
-                    .entries
-                    .get(key)
-                    .is_some_and(|entry| Arc::ptr_eq(&bytes, &entry.bytes))
-                {
+                if actor.entries.get(key).is_some_and(
+                    |entry| matches!(&entry.held, Held::Bytes(held) if Arc::ptr_eq(&bytes, held)),
+                ) {
                     actor.remove(key, &mut retired);
                 }
                 actor.stats.corrupt_rejections = actor.stats.corrupt_rejections.saturating_add(1);
@@ -1353,6 +1380,14 @@ impl DisposableByteCache {
     }
 
     pub(crate) fn insert(&self, key: BlockKey, bytes: Arc<[u8]>) {
+        self.keep(key, bytes.len(), Held::Bytes(bytes));
+    }
+
+    pub(crate) fn insert_ready(&self, key: BlockKey, bytes: usize, value: Ready) {
+        self.keep(key, bytes, Held::Ready(value));
+    }
+
+    fn keep(&self, key: BlockKey, bytes: usize, held: Held) {
         let size = [
             self.tenant.0.len(),
             self.tenant.1.len(),
@@ -1360,7 +1395,7 @@ impl DisposableByteCache {
             self.actor.sub_scope.len(),
             key.object.len(),
             key.digest.len(),
-            bytes.len(),
+            bytes,
         ]
         .into_iter()
         .fold(ENTRY_OVERHEAD, |acc, n| {
@@ -1398,7 +1433,7 @@ impl DisposableByteCache {
         }
         tenant.tick = tenant.tick.saturating_add(1);
         let entry = CachedBytes {
-            bytes,
+            held,
             size,
             last_access: tenant.tick,
         };
