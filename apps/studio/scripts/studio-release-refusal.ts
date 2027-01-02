@@ -4,6 +4,8 @@ import type { Preview } from "./studio-store.ts"
 
 export class DefinitionsBusy extends Error {}
 export class DefinitionsTooLarge extends Error {}
+export class DefinitionsNeedApproval extends Error {}
+export class ChangeUnknown extends Error {}
 
 export function cellRefusal(data: Readonly<Record<string,unknown>>, reviewed: boolean) {
   if (data.code === "defs.live_data_refused")
@@ -14,6 +16,14 @@ export function cellRefusal(data: Readonly<Record<string,unknown>>, reviewed: bo
     return Error("The installed definitions, records or access changed. Review the draft again.")
   if (data.code === "defs.busy")
     return new DefinitionsBusy("A definition change is still being checked. Try again in a moment. Your draft is saved.")
+  if (data.code === "defs.needs_approval")
+    return new DefinitionsNeedApproval("A second person must approve this release.")
+  if (data.code === "defs.change_unknown")
+    return new ChangeUnknown("This change is no longer waiting. Reload the releases.")
+  if (data.code === "defs.needs_fresh_review")
+    return Error("Records, access or definitions changed after the review. Nothing was published. Check the change again.")
+  if (data.code === "defs.approver_not_independent")
+    return Error("Someone else who could already publish before this was proposed must approve it.")
   if (data.code === "defs.set_too_large")
     return new DefinitionsTooLarge("This change would make the workspace's definitions too large. Make the change smaller and review it again. Your draft is saved.")
   if (reviewed)

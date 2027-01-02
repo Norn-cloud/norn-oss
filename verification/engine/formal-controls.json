@@ -3423,16 +3423,16 @@
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "if !marks_node(marked, asked[at])",
-      "after": "if false && !marks_node(marked, asked[at])"
+      "before": "Some(node) if marks_node(marked, *node) => {}",
+      "after": "Some(_node) => {}"
     },
     {
       "name": "edge-skipped",
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "if marks_node(marked, target) && !marks_node(marked, source)",
-      "after": "if marks_node(marked, source) && !marks_node(marked, target)"
+      "before": "!marks_node(marked, edge.0) || marks_node(marked, edge.1)",
+      "after": "!marks_node(marked, edge.1) || marks_node(marked, edge.0)"
     },
     {
       "name": "partial-source-accepted",

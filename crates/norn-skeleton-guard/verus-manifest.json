@@ -1,8 +1,8 @@
 {
   "_comment": "Authoritative 1-to-1 manifest of all inline Verus proof modules verified by nightly (verus-proofs) and enforced by norn-skeleton-guard (verus-manifest).",
   "modules": [
-    "crates/norn-api/src/fork_access_core.rs",
     "crates/norn-api/src/auth_lease_core.rs",
+    "crates/norn-api/src/fork_access_core.rs",
     "crates/norn-api/src/live/budget_core.rs",
     "crates/norn-api/src/live/frames_core.rs",
     "crates/norn-api/src/pack_registry/eviction.rs",

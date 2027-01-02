@@ -1,18 +1,4 @@
 {
-  "crates/norn-api/src/fork_access_core.rs": {
-    "@specification": "4bf3fd02c6579ef8bb48e4b14bcb0d114b728ffbbc762a7edce715b3ce604b45",
-    "marks_node": "r => ensures r == marked_at(marks@, node)",
-    "proof:a_path_stays_marked": "proof fn a_path_stays_marked(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>, path: Seq<usize>,\n    )\n        requires closes(asked, edges, marked, whole), walks(edges, path), asked.contains(path[0]),\n        ensures marked_at(marked, path.last()),\n        decreases path.len()",
-    "proof:a_whole_current_source_is_usable": "proof fn a_whole_current_source_is_usable(used: Use, cleared: bool, changed: bool)\n        ensures usable_spec(Source { sight: Sight::Whole, used, cleared, changed, behind: false }) is Usable,",
-    "proof:deleted_records_never_feed_a_joint_answer": "proof fn deleted_records_never_feed_a_joint_answer(source: Source)\n        requires source.behind, source.used is Together || source.changed,\n        ensures !(usable_spec(source) is Usable),",
-    "proof:every_feeding_type_is_whole": "proof fn every_feeding_type_is_whole(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>,\n    )\n        requires closes(asked, edges, marked, whole),\n        ensures forall|node: usize| #[trigger] feeds(asked, edges, node) ==> marked_at(whole, node),",
-    "proof:hidden_changes_never_change_a_refusal": "proof fn hidden_changes_never_change_a_refusal(one: Source, other: Source)\n        requires\n            one.sight == other.sight, one.used == other.used, one.cleared == other.cleared,\n            one.changed == other.changed, !(one.sight is Whole),\n        ensures usable_spec(one) == usable_spec(other),",
-    "proof:neither_side_can_add_access": "proof fn neither_side_can_add_access(sides: Sides)\n        ensures releases_spec(sides) ==> sides.main && sides.candidate && sides.bound && !sides.uncovered,",
-    "proof:partial_sight_never_reads_together": "proof fn partial_sight_never_reads_together(source: Source)\n        requires !(source.sight is Whole), source.used is Together || source.changed || !source.cleared,\n        ensures usable_spec(source) is Refused,",
-    "releases": "r => ensures r == releases_spec(sides)",
-    "sources_are_whole": "r => ensures\n    r == closes(asked@, edges@, marked@, whole@),\n    r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),",
-    "usable": "r => ensures r == usable_spec(source)"
-  },
   "crates/norn-api/src/auth_lease_core.rs": {
     "@specification": "6acbdd0c104e38b048d6b873fbf24a31244a459429cfb46f5dbf510028bebf9b",
     "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> ended(iat, r),\n    forall|issued: u64| #[trigger] ended(issued, previous) ==> ended(issued, r),\n    forall|issued: u64| #[trigger] ended(issued, r)\n        ==> ended(issued, previous) || issued <= at + 30,",
@@ -24,6 +10,20 @@
     "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
     "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
     "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),\n    r matches Some(window) ==> window.issued_spec() == iat,"
+  },
+  "crates/norn-api/src/fork_access_core.rs": {
+    "@specification": "aef2cd68d95946f91f099a6cf02e66075a91dbcf614b87961f2c1206a79f0fbe",
+    "marks_node": "r => ensures r == marked_at(marks@, node)",
+    "proof:a_path_stays_marked": "proof fn a_path_stays_marked(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>, path: Seq<usize>,\n    )\n        requires closes(asked, edges, marked, whole), walks(edges, path), asked.contains(path[0]),\n        ensures marked_at(marked, path.last()),\n        decreases path.len()",
+    "proof:a_whole_current_source_is_usable": "proof fn a_whole_current_source_is_usable(used: Use, cleared: bool, changed: bool)\n        ensures usable_spec(Source { sight: Sight::Whole, used, cleared, changed, behind: false }) is Usable,",
+    "proof:deleted_records_never_feed_a_joint_answer": "proof fn deleted_records_never_feed_a_joint_answer(source: Source)\n        requires source.behind, source.used is Together || source.changed,\n        ensures !(usable_spec(source) is Usable),",
+    "proof:every_feeding_type_is_whole": "proof fn every_feeding_type_is_whole(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>,\n    )\n        requires closes(asked, edges, marked, whole),\n        ensures forall|node: usize| #[trigger] feeds(asked, edges, node) ==> marked_at(whole, node),",
+    "proof:hidden_changes_never_change_a_refusal": "proof fn hidden_changes_never_change_a_refusal(one: Source, other: Source)\n        requires\n            one.sight == other.sight, one.used == other.used, one.cleared == other.cleared,\n            one.changed == other.changed, !(one.sight is Whole),\n        ensures usable_spec(one) == usable_spec(other),",
+    "proof:neither_side_can_add_access": "proof fn neither_side_can_add_access(sides: Sides)\n        ensures releases_spec(sides) ==> sides.main && sides.candidate && sides.bound && !sides.uncovered,",
+    "proof:partial_sight_never_reads_together": "proof fn partial_sight_never_reads_together(source: Source)\n        requires !(source.sight is Whole), source.used is Together || source.changed || !source.cleared,\n        ensures usable_spec(source) is Refused,",
+    "releases": "r => ensures r == releases_spec(sides)",
+    "sources_are_whole": "r => ensures\n    r == closes(asked@, edges@, marked@, whole@),\n    r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),",
+    "usable": "r => ensures r == usable_spec(source)"
   },
   "crates/norn-api/src/live/budget_core.rs": {
     "@specification": "15cf9bd5821b49866b30314271cbadd8cdd553c40dfc67ac46df6995b8aea570",

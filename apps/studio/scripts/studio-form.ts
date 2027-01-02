@@ -58,7 +58,7 @@ export function form(panel: StudioPanel) {
   }
   function action(id: string, label: string, handler: Submit, tone: Control["tone"] = "primary") {
     if (handlers.has(id)) throw Error("Duplicate editor command.")
-    if (panel.stale && !["discard","export","rebase"].includes(id)) return
+    if (panel.stale && !["discard","export","rebase","renew","finish","approve","withdraw"].includes(id)) return
     handlers.set(id,handler)
     panel.controls.push({id,label,tone})
   }

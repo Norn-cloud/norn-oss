@@ -7,6 +7,12 @@ use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+pub(crate) struct Called {
+    pub(crate) binding: String,
+    pub(crate) object_type: String,
+    pub(crate) posts_quantity: bool,
+}
+
 pub const MAX_ACTION_BODY_BYTES: usize = 260 * 1024;
 pub const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
 pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;

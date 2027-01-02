@@ -1,9 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "checks over synthetic definitions"
-)]
+#![allow(missing_docs, reason = "checks over synthetic definitions")]
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,34 +11,64 @@ use norn_cell::engine::NativeEngine;
 use norn_cell::{FactWriteRow, StoreOptions};
 use serde_json::{Value, json};
 
-use crate::carried_markings::{EXTENSION, Failure, VAULT, filled, kept, opened, view};
+use crate::carried_markings::{Failure, VAULT, filled, kept, opened, view};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::later_markings::installed_as_given;
 use crate::query_support::governed::commit_owned;
 
 const WORLD: &str = "0123456789abcdef0123456789abcdef";
 const LIST: &str = "/v1/objects/treasury.Vault";
+const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
+static NOTHING: Value = Value::Null;
+
+fn part<'v>(value: &'v Value, path: &str) -> &'v Value {
+    value.pointer(path).unwrap_or(&NOTHING)
+}
+
+fn put(value: &mut Value, path: &str, next: Value) -> Result<(), Failure> {
+    let (holder, name) = path.rsplit_once('/').ok_or("no path")?;
+    match value
+        .pointer_mut(holder)
+        .ok_or_else(|| format!("no {holder}"))?
+    {
+        Value::Object(members) => drop(members.insert(name.to_owned(), next)),
+        Value::Array(items) => {
+            *items.get_mut(name.parse::<usize>()?).ok_or("no item")? = next;
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            return Err(format!("{holder} holds nothing").into());
+        }
+    }
+    Ok(())
+}
+
+fn nth(documents: &mut [Value], index: usize) -> Result<&mut Value, Failure> {
+    Ok(documents.get_mut(index).ok_or("no such document")?)
+}
 
 fn documents() -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
-    documents[2]["payload"]["extensions"][EXTENSION]["views"] = json!([
+    let views = json!([
         view("treasury.all", &["label", "balance"]),
         view("treasury.labels", &["label"]),
     ]);
+    put(nth(&mut documents, 2)?, &format!("{SLOT}/views"), views)?;
     Ok(documents)
 }
 
-fn opened_up(mut documents: Vec<Value>) -> Vec<Value> {
-    everyone(&mut documents, &["operator", "auditor", "visitor"]);
-    documents
+fn opened_up(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
+    everyone(&mut documents, &["operator", "auditor", "visitor"])?;
+    Ok(documents)
 }
 
-fn everyone(documents: &mut [Value], roles: &[&str]) {
+fn everyone(documents: &mut [Value], roles: &[&str]) -> Result<(), Failure> {
+    let policy = nth(documents, 4)?;
     for rule in 0..4 {
-        documents[4]["payload"]["rules"][rule]["allOf"][0]["role"]["anyOf"] = json!(roles);
+        let held = format!("/payload/rules/{rule}/allOf/0/role/anyOf");
+        put(policy, &held, json!(roles))?;
     }
-    documents[4]["payload"]["extensions"][EXTENSION]["access"]["roles"] = json!(roles);
+    put(policy, &format!("{SLOT}/access/roles"), json!(roles))
 }
 
 fn vault(id: &str, label: &str, balance: i64) -> FactWriteRow {
@@ -154,9 +180,7 @@ fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Fa
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("main.sqlite");
     let copied = directory.path().join("fork.sqlite");
-    let documents: Vec<Value> = serde_json::from_str(include_str!(
-        "../../norn-cell-rivet/tests/fixtures/hosted_fork.json"
-    ))?;
+    let documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/hosted_fork.json"))?;
     let order = put_row(
         "bench.Order",
         "o2",
@@ -179,9 +203,8 @@ fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Fa
         ("GET", format!("{orders}/f1"), Value::Null),
         ("GET", orders.to_owned(), Value::Null),
     ];
-    norn_testkit::finite::check_oracle(0..steps.len(), |step| -> Result<(), Failure> {
-        let (method, path, body) = &steps[step];
-        let request = asked(method, path, "", body);
+    norn_testkit::finite::check_oracle(steps, |(method, path, body)| -> Result<(), Failure> {
+        let request = asked(method, &path, "", &body);
         let (status, told) = through(&main, &fork, "member+clerk", &request);
         assert_eq!(status, 200, "{method} {path}: {told}");
         let (status, told) = through(&main, &fork, "visitor", &request);
@@ -208,19 +231,20 @@ fn named(order: &Value, name: &str) -> Result<Value, Failure> {
 }
 
 fn with_hidden(installed: &mut Vec<Value>) -> Result<(), Failure> {
-    let hidden = named(&installed[0], "Hidden")?;
+    let hidden = named(nth(installed, 0)?, "Hidden")?;
     installed.push(hidden);
     let desk = installed
         .iter_mut()
-        .find(|document| document["artifactId"] == "bench.desk.policy")
+        .find(|document| part(document, "/artifactId") == "bench.desk.policy")
         .ok_or("no desk policy")?;
-    desk["payload"]["extensions"][EXTENSION]["access"]["roles"] = json!(["clerk", "auditor"]);
-    let mut closed = desk["payload"]["rules"][2].clone();
-    closed["resourceType"] = json!("bench.Hidden");
-    closed["ruleId"] = json!("read_Hidden");
-    closed["allOf"][0]["role"]["anyOf"] = json!(["auditor"]);
-    desk["payload"]["rules"]
-        .as_array_mut()
+    let roles = json!(["clerk", "auditor"]);
+    put(desk, &format!("{SLOT}/access/roles"), roles)?;
+    let mut closed = part(desk, "/payload/rules/2").clone();
+    put(&mut closed, "/resourceType", json!("bench.Hidden"))?;
+    put(&mut closed, "/ruleId", json!("read_Hidden"))?;
+    put(&mut closed, "/allOf/0/role/anyOf", json!(["auditor"]))?;
+    desk.pointer_mut("/payload/rules")
+        .and_then(Value::as_array_mut)
         .ok_or("no rules")?
         .push(closed);
     Ok(())
@@ -234,12 +258,12 @@ fn a_ledger_posting_in_a_fork_needs_every_record_main_has() -> Result<(), Failur
         let directory = tempfile::tempdir()?;
         let stored = directory.path().join("main.sqlite");
         let copied = directory.path().join("fork.sqlite");
-        let mut documents: Vec<Value> = serde_json::from_str(include_str!(
-            "../../norn-cell-rivet/tests/fixtures/hosted_fork.json"
-        ))?;
+        let mut documents: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/hosted_fork.json"))?;
         with_hidden(&mut documents)?;
         if posts {
-            documents[2]["payload"]["extensions"][EXTENSION]["quantityEffects"] = posting.clone();
+            let effects = format!("{SLOT}/quantityEffects");
+            put(nth(&mut documents, 2)?, &effects, posting.clone())?;
         }
         let mut rows = vec![put_row(
             "bench.Order",
@@ -282,7 +306,7 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
         &writes(demo_scope().key(), time, rows),
     )?;
     forked(&stored, &copied)?;
-    installed_as_given(&copied, &opened_up(documents()?), 20)?;
+    installed_as_given(&copied, &opened_up(documents()?)?, 20)?;
     norn_testkit::finite::check_oracle(0..4_u8, |stage| -> Result<(), Failure> {
         match stage {
             1 => changed(&stored, 30, vec![vault("v1", "changed", 801)])?,
@@ -296,7 +320,7 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
             )?,
             3 => {
                 let mut closed = documents()?;
-                everyone(&mut closed, &["auditor"]);
+                everyone(&mut closed, &["auditor"])?;
                 installed_as_given(&stored, &closed, 50)?;
             }
             _ => {}
@@ -335,7 +359,7 @@ fn definitions_tried_in_a_fork_reach_main_once_and_only_when_applied() -> Result
 }
 
 fn promoted(lands: bool) -> Result<(), Failure> {
-    const FIXTURE: &str = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_fork.json");
+    const FIXTURE: &str = include_str!("fixtures/hosted_fork.json");
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("main.sqlite");
     let copied = directory.path().join("fork.sqlite");
@@ -346,15 +370,16 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     );
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     let mut installed: Vec<Value> = serde_json::from_str(FIXTURE)?;
-    let entity = installed[0].clone();
+    let entity = nth(&mut installed, 0)?.clone();
     let (draft, mut sample) = (named(&entity, "Draft")?, named(&entity, "Sample")?);
     let under = json!("bench.Hidden");
-    sample["payload"]["objectType"] =
-        json!({"extends": under, "name": "bench.Sample", "properties": []});
-    sample["payload"]["extensions"][EXTENSION]["object"] = json!({
+    let typed = json!({"extends": under, "name": "bench.Sample", "properties": []});
+    put(&mut sample, "/payload/objectType", typed)?;
+    let object = json!({
         "extends": under, "name": "bench.Sample", "properties": {},
         "scope": ["org", "environment"], "version": "1.0.0",
     });
+    put(&mut sample, &format!("{SLOT}/object"), object)?;
     with_hidden(&mut installed)?;
     filled(
         &stored,
@@ -367,16 +392,16 @@ fn promoted(lands: bool) -> Result<(), Failure> {
         serde_json::from_str(&FIXTURE.replace(r#"["clerk"]"#, r#"["clerk","visitor"]"#))?;
     let mut desk: Vec<Value> = wider
         .into_iter()
-        .filter(|document| document["artifactId"] == "bench.desk.policy")
+        .filter(|document| part(document, "/artifactId") == "bench.desk.policy")
         .collect();
-    let mut rules = desk[0]["payload"]["rules"].clone();
+    let mut rules = part(nth(&mut desk, 0)?, "/payload/rules").clone();
     for name in ["Hidden", "Draft", "Sample"] {
-        let mut rule = rules[2].clone();
-        rule["resourceType"] = json!(format!("bench.{name}"));
-        rule["ruleId"] = json!(format!("read_{name}"));
+        let mut rule = part(&rules, "/2").clone();
+        put(&mut rule, "/resourceType", json!(format!("bench.{name}")))?;
+        put(&mut rule, "/ruleId", json!(format!("read_{name}")))?;
         rules.as_array_mut().ok_or("no rules")?.push(rule);
     }
-    desk[0]["payload"]["rules"] = rules;
+    put(nth(&mut desk, 0)?, "/payload/rules", rules)?;
     desk.extend([draft, sample]);
     let list = |name: &str| {
         asked(
@@ -413,7 +438,7 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     assert_eq!(in_fork("member+clerk", &planning).0, 403);
     let (status, planned) = in_fork("admin+clerk", &planning);
     assert_eq!(status, 200, "{planned}");
-    let body = json!({"artifacts": desk, "expectedVersion": planned["baseVersion"]});
+    let body = json!({"artifacts": desk, "expectedVersion": part(&planned, "/baseVersion")});
     let (status, tried) = in_fork("admin+clerk", &asked("POST", apply, "", &body));
     assert_eq!(status, 200, "{tried}");
     assert_eq!(in_fork("visitor", &order).0, 403);
@@ -462,7 +487,10 @@ fn promoted(lands: bool) -> Result<(), Failure> {
         &Value::Null,
     );
     let (status, told) = in_fork("visitor", &probe);
-    assert_eq!((status, &told["code"]), (403, &json!("fork.not_permitted")));
+    assert_eq!(
+        (status, part(&told, "/code")),
+        (403, &json!("fork.not_permitted"))
+    );
     let reviewed = main.review_fork(&proposal, Some(&owner), "p1", &frozen);
     assert_eq!(reviewed.status, 200, "{}", reviewed.body);
     let path = if lands {
@@ -476,11 +504,15 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     let head = main.head_commit_seq();
     let waive = json!({"operation": "alone", "onePersonIsEnough": true});
     let (status, told) = at_home(&owner, &asked("POST", propose, "", &waive))?;
-    assert_eq!((status, &told["rule"]), (200, &json!("second")), "{told}");
+    assert_eq!(
+        (status, part(&told, "/rule")),
+        (200, &json!("second")),
+        "{told}"
+    );
     let waived = asked("POST", apply, "", &json!({"operation": "alone"}));
     let (status, told) = at_home(&owner, &waived)?;
     assert_eq!(
-        (status, &told["code"]),
+        (status, part(&told, "/code")),
         (409, &json!("defs.needs_approval"))
     );
     if lands {
