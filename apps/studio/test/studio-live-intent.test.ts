@@ -350,6 +350,11 @@ test("a misspelled search shows loaded records and says which word was used", as
   const corrections = [{word:"xqzvwk",read_as:"pumps"}]
   expect(directoryLookup(rows,"xqzvwk")).toEqual([])
   const found = await rankedDirectory(rows,"xqzvwk",answer({hits,total_hits:3,corrections}))
+  const hidden = {object_type:"other.Item",object_id:"secret",version:1}
+  for (const body of [{hits:[...hits,hidden],total_hits:4,corrections},{hits,total_hits:30,corrections}]) {
+    const withheld = await rankedDirectory(rows,"xqzvwk",answer(body))
+    expect(withheld).toEqual({matches:found.matches,prompt:"Showing similar spellings"})
+  }
   expect(found.matches.map(row => row.id)).toEqual(["east"])
   expect(found.prompt).toBe("Showing results for pumps")
   expect(await rankedDirectory(rows,"xqzvwk",answer({hits:hits.slice(0,2),total_hits:2,corrections}))).toEqual({matches:[]})

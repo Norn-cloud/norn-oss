@@ -57,7 +57,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
       label:step?.label ?? "", stamp:step ? await stamp(work,list,row) : ""}
   }))
   await work.check()
-  return {matches, prompt:result.prompt ?? preview.prompt}
+  return {matches, prompt:result.prompt ?? (compose ? preview.prompt : "")}
 }
 
 export async function workStream(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, record:string) {

@@ -50,7 +50,8 @@ field, only a substring search finds the record.
 Set `fix_typos` to `true` in a query to forgive misspelled words. A word that
 is in no record the caller can read whole is then read as the nearest word that
 is. Words of four to seven letters may differ by one edit, longer ones by two. Swapping
-two neighbours counts as one edit. The first letter has to be right. Words with
+two neighbours counts as one edit, unless another letter was added or lost
+between them. The first letter has to be right. Words with
 digits are never changed. The answer lists each change in `corrections`, as
 `word` and `read_as`. Without `fix_typos`, words are taken as written.
 

@@ -111,7 +111,9 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
     return [{type, id, version}]
   })
   if (!await current()) return new Response(null, {status:409})
-  return Response.json({hits, ...(fixes.length ? {corrections:fixes} : {})}, {headers:{"cache-control":"no-store"}})
+  const wholeAnswer = hits.length === result.hits.length && result.total_hits === hits.length
+  const readAs = wholeAnswer ? fixes.map(fix => fix.read_as) : []
+  return Response.json({hits, ...(fixes.length ? {readAs} : {})}, {headers:{"cache-control":"no-store"}})
 }
 
 function record(input:unknown): input is Record<string,unknown> {

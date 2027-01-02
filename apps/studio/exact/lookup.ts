@@ -200,7 +200,7 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
   if (!response?.ok) return hits
   const index = await response.json().catch(() => null)
   if (!Array.isArray(index?.hits) || index.hits.length > 24 ||
-      Object.keys(index).some((key) => key !== "hits" && key !== "corrections")) return hits
+      Object.keys(index).some((key) => key !== "hits" && key !== "readAs")) return hits
   const rank = new Map<string,number>()
   for (const [i, hit] of index.hits.entries()) {
     if (!hit || Object.keys(hit).length !== 3 || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
@@ -209,8 +209,6 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
   }
   const found = local.length ? local : rows.filter((row) => rank.has(directoryKey(row)))
   const matches = found.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24))
-  if (local.length || !matches.length || !Array.isArray(index.corrections)) return { matches }
-  const read = index.corrections.flatMap((fix: { read_as?: unknown } | null) =>
-    typeof fix?.read_as === "string" ? [fix.read_as] : [])
-  return read.length ? { matches, prompt: "Showing results for " + read.join(", ") } : { matches }
+  if (local.length || !matches.length || !Array.isArray(index.readAs)) return { matches }
+  return { matches, prompt: index.readAs.length ? "Showing results for " + index.readAs.join(", ") : "Showing similar spellings" }
 }
