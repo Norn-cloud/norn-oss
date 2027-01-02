@@ -641,6 +641,7 @@ impl Definitions {
             has_global_unsupported_law: false,
             change_ruled: BTreeSet::new(),
             listed: BTreeSet::new(),
+            linked: BTreeSet::new(),
             catalog,
             declassify: BTreeMap::new(),
             declassify_grants: wire.declassify.grants,

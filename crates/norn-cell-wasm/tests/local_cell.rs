@@ -484,10 +484,22 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
 #[test]
 fn a_new_record_that_needs_a_link_is_left_to_the_server() -> Res {
     let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
-    let types = ["CashShift", "CashDrawer", "CashCount"].map(|name| format!("treasury.{name}"));
     let plain = Definitions::from_json(&definitions)?;
-    let mut declined = BTreeSet::new();
-    for linked in &types {
+    let makes = |id: &str, linked: &str| {
+        let action = plain.actions.get(id);
+        let bindings = action.map(|action| &action.def.contract.bindings);
+        bindings
+            .into_iter()
+            .flatten()
+            .any(|held| held.mode == BindingMode::Produce && held.object_type.as_str() == linked)
+    };
+    let count = "treasury.CashCount";
+    let reconcile = plain.actions.get("treasury.reconcile_count");
+    assert!(makes("treasury.reconcile_count", count));
+    let runs = reconcile.map(|action| plain.unsupported_wasm_clause(action));
+    assert_eq!(runs, Some(None));
+    let types = [count, "treasury.CashShift", "treasury.CashDrawer"];
+    norn_testkit::finite::check_oracle(types, |linked| {
         let mut bundle: Value = from_str(&definitions)?;
         bundle["authoring"]["definitions"]
             .as_array_mut()
@@ -496,20 +508,14 @@ fn a_new_record_that_needs_a_link_is_left_to_the_server() -> Res {
                 "payload": {"objectTypes": [], "linkedTypes": [linked]}}));
         let defs = Definitions::from_json(&bundle.to_string())?;
         for (id, action) in &plain.actions {
-            let mut bindings = action.def.contract.bindings.iter();
-            let makes = bindings.any(|held| {
-                held.mode == BindingMode::Produce && held.object_type.as_str() == linked
-            });
             let before = plain.unsupported_wasm_clause(action);
             let held = defs.actions.get(id).ok_or("action")?;
             let after = defs.unsupported_wasm_clause(held);
-            let expected = before.or_else(|| makes.then_some(wasm::CHANGE_RULES));
+            let expected = before.or_else(|| makes(id, linked).then_some(wasm::CHANGE_RULES));
             assert_eq!(after, expected, "{linked} {id}");
-            declined.extend(makes.then_some((linked, before.is_none())));
         }
-    }
-    assert!(declined.iter().any(|(_, runs)| *runs), "{declined:?}");
-    Ok(())
+        Ok(())
+    })
 }
 
 #[test]
