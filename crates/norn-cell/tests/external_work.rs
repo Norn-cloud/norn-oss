@@ -25,13 +25,18 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 const SCOPE: &str = "example/work";
 const KEY: [u8; 32] = [7; 32];
 const CONNECTORS: [&str; 2] = ["ledger", "mail"];
-const PEOPLE: [&str; 3] = ["robot-a", "robot-b", "person"];
+const PEOPLE: [&str; 4] = ["robot-a", "robot-b", "person", "keeper"];
+const KEPT_BY_KEEPER: &str = "robot-b";
 const OUTCOMES: [ReportedOutcome; 4] = [
     ReportedOutcome::Succeeded,
     ReportedOutcome::Failed,
     ReportedOutcome::TimedOut,
     ReportedOutcome::Unknown,
 ];
+
+fn responsible(service: &str) -> Option<&'static str> {
+    (service == KEPT_BY_KEEPER).then_some("keeper")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -61,7 +66,8 @@ struct Round {
     claim: Option<Claimed>,
     fenced: bool,
     report: Option<(ReportedOutcome, u64, u64)>,
-    evidence: bool,
+    evidence: Option<ReportedOutcome>,
+    after_reissue: bool,
     known: Option<bool>,
 }
 
@@ -72,7 +78,8 @@ impl Round {
             claim: None,
             fenced: false,
             report: None,
-            evidence: false,
+            evidence: None,
+            after_reissue: false,
             known: None,
         }
     }
@@ -111,9 +118,20 @@ impl Job {
         self.past.iter().any(|round| round.known == Some(true))
     }
 
+    fn done_late(&self) -> bool {
+        self.past.iter().any(|round| {
+            round.known.is_none()
+                && round.after_reissue
+                && round.evidence == Some(ReportedOutcome::Succeeded)
+        })
+    }
+
     fn claimed_by(&self, actor: &str) -> bool {
-        self.rounds()
-            .any(|round| round.claim.as_ref().is_some_and(|c| c.service == actor))
+        self.rounds().any(|round| {
+            round.claim.as_ref().is_some_and(|claim| {
+                claim.service == actor || responsible(claim.service) == Some(actor)
+            })
+        })
     }
 
     fn stage(&self, now: u64) -> ExternalStage {
@@ -121,7 +139,11 @@ impl Job {
             ExternalStage::NeedsCompensation
         } else if self.round.running(now) {
             ExternalStage::Claimed
-        } else if self.round.work == Work::Waiting && !self.round.fenced && !self.done_before() {
+        } else if self.round.work == Work::Waiting
+            && !self.round.fenced
+            && !self.done_before()
+            && !self.done_late()
+        {
             ExternalStage::Waiting
         } else {
             ExternalStage::NeedsSettlement
@@ -134,10 +156,14 @@ impl Job {
         }
         let now_open = self.place == Place::Open && generation == self.generation();
         if self.earlier {
-            let taken = now_open
-                && *decision == Settlement::NotDispatched
-                && self.round.work == Work::Waiting
-                && !self.round.fenced;
+            let fits = match decision {
+                Settlement::NotDispatched => !self.round.fenced,
+                Settlement::Confirm { .. } => self.round.fenced,
+                Settlement::Reissue
+                | Settlement::RequireCompensation
+                | Settlement::Compensated { .. } => false,
+            };
+            let taken = now_open && fits;
             if taken {
                 self.place = Place::Gone;
             }
@@ -162,6 +188,9 @@ impl Job {
             Settlement::Reissue if now_open && self.round.over() => {
                 self.past
                     .push(std::mem::replace(&mut self.round, Round::new()));
+                for round in &mut self.past {
+                    round.after_reissue = false;
+                }
                 true
             }
             Settlement::RequireCompensation if now_open && self.round.over() => {
@@ -194,13 +223,23 @@ impl Job {
     }
 }
 
+#[derive(Debug, Clone)]
+struct Kept {
+    export: PathBuf,
+    jobs: Vec<Job>,
+    rows: Vec<String>,
+}
+
 struct Desk {
     dir: tempfile::TempDir,
     path: PathBuf,
     store: HostStore,
     now: u64,
     copies: u64,
+    claims: u128,
     jobs: Vec<Job>,
+    kept: Option<Kept>,
+    lost: Vec<Claimed>,
 }
 
 fn model() -> Outcome<Model> {
@@ -239,7 +278,10 @@ impl Desk {
             store,
             now: 1_000,
             copies: 0,
+            claims: 0,
             jobs: Vec::new(),
+            kept: None,
+            lost: Vec::new(),
         })
     }
 
@@ -310,6 +352,7 @@ impl Desk {
         lease: u64,
     ) -> Outcome<()> {
         let request = format!("{connector}/{service}/{ask}");
+        self.claims = self.claims.saturating_add(1);
         let answer = self.store.claim_external(
             SCOPE,
             self.now,
@@ -317,6 +360,8 @@ impl Desk {
             &ClaimRequest {
                 connector,
                 service,
+                responsible: responsible(service),
+                nonce: self.claims.to_be_bytes(),
                 request_key: &format!("ask-{ask}"),
                 lease_millis: lease,
             },
@@ -444,8 +489,10 @@ impl Desk {
             }
         } else {
             let differs = known.report.is_some();
-            let first = !std::mem::replace(&mut known.evidence, true);
+            let first = known.evidence.is_none();
             if first {
+                known.evidence = Some(outcome);
+                known.after_reissue = !current;
                 self.expire(connector);
             }
             let expected = if differs {
@@ -527,30 +574,78 @@ impl Desk {
         Ok(())
     }
 
-    fn restore(&mut self) -> Outcome<()> {
-        if self.jobs.is_empty() {
-            return Ok(());
-        }
-        self.copies = self.copies.saturating_add(1);
-        let export = self.dir.path().join(format!("export-{}", self.copies));
-        let target = self.dir.path().join(format!("copy-{}.sqlite", self.copies));
-        let scoped = model()?;
+    fn rows(store: &HostStore) -> Outcome<Vec<String>> {
+        let mut image: BTreeMap<String, Vec<String>> = store.read().dump()?;
+        Ok(image.remove("_norn_external_work").unwrap_or_default())
+    }
+
+    fn running<T>(work: impl Future<Output = Outcome<T>>) -> Outcome<T> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(async {
-                let mut exporter = Exporter::local(&export)?;
-                export_all(&self.store, &mut exporter).await;
-                restore_with_source_identity(&mut exporter, &target, scoped, SCOPE).await?;
-                Ok::<(), Box<dyn std::error::Error>>(())
-            })?;
-        let copy = open(&target)?;
-        let rows = |store: &HostStore| -> Result<Vec<String>, CellError> {
-            let mut image: BTreeMap<String, Vec<String>> = store.read().dump()?;
-            Ok(image.remove("_norn_external_work").unwrap_or_default())
+            .block_on(work)
+    }
+
+    fn keep(&mut self) -> Outcome<Kept> {
+        self.copies = self.copies.saturating_add(1);
+        let export = self.dir.path().join(format!("export-{}", self.copies));
+        Self::running(async {
+            export_all(&self.store, &mut Exporter::local(&export)?).await;
+            Ok(())
+        })?;
+        Ok(Kept {
+            export,
+            jobs: self.jobs.clone(),
+            rows: Self::rows(&self.store)?,
+        })
+    }
+
+    fn late_from_a_lost_history(&mut self, which: usize) -> Outcome<()> {
+        let Some(claim) = self.lost.get(which).cloned() else {
+            return Ok(());
         };
-        assert_eq!(rows(&copy)?, rows(&self.store)?);
+        for connector in CONNECTORS {
+            let answer = self.store.report_external(
+                SCOPE,
+                self.now,
+                (connector, claim.service),
+                &claim.token,
+                (ReportedOutcome::Succeeded, &said(0)?),
+            )?;
+            assert_eq!(answer, ReportAnswer::Refused, "{connector}");
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self, earlier: bool) -> Outcome<()> {
+        let kept = match self.kept.clone() {
+            Some(kept) if earlier => kept,
+            Some(_) | None => self.keep()?,
+        };
+        self.copies = self.copies.saturating_add(1);
+        let target = self.dir.path().join(format!("copy-{}.sqlite", self.copies));
+        let scoped = model()?;
+        Self::running(async {
+            let mut exporter = Exporter::local(&kept.export)?;
+            restore_with_source_identity(&mut exporter, &target, scoped, SCOPE).await?;
+            Ok(())
+        })?;
+        let copy = open(&target)?;
+        assert_eq!(Self::rows(&copy)?, kept.rows);
         (self.store, self.path) = (copy, target);
+        let before = std::mem::replace(&mut self.jobs, kept.jobs);
+        let claims = |jobs: &[Job]| -> Vec<Claimed> {
+            jobs.iter()
+                .flat_map(Job::rounds)
+                .filter_map(|round| round.claim.clone())
+                .collect()
+        };
+        let known = claims(&self.jobs);
+        self.lost.extend(
+            claims(&before)
+                .into_iter()
+                .filter(|claim| known.iter().all(|other| other.token != claim.token)),
+        );
         for job in &mut self.jobs {
             if job.place == Place::Open {
                 job.round.fenced = true;
@@ -572,7 +667,9 @@ impl Desk {
                 .map(|job| {
                     let kept = job.round.report.map(|(outcome, _, at)| (outcome, at));
                     let evidence = job.round.evidence;
-                    (job.generation(), job.stage(self.now), kept, evidence)
+                    let past = job.past.iter().map(|round| round.evidence);
+                    let past = past.collect::<Vec<_>>();
+                    (job.generation(), job.stage(self.now), kept, evidence, past)
                 })
                 .collect::<Vec<_>>();
             let entries = reader
@@ -580,8 +677,11 @@ impl Desk {
                 .into_iter()
                 .map(|entry| {
                     let kept = entry.report.map(|report| (report.outcome, report.at));
-                    let evidence = entry.evidence.is_some();
-                    (entry.generation, entry.stage, kept, evidence)
+                    let evidence = entry.evidence.map(|told| told.outcome);
+                    let past = entry.attempts.into_iter();
+                    let past = past.map(|round| round.evidence.map(|told| told.outcome));
+                    let past = past.collect::<Vec<_>>();
+                    (entry.generation, entry.stage, kept, evidence, past)
                 })
                 .collect::<Vec<_>>();
             assert_eq!(entries, expected, "{connector}");
@@ -642,9 +742,9 @@ fn history(tc: &TestCase) -> Outcome<()> {
     desk.enqueue("ledger", false)?;
     for mark in 0..draw(tc, 4_u64..40) {
         let connector = CONNECTORS[draw(tc, 0_usize..2)];
-        let service = PEOPLE[draw(tc, 0_usize..3)];
+        let service = PEOPLE[draw(tc, 0_usize..4)];
         let job = draw(tc, 0_usize..desk.jobs.len());
-        match draw(tc, 0_u8..20) {
+        match draw(tc, 0_u8..22) {
             0..=2 => desk.enqueue(connector, draw(tc, 0_u8..6) == 0)?,
             3..=7 => desk.claim(connector, service, draw(tc, 0_u64..12), draw(tc, 1_u64..40))?,
             8..=11 => {
@@ -668,7 +768,11 @@ fn history(tc: &TestCase) -> Outcome<()> {
             16 | 17 => desk.now = desk.now.saturating_add(draw(tc, 1_u64..60)),
             18 if draw(tc, 0_u8..2) == 0 => desk.fence()?,
             18 => desk.restart()?,
-            _ => desk.restore()?,
+            19 => {
+                desk.kept = Some(desk.keep()?);
+            }
+            20 => desk.late_from_a_lost_history(draw(tc, 0_usize..4))?,
+            _ => desk.restore(draw(tc, 0_u8..2) == 0)?,
         }
         desk.check()?;
     }

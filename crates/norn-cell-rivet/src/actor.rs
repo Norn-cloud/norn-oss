@@ -486,6 +486,19 @@ impl CellActor {
             };
         }
         let standing = self.home.now().await;
+        if req.uri().path() == crate::work_fence::WORK_FENCE_PATH
+            && matches!(
+                standing.as_ref(),
+                Standing::Main(_) | Standing::Uncertified(_)
+            )
+        {
+            return match self.serve_work_fence(ctx, &mut req).await {
+                Ok(response) => response.into(),
+                Err(error) => {
+                    unavailable_rivet(&format!("the cell cannot fence its work: {error:#}")).into()
+                }
+            };
+        }
         let main = match standing.as_ref() {
             Standing::Main(main) => main,
             Standing::Uncertified(_) => {
@@ -502,14 +515,6 @@ impl CellActor {
                 Err(error) => {
                     unavailable_rivet(&format!("the cell cannot answer for its forks: {error:#}"))
                         .into()
-                }
-            };
-        }
-        if req.uri().path() == crate::work_fence::WORK_FENCE_PATH {
-            return match self.serve_work_fence(ctx, &mut req).await {
-                Ok(response) => response.into(),
-                Err(error) => {
-                    unavailable_rivet(&format!("the cell cannot fence its work: {error:#}")).into()
                 }
             };
         }

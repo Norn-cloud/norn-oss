@@ -261,10 +261,11 @@ To change the signing key:
 After you restore the whole engine from a backup:
 
 1. Stop the original engine and its runners for good. A restored cell is the same as its original, so nothing else can tell them apart. Two that both hold certificates both run timers and send work.
-2. Choose a new deployment name. Set it on every runner and in `SETTINGS` before any runner connects to the restored engine. Cells with an older certificate now refuse to act.
+2. Choose a new deployment name. Set it on every runner, together with `NORN_HOME_ENFORCED=true`, and in `SETTINGS` before any runner connects to the restored engine. Without enforcement, a cell without a certificate serves at once and can hand out work that was already done. Cells with an older certificate now refuse to act.
 3. Run `norn-homes SETTINGS rehome OLD_DEPLOYMENT`, check the list, then run it again with `--apply`. A list with another old name needs one more run with that name.
-4. Start `watch`. It certifies cells that never had a certificate.
-5. Settle the open connector commands. The backup is older than what services did since, so a command that looks open may be done already. `rehome --apply` fences them before a cell gets its new certificate. For cells that never had a certificate, run `norn-homes SETTINGS fence-work OPERATOR --apply` before any service connects again. A fenced command is not handed out until someone with the settle permission has checked it.
+4. Run `norn-homes SETTINGS fence-work OPERATOR --apply`. The backup is older than what services did since, so a connector command that looks open may be done already. `rehome --apply` fences the open commands of a cell before it gets its new certificate; this run also covers cells that never had one. Go on only when it reports no failed cell.
+5. Start `watch`. It certifies cells that never had a certificate, and they begin to serve.
+6. Settle the fenced commands. None is handed out until someone with the settle permission has checked it.
 
 `rehome` with the current deployment name also brings back cells whose signing key was dropped too early. `sweep` and `watch` never replace a certificate from another deployment or an unknown key. A certificate that names another actor or namespace, or that can't be read, stays refused, so one cell's store can't be moved into another actor.
 

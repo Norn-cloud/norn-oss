@@ -751,26 +751,9 @@ impl OperationLedger {
         if self.compensation.is_some() {
             return Err(OutboxLedgerRefusal::NotPending);
         }
-        if decision == ReconciliationDecision::NotDispatched {
-            return self.apply_not_dispatched(commit_seq);
-        }
         let active_fence = self.active_fence();
-        if active_fence.is_none() && !self.active.is_ambiguous_dispatch() {
-            return Err(OutboxLedgerRefusal::NotPending);
-        }
-        if self.queue == Queue::External
-            && active_fence.is_none()
-            && !self.active.is_outcome_unknown()
-        {
-            return Err(OutboxLedgerRefusal::ClaimOpen);
-        }
-        if let Some(fenced_at) = active_fence
-            && self
-                .active
-                .fenced_commit_seq()
-                .is_some_and(|fence_seq| commit_seq <= fence_seq)
-        {
-            return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        if decision != ReconciliationDecision::NotDispatched {
+            self.may_decide(active_fence, commit_seq)?;
         }
 
         match decision {
@@ -804,6 +787,11 @@ impl OperationLedger {
                 if next_generation <= self.active.generation {
                     return Err(OutboxLedgerRefusal::StaleGeneration);
                 }
+                if self.queue == Queue::External
+                    && generation.checked_add(1) != Some(next_generation)
+                {
+                    return Err(OutboxLedgerRefusal::UnknownGeneration);
+                }
                 if let Some(fenced_at) = active_fence
                     && next_generation <= fenced_at
                 {
@@ -832,6 +820,31 @@ impl OperationLedger {
             }
             ReconciliationDecision::NotDispatched => self.apply_not_dispatched(commit_seq),
         }
+    }
+
+    fn may_decide(
+        &self,
+        active_fence: Option<u64>,
+        commit_seq: u64,
+    ) -> Result<(), OutboxLedgerRefusal> {
+        if active_fence.is_none() && !self.active.is_ambiguous_dispatch() {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
+        if self.queue == Queue::External
+            && active_fence.is_none()
+            && !self.active.is_outcome_unknown()
+        {
+            return Err(OutboxLedgerRefusal::ClaimOpen);
+        }
+        if let Some(fenced_at) = active_fence
+            && self
+                .active
+                .fenced_commit_seq()
+                .is_some_and(|fence_seq| commit_seq <= fence_seq)
+        {
+            return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        }
+        Ok(())
     }
 
     fn apply_compensation(

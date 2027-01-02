@@ -9,11 +9,11 @@ use norn_cell::external_work::{
 };
 use norn_ir::RuntimeValue;
 use norn_ir::access::ConnectorDuty;
-use norn_kernel::LogicalTime;
 use serde::{Deserialize, Serialize};
 
 use super::{CellRuntime, HttpRequest, HttpResponse, encode_json_result, percent_decode_path};
 use crate::authz::read_denied;
+use crate::clock::{Clock as _, ManualClock};
 use crate::host::{CellGuard, DevHost};
 use crate::policy::{LocalActor, with_actor};
 use crate::refusal::Refusal;
@@ -47,7 +47,7 @@ bodies! {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-enum Claimed {
+enum Turn {
     Claimed { work: Box<ExternalClaim> },
     Empty,
     Busy { until: u64 },
@@ -78,8 +78,8 @@ struct Listed {
 struct Desk<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
     connector: &'a str,
-    actor: &'a str,
-    now: LogicalTime,
+    caller: &'a LocalActor,
+    clock: &'a ManualClock,
 }
 
 fn conflict(code: &str, message: &str, explanation: &str) -> Refusal {
@@ -103,7 +103,7 @@ fn refused(error: CellError) -> Refusal {
             "external.settled_by_its_service" => Refusal::new(
                 StatusCode::FORBIDDEN,
                 code,
-                "whoever did the work cannot settle it",
+                "whoever did the work, or answers for the service that did it, cannot settle it",
                 "another person with the settle permission has to decide",
             ),
             _ => Refusal::invalid("the request does not fit this work"),
@@ -131,16 +131,16 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
         if !self
             .host
             .authorizer
-            .has_connector_duty(self.actor, duty, self.connector)
+            .has_connector_duty(&self.caller.user_id, duty, self.connector)
         {
             return Err(read_denied());
         }
         let mut cell = self.host.cell()?;
-        cell.advance_to(self.now);
+        cell.advance_to(self.clock.now());
         Ok(cell)
     }
 
-    fn claim(&self, text: &str) -> Result<Claimed, Refusal> {
+    fn claim(&self, text: &str) -> Result<Turn, Refusal> {
         let mut cell = self.cell(ConnectorDuty::Serve)?;
         let asked: Claim = body(
             text,
@@ -160,22 +160,26 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
                 getrandom::fill(bytes).map_err(|error| CellError::Engine(error.to_string()))
             })
             .map_err(Refusal::host)?;
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).map_err(Refusal::host)?;
         let answer = cell
             .claim_external(
                 &key,
                 &ClaimRequest {
                     connector: self.connector,
-                    service: self.actor,
+                    service: &self.caller.user_id,
+                    responsible: self.caller.responsible.as_deref(),
+                    nonce,
                     request_key: &asked.request_key,
                     lease_millis: asked.lease_millis,
                 },
             )
             .map_err(refused)?;
         Ok(match answer {
-            ClaimAnswer::Claimed(work) => Claimed::Claimed { work },
-            ClaimAnswer::Empty => Claimed::Empty,
-            ClaimAnswer::Busy { until } => Claimed::Busy { until },
-            ClaimAnswer::NeedsSettlement => Claimed::NeedsSettlement,
+            ClaimAnswer::Claimed(work) => Turn::Claimed { work },
+            ClaimAnswer::Empty => Turn::Empty,
+            ClaimAnswer::Busy { until } => Turn::Busy { until },
+            ClaimAnswer::NeedsSettlement => Turn::NeedsSettlement,
             ClaimAnswer::Ended => {
                 return Err(conflict(
                     "external.claim_ended",
@@ -194,7 +198,7 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
         )?;
         let answer = cell
             .report_external(
-                (self.connector, self.actor),
+                (self.connector, &self.caller.user_id),
                 &told.token,
                 (told.outcome, &told.value),
             )
@@ -228,7 +232,7 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
                 connector: self.connector,
                 operation_key: &asked.operation_key,
                 generation: asked.generation,
-                actor: self.actor,
+                actor: &self.caller.user_id,
                 decision: &asked.decision,
                 note: &asked.note,
             })
@@ -277,9 +281,9 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
 
 impl<E: SqlEngine> CellRuntime<E> {
     pub fn fence_external_work(&self, operator: &str) -> Result<u64, Refusal> {
-        self.with_definitions(|host, now| {
+        self.with_definitions(|host, _asked_at| {
             let mut cell = host.cell()?;
-            cell.advance_to(now);
+            cell.advance_to(self.clock.now());
             cell.fence_external(operator).map_err(refused)
         })
     }
@@ -303,8 +307,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             return HttpResponse::method_not_allowed(wanted);
         }
         if params.keys().any(|name| {
-            !matches!(name.as_str(), "orgId" | "environmentId")
-                && !(order.is_empty() && name == "limit")
+            !(matches!(name.as_str(), "orgId" | "environmentId")
+                || order.is_empty() && name == "limit")
         }) {
             return HttpResponse::refusal(&Refusal::invalid("unexpected connector work parameter"));
         }
@@ -312,9 +316,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             Ok(connector) => connector,
             Err(error) => return HttpResponse::refusal(&Refusal::invalid(error)),
         };
-        self.with_definitions(|host, now| {
+        self.with_definitions(|host, _asked_at| {
             with_actor(actor, || {
-                let actor = actor.map(|caller| caller.user_id.as_str());
                 let _epoch = host.definition_read()?;
                 host.scope()
                     .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
@@ -322,8 +325,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                 let desk = Desk {
                     host,
                     connector: &connector,
-                    actor: actor.ok_or_else(read_denied)?,
-                    now,
+                    caller: actor.ok_or_else(read_denied)?,
+                    clock: &self.clock,
                 };
                 Ok(match order {
                     ":claim" => encode_json_result(desk.claim(&req.body)),

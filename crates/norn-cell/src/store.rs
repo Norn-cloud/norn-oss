@@ -85,7 +85,7 @@ use crate::system::{
     INBOX, LEGACY_STORE_FORMAT, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_VERSION, META,
     STORE_FORMAT,
 };
-use crate::write::Writer;
+use crate::write::{OutsideWork, Writer};
 
 pub const MAIN_WORLD: &str = "main";
 pub const DEFAULT_CACHE_KIB: u32 = 2_000;
@@ -2374,13 +2374,14 @@ impl<E: SqlEngine> HostStore<E> {
                     .with_joined_markings(&joined_markings);
                 #[cfg(test)]
                 if crate::test_door::earlier_queues() {
-                    writer.serves_outside = false;
+                    writer.outside = OutsideWork::NotServed;
                 }
                 let effective_batch = writer.batch();
                 if let CommitOrigin::Retained(record) = origin {
                     writer.recorded = Some(&record.receipt.body.written);
-                    writer.serves_outside =
-                        record.storage_version.effective() >= EXTERNAL_WORK_VERSION;
+                    if record.storage_version.effective() < EXTERNAL_WORK_VERSION {
+                        writer.outside = OutsideWork::NotServed;
+                    }
                 }
                 let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                     record.installed.commit_seq = commit_seq;
@@ -2488,7 +2489,7 @@ impl<E: SqlEngine> HostStore<E> {
                 if writer.keeps_values {
                     crate::engine_release::raise_stamp(&self.conn, KEPT_VALUES_VERSION)?;
                 }
-                if writer.external_work {
+                if writer.outside == OutsideWork::Used {
                     crate::engine_release::raise_stamp(&self.conn, EXTERNAL_WORK_VERSION)?;
                 }
                 let record_storage_version = match origin {
@@ -2501,7 +2502,7 @@ impl<E: SqlEngine> HostStore<E> {
                             (names_sources, RESULT_SOURCES_VERSION),
                             (installs_membership, MEMBERSHIP_VERSION),
                             (writer.keeps_values, KEPT_VALUES_VERSION),
-                            (writer.external_work, EXTERNAL_WORK_VERSION),
+                            (writer.outside == OutsideWork::Used, EXTERNAL_WORK_VERSION),
                         ]))
                     }
                 };

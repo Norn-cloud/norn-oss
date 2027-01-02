@@ -1,7 +1,7 @@
 use hkdf::Hkdf;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::world::outbox::{OutboxState, Queue};
-use norn_kernel::world::outbox_ledger::{OutboxRecord, OutboxRecordKind};
+use norn_kernel::world::outbox_ledger::{OperationLedger, OutboxRecord, OutboxRecordKind};
 use serde::Serialize;
 use transparency_sha2::{Digest as _, Sha256};
 
@@ -49,6 +49,13 @@ desk_types! {
         pub expires_at: Option<u64>,
         pub report: Option<KeptReport>,
         pub evidence: Option<KeptReport>,
+        pub attempts: Vec<ExternalAttempt>,
+    }
+    pub struct ExternalAttempt {
+        pub generation: u64,
+        pub service: Option<String>,
+        pub report: Option<KeptReport>,
+        pub evidence: Option<KeptReport>,
     }
 }
 
@@ -66,6 +73,8 @@ pub enum ExternalStage {
 pub struct ClaimRequest<'a> {
     pub connector: &'a str,
     pub service: &'a str,
+    pub responsible: Option<&'a str>,
+    pub nonce: [u8; 16],
     pub request_key: &'a str,
     pub lease_millis: u64,
 }
@@ -118,7 +127,11 @@ fn token_digest(token: &str) -> Result<String, CellError> {
     digest(TOKEN_DIGEST_DOMAIN, &[token])
 }
 
-fn token(key: &[u8; 32], row: &WorkRow, service: &str, request: &str) -> Result<String, CellError> {
+fn token(
+    key: &[u8; 32],
+    row: &WorkRow,
+    (service, request, nonce): (&str, &str, &str),
+) -> Result<String, CellError> {
     let claimed = digest(
         TOKEN_DOMAIN,
         &[
@@ -127,6 +140,7 @@ fn token(key: &[u8; 32], row: &WorkRow, service: &str, request: &str) -> Result<
             &row.connector,
             service,
             request,
+            nonce,
         ],
     )?;
     let mut out = [0_u8; 32];
@@ -176,7 +190,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             {
                 ExternalStage::Claimed
             }
-            OutboxState::Requested if ledger.apply(&claim).is_ok() => ExternalStage::Waiting,
+            OutboxState::Requested
+                if ledger.apply(&claim).is_ok() && !self.late_success(row, &ledger)? =>
+            {
+                ExternalStage::Waiting
+            }
             OutboxState::Requested
             | OutboxState::Dispatched { .. }
             | OutboxState::Succeeded
@@ -187,6 +205,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
             | OutboxState::Withdrawn { .. }
             | OutboxState::Consumed { .. } => ExternalStage::NeedsSettlement,
         })
+    }
+
+    fn late_success(&self, row: &WorkRow, ledger: &OperationLedger) -> Result<bool, CellError> {
+        let issued = ledger.active().enqueue_commit_seq;
+        Ok(self.earlier_attempts(row)?.into_iter().any(|earlier| {
+            earlier.evidence_commit.is_some_and(|kept| kept > issued)
+                && earlier
+                    .evidence
+                    .is_some_and(|told| told.outcome == ReportedOutcome::Succeeded)
+                && ledger
+                    .generation(earlier.generation)
+                    .is_some_and(|round| round.outcome().is_none())
+        }))
     }
 
     pub fn external_entries(
@@ -210,6 +241,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let Some(row) = self.external_work(&command_id, generation)? else {
                 continue;
             };
+            let attempts = self
+                .earlier_attempts(&row)?
+                .into_iter()
+                .map(|earlier| ExternalAttempt {
+                    generation: earlier.generation,
+                    service: earlier.service,
+                    report: earlier.report,
+                    evidence: earlier.evidence,
+                })
+                .collect();
             entries.push(ExternalEntry {
                 stage: self.external_stage(&row, now)?,
                 operation_key: row.operation,
@@ -220,6 +261,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 expires_at: row.expires_at,
                 report: row.report,
                 evidence: row.evidence,
+                attempts,
             });
         }
         Ok(entries)
@@ -263,6 +305,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 expires_at: None,
                 report: None,
                 evidence: None,
+                attempts: Vec::new(),
             })
             .collect())
     }
@@ -373,7 +416,8 @@ impl<E: SqlEngine> HostStore<E> {
         let expires_at = now
             .checked_add(asked.lease_millis.min(MAX_LEASE_MILLIS))
             .ok_or(CellError::OutOfRange("claim expiry"))?;
-        let token = token(key, &head, asked.service, &request)?;
+        let nonce = hex::encode(asked.nonce);
+        let token = token(key, &head, (asked.service, &request, &nonce))?;
         self.commit_external(
             scope,
             now,
@@ -382,7 +426,9 @@ impl<E: SqlEngine> HostStore<E> {
                 generation: head.generation,
                 connector: head.connector.clone(),
                 service: asked.service.to_owned(),
+                responsible: asked.responsible.map(ToOwned::to_owned),
                 request,
+                nonce,
                 token: token_digest(&token)?,
                 expires_at,
             }],
@@ -407,7 +453,8 @@ impl<E: SqlEngine> HostStore<E> {
         if reader.external_stage(row, now)? != ExternalStage::Claimed {
             return Ok(ClaimAnswer::Ended);
         }
-        let token = token(key, row, service, request)?;
+        let nonce = row.nonce.as_deref().unwrap_or_default();
+        let token = token(key, row, (service, request, nonce))?;
         let same = row.token.as_deref() == Some(token_digest(&token)?.as_str());
         let command = reader
             .pending_command(&row.command_id)?

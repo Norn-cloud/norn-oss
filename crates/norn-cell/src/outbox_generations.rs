@@ -448,6 +448,23 @@ impl<E: SqlEngine> Writer<'_, E> {
         Ok(())
     }
 
+    pub(crate) fn refuse_external(
+        &self,
+        command_id: &str,
+        generation: u64,
+    ) -> Result<(), CellError> {
+        if outbox_ledger::load_active_ledger(self.conn, command_id)?
+            .is_some_and(|ledger| ledger.queue() == Queue::External)
+        {
+            return Err(CellError::OutboxLedgerRefused {
+                command_id: command_id.to_owned(),
+                generation,
+                refusal: OutboxLedgerRefusal::QueueChanged,
+            });
+        }
+        Ok(())
+    }
+
     fn project_active_outcome(
         &self,
         command_id: &str,

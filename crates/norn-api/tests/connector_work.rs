@@ -18,6 +18,9 @@ use crate::cell_fixture::{demo_scope, put_row, writes};
 
 const CONNECTORS: [&str; 2] = ["sample.mail", "sample.books"];
 const OUTCOMES: [&str; 4] = ["succeeded", "failed", "timed_out", "unknown"];
+const KEEPER: usize = 2;
+const KEPT: usize = 6;
+const SECOND: usize = 7;
 const COMMANDS: &str = "/payload/extensions/norn.v2~11.0.0/action";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +66,11 @@ enum Stage {
     Claimed {
         token: String,
         until: u64,
+        by: usize,
     },
     Closed {
         token: String,
+        by: usize,
         said: Option<&'static str>,
     },
 }
@@ -75,6 +80,7 @@ struct Work {
     label: String,
     generation: u64,
     stage: Stage,
+    keepers_own: bool,
 }
 
 struct World {
@@ -86,7 +92,7 @@ struct World {
     lanes: [VecDeque<Work>; 2],
 }
 
-fn actors() -> [LocalActor; 6] {
+fn actors() -> [LocalActor; 8] {
     let person = |name: &str, roles: &[&str]| {
         LocalActor::new(
             format!("user:{name}"),
@@ -108,13 +114,18 @@ fn actors() -> [LocalActor; 6] {
             auth_method: Some("legacy_static_key".to_owned()),
             ..service("old", "mail_worker")
         },
+        LocalActor {
+            responsible: Some("user:keeper".to_owned()),
+            ..service("kept", "mail_worker")
+        },
+        person("second", &["keeper"]),
     ]
 }
 
 const fn permitted(who: usize, lane: usize, order: Order) -> bool {
     match order {
-        Order::Claim | Order::Report => who == lane,
-        Order::List | Order::Settle => who == 2 && lane == 0,
+        Order::Claim | Order::Report => who == lane || (who == KEPT && lane == 0),
+        Order::List | Order::Settle => (who == KEEPER || who == SECOND) && lane == 0,
     }
 }
 
@@ -196,6 +207,7 @@ impl World {
                 label: label.clone(),
                 generation: 0,
                 stage: Stage::Waiting,
+                keepers_own: false,
             });
         }
         Ok(())
@@ -204,11 +216,12 @@ impl World {
     fn close_expired(&mut self, lane: usize) {
         let now = self.now;
         if let Some(work) = self.lanes[lane].front_mut()
-            && let Stage::Claimed { token, until } = &work.stage
+            && let Stage::Claimed { token, until, by } = &work.stage
             && now >= *until
         {
             work.stage = Stage::Closed {
                 token: token.clone(),
+                by: *by,
                 said: None,
             };
         }
@@ -216,7 +229,7 @@ impl World {
 
     fn listed(&self) -> Result<Vec<Value>, Failure> {
         let path = format!("/v1/connectors/{}/work", CONNECTORS[0]);
-        let (status, told) = self.send(&actors()[2], &path, "")?;
+        let (status, told) = self.send(&actors()[KEEPER], &path, "")?;
         assert_eq!(status, 200, "{told}");
         assert_eq!(
             (&told["earlier"], &told["partial"]),
@@ -241,7 +254,8 @@ impl World {
         Ok(())
     }
 
-    fn claim(&mut self, by: &LocalActor, lane: usize, lease: u64) -> Result<(), Failure> {
+    fn claim(&mut self, who: usize, lane: usize, lease: u64) -> Result<(), Failure> {
+        let by = &actors()[who];
         let path = format!("/v1/connectors/{}/work:claim", CONNECTORS[lane]);
         let body = json!({"requestKey": format!("ask-{}", self.asked), "leaseMillis": lease});
         let (status, told) = self.send(by, &path, &body.to_string())?;
@@ -270,14 +284,20 @@ impl World {
                 let (again, same) = self.send(by, &path, &body.to_string())?;
                 assert_eq!((again, same), (200, expected));
                 if let Some(work) = self.lanes[lane].front_mut() {
-                    work.stage = Stage::Claimed { token, until };
+                    work.stage = Stage::Claimed {
+                        token,
+                        until,
+                        by: who,
+                    };
+                    work.keepers_own |= who == KEPT;
                 }
             }
         }
         Ok(())
     }
 
-    fn report(&mut self, by: &LocalActor, lane: usize, choice: usize) -> Result<(), Failure> {
+    fn report(&mut self, who: usize, lane: usize, choice: usize) -> Result<(), Failure> {
+        let by = &actors()[who];
         let path = format!("/v1/connectors/{}/work:report", CONNECTORS[lane]);
         let outcome = OUTCOMES[choice];
         self.close_expired(lane);
@@ -291,6 +311,9 @@ impl World {
         let recorded = |repeated: bool| (200, json!(repeated), Value::Null);
         let refused = |code: &str| (409, Value::Null, json!(code));
         let wanted = match held {
+            Some(Stage::Claimed { by, .. } | Stage::Closed { by, .. }) if by != who => {
+                refused("external.no_live_claim")
+            }
             Some(Stage::Claimed { .. }) => recorded(false),
             Some(Stage::Closed {
                 said: Some(said), ..
@@ -309,10 +332,11 @@ impl World {
             if choice < 2 {
                 let _done = self.lanes[lane].pop_front();
             } else if let Some(work) = self.lanes[lane].front_mut()
-                && let Stage::Claimed { token, .. } = &work.stage
+                && let Stage::Claimed { token, by, .. } = &work.stage
             {
                 work.stage = Stage::Closed {
                     token: token.clone(),
+                    by: *by,
                     said: Some(outcome),
                 };
             }
@@ -320,7 +344,8 @@ impl World {
         Ok(())
     }
 
-    fn settle(&mut self, by: &LocalActor, choice: usize) -> Result<(), Failure> {
+    fn settle(&mut self, who: usize, choice: usize) -> Result<(), Failure> {
+        let by = &actors()[who];
         let path = format!("/v1/connectors/{}/work:settle", CONNECTORS[0]);
         let decision = [
             json!("reissue"),
@@ -332,8 +357,8 @@ impl World {
         let listed = self.listed()?;
         let first = listed.first();
         let body = json!({
-            "operationKey": first.map_or(json!("none"), |work| work["operationKey"].clone()),
-            "generation": first.map_or(json!(0), |work| work["generation"].clone()),
+            "operationKey": first.map_or_else(|| json!("none"), |work| work["operationKey"].clone()),
+            "generation": first.map_or_else(|| json!(0), |work| work["generation"].clone()),
             "decision": decision, "note": "checked with the provider"
         });
         let (status, told) = self.send(by, &path, &body.to_string())?;
@@ -345,6 +370,11 @@ impl World {
             );
             return Ok(());
         };
+        if who == KEEPER && work.keepers_own {
+            let code = json!("external.settled_by_its_service");
+            assert_eq!((status, &told["code"]), (403, &code), "{told}");
+            return Ok(());
+        }
         let fits = match (&work.stage, choice) {
             (Stage::Closed { .. }, choice) => choice != 1,
             (Stage::Waiting, 1) => work.generation == 0,
@@ -404,9 +434,9 @@ impl World {
                 } else {
                     match order {
                         Order::List => self.check_list()?,
-                        Order::Claim => self.claim(by, lane, [1, 40, 400, 900_000][choice])?,
-                        Order::Report => self.report(by, lane, choice)?,
-                        Order::Settle => self.settle(by, choice)?,
+                        Order::Claim => self.claim(who, lane, [1, 40, 400, 900_000][choice])?,
+                        Order::Report => self.report(who, lane, choice)?,
+                        Order::Settle => self.settle(who, choice)?,
                     }
                 }
             }
@@ -427,7 +457,12 @@ fn step(tc: &hegel::TestCase) -> Step {
             let lane = tc.draw(crate::ints(0_usize, 1));
             let settles = matches!(order, Order::List | Order::Settle);
             Step::Ask {
-                who: if settles { 2 } else { lane },
+                who: match (settles, tc.draw(gs::booleans())) {
+                    (true, true) => SECOND,
+                    (true, false) => KEEPER,
+                    (false, true) if lane == 0 => KEPT,
+                    (false, _) => lane,
+                },
                 lane: if settles { 0 } else { lane },
                 order,
                 choice: tc.draw(crate::ints(0_usize, 3)),
@@ -435,7 +470,7 @@ fn step(tc: &hegel::TestCase) -> Step {
             }
         }
         _ => Step::Ask {
-            who: tc.draw(crate::ints(0_usize, 5)),
+            who: tc.draw(crate::ints(0_usize, 7)),
             lane: tc.draw(crate::ints(0_usize, 1)),
             order: tc.draw(gs::sampled_from(Order::ALL.to_vec())),
             choice: 0,

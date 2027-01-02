@@ -83,13 +83,15 @@ impl<E: SqlEngine> Writer<'_, E> {
                 generation,
                 connector,
                 service,
+                responsible,
                 request,
+                nonce,
                 token,
                 expires_at,
             } => self.claim_external(
                 (command_id, *generation),
-                (connector, service),
-                (request, token),
+                (connector, service, responsible.as_ref()),
+                (request, nonce, token),
                 *expires_at,
             ),
             ExternalChange::Expire {
@@ -128,7 +130,12 @@ impl<E: SqlEngine> Writer<'_, E> {
                 if row.evidence.is_some() {
                     return Err(refuse("external.evidence_kept"));
                 }
-                self.keep(&row, "evidence", *outcome, value)
+                self.keep(&row, "evidence", *outcome, value)?;
+                self.set_work(
+                    &row,
+                    "evidence_commit",
+                    &SqlValue::from(&self.commit_seq_sql()?),
+                )
             }
             ExternalChange::Settle {
                 command_id,
@@ -151,7 +158,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                     RestoreFence::from_optional(*fenced_at),
                 )
             }
-            ExternalChange::FenceAll { actor: _ } => {
+            ExternalChange::FenceAll { .. } => {
                 for row in self.reader().waiting_external()? {
                     self.external_record(
                         &row.command_id,
@@ -247,8 +254,8 @@ impl<E: SqlEngine> Writer<'_, E> {
     fn claim_external(
         &self,
         (command_id, generation): (&str, u64),
-        (connector, service): (&str, &str),
-        (request, token): (&str, &str),
+        (connector, service, responsible): (&str, &str, Option<&String>),
+        (request, nonce, token): (&str, &str, &str),
         expires_at: u64,
     ) -> Result<(), CellError> {
         let head = self
@@ -268,8 +275,8 @@ impl<E: SqlEngine> Writer<'_, E> {
         let _proof =
             outbox_ledger::record_dispatched(self.conn, command_id, generation, self.commit_seq)?;
         self.conn.execute(
-            &format!("UPDATE \"{WORK}\" SET \"service\"=?1,\"request\"=?2,\"token\"=?3,\"expires_at\"=?4 WHERE \"command_id\"=?5 AND \"generation\"=?6"),
-            params![service, request, token, to_i64(expires_at, "claim expiry")?, head.command_id, to_i64(generation, "generation")?],
+            &format!("UPDATE \"{WORK}\" SET \"service\"=?1,\"request\"=?2,\"token\"=?3,\"expires_at\"=?4,\"responsible\"=?5,\"nonce\"=?6 WHERE \"command_id\"=?7 AND \"generation\"=?8"),
+            params![service, request, token, to_i64(expires_at, "claim expiry")?, responsible, nonce, head.command_id, to_i64(generation, "generation")?],
         )
     }
 
@@ -347,7 +354,20 @@ impl<E: SqlEngine> Writer<'_, E> {
             .pending_command(command_id)?
             .filter(|row| is_external(&row.command.command))
             .ok_or_else(|| refused(command_id, generation, OutboxLedgerRefusal::Terminal))?;
-        if pending.queue != Queue::External && *decision != Settlement::NotDispatched {
+        let fits = match decision {
+            Settlement::NotDispatched => true,
+            Settlement::Confirm { .. } => {
+                pending.queue == Queue::External
+                    || RestoreFence::load(self.conn, command_id)?
+                        .or(fence)
+                        .generation()
+                        .is_some_and(|fenced_at| generation <= fenced_at)
+            }
+            Settlement::Reissue
+            | Settlement::RequireCompensation
+            | Settlement::Compensated { .. } => pending.queue == Queue::External,
+        };
+        if !fits {
             return Err(refused(
                 command_id,
                 generation,

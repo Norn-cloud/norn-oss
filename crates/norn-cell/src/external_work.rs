@@ -10,8 +10,8 @@ use crate::error::CellError;
 use crate::read::{HostReader, to_i64, to_u64};
 
 pub use desk::{
-    ClaimAnswer, ClaimRequest, ExternalClaim, ExternalEntry, ExternalStage, ReportAnswer,
-    SettleAnswer, Settling,
+    ClaimAnswer, ClaimRequest, ExternalAttempt, ExternalClaim, ExternalEntry, ExternalStage,
+    ReportAnswer, SettleAnswer, Settling,
 };
 
 pub const MAX_LEASE_MILLIS: u64 = 15 * 60 * 1000;
@@ -24,7 +24,7 @@ pub(crate) const DDL: [&str; 5] = [
   "command_id" TEXT NOT NULL, "generation" INTEGER NOT NULL, "operation" TEXT NOT NULL,
   "connector" TEXT NOT NULL, "target" TEXT, "position" INTEGER NOT NULL,
   "service" TEXT, "request" TEXT, "token" TEXT, "expires_at" INTEGER,
-  "closed" TEXT, "report" TEXT, "evidence" TEXT, "left_commit" INTEGER,
+  "responsible" TEXT, "nonce" TEXT, "closed" TEXT, "report" TEXT, "evidence" TEXT, "evidence_commit" INTEGER, "left_commit" INTEGER,
   PRIMARY KEY ("command_id", "generation")
 )"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_external_work/lane" ON "_norn_external_work" ("connector", "position") WHERE "left_commit" IS NULL"#,
@@ -45,7 +45,7 @@ external_enum! {
     pub enum ExternalChange {
         Claim {
             command_id: String, generation: u64, connector: String, service: String,
-            request: String, token: String, expires_at: u64,
+            responsible: Option<String>, request: String, nonce: String, token: String, expires_at: u64,
         },
         Expire { command_id: String, generation: u64 },
         Report { command_id: String, generation: u64, service: String, outcome: ReportedOutcome, value: Value },
@@ -108,6 +108,8 @@ pub(crate) struct WorkRow {
     target: Option<String>,
     service: Option<String>,
     token: Option<String>,
+    nonce: Option<String>,
+    evidence_commit: Option<u64>,
     expires_at: Option<u64>,
     closed: bool,
     report: Option<KeptReport>,
@@ -168,6 +170,11 @@ fn work_row(row: &SqlRow) -> Result<WorkRow, CellError> {
         closed: row.get::<Option<String>>(8)?.is_some(),
         report: kept(row.get(9)?)?,
         evidence: kept(row.get(10)?)?,
+        nonce: row.get(11)?,
+        evidence_commit: row
+            .get::<Option<i64>>(12)?
+            .map(|seq| to_u64(seq, "evidence commit"))
+            .transpose()?,
     })
 }
 
@@ -176,7 +183,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.check_live()?;
         self.conn
             .query(
-                &format!("SELECT \"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"service\",\"token\",\"expires_at\",\"closed\",\"report\",\"evidence\" FROM \"{WORK}\" WHERE {rest}"),
+                &format!("SELECT \"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"service\",\"token\",\"expires_at\",\"closed\",\"report\",\"evidence\",\"nonce\",\"evidence_commit\" FROM \"{WORK}\" WHERE {rest}"),
                 bindings,
             )?
             .into_iter()
@@ -214,10 +221,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.external_rows("\"left_commit\" IS NULL ORDER BY \"position\"", params![])
     }
 
+    fn earlier_attempts(&self, row: &WorkRow) -> Result<Vec<WorkRow>, CellError> {
+        self.external_rows(
+            "\"command_id\"=?1 AND \"generation\"<?2 ORDER BY \"generation\"",
+            params![row.command_id, to_i64(row.generation, "generation")?],
+        )
+    }
+
     fn claimed_by(&self, command_id: &str, actor: &str) -> Result<bool, CellError> {
         Ok(self
             .external_row(
-                "\"command_id\"=?1 AND \"service\"=?2 LIMIT 1",
+                "\"command_id\"=?1 AND (\"service\"=?2 OR \"responsible\"=?2) LIMIT 1",
                 params![command_id, actor],
             )?
             .is_some())

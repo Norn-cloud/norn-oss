@@ -137,8 +137,14 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) link_order_needed: bool,
     keeps: Option<crate::store::KeptValues>,
     pub(crate) keeps_values: bool,
-    pub(crate) serves_outside: bool,
-    pub(crate) external_work: bool,
+    pub(crate) outside: OutsideWork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutsideWork {
+    NotServed,
+    Unused,
+    Used,
 }
 
 type KnownSnapshot = (
@@ -170,8 +176,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_order_needed: false,
             keeps,
             keeps_values: false,
-            serves_outside: true,
-            external_work: false,
+            outside: OutsideWork::Unused,
         }
     }
 
@@ -2173,11 +2178,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         for effect in &self.batch.effects {
             match effect {
                 EffectRow::Enqueue { command } => {
-                    self.external_work |= self.queue_of(command) == Queue::External;
+                    if self.queue_of(command) == Queue::External {
+                        self.outside = OutsideWork::Used;
+                    }
                     self.enqueue(command)?;
                 }
                 EffectRow::External { change } => {
-                    self.external_work = true;
+                    self.outside = OutsideWork::Used;
                     self.apply_external(change)?;
                 }
                 EffectRow::ClaimPerform {
@@ -2191,6 +2198,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     confirmed_outcome,
                     fenced_at,
                 } => {
+                    self.refuse_external(command_id, *generation)?;
                     self.reconcile_outbox(
                         command_id,
                         *generation,
@@ -2204,13 +2212,19 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     generation,
                     ok,
                     fenced_at,
-                } => self.record_compensation(command_id, *generation, *ok, *fenced_at)?,
+                } => {
+                    self.refuse_external(command_id, *generation)?;
+                    self.record_compensation(command_id, *generation, *ok, *fenced_at)?;
+                }
                 EffectRow::RecordLateOutcome {
                     command_id,
                     proof,
                     ok,
                     outcome,
-                } => self.record_late_outcome(command_id, *proof, *ok, outcome)?,
+                } => {
+                    self.refuse_external(command_id, proof.generation)?;
+                    self.record_late_outcome(command_id, *proof, *ok, outcome)?;
+                }
                 EffectRow::Schedule { timer } => self.schedule(timer)?,
                 EffectRow::CancelTimer { timer_id } => {
                     crate::timer_hold::untrack(self.conn, timer_id)?;
@@ -2225,7 +2239,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     fn queue_of(&self, command: &OutboxCommand) -> Queue {
-        if self.serves_outside && crate::external_work::is_external(&command.command) {
+        if self.outside != OutsideWork::NotServed
+            && crate::external_work::is_external(&command.command)
+        {
             Queue::External
         } else {
             crate::read::classify(&command.command)
