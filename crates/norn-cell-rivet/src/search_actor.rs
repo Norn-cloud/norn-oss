@@ -196,7 +196,7 @@ pub struct GovernedAnswer {
 pub struct SearchActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
     pub(crate) scope: CellScope,
-    prefix: String,
+    pub(crate) prefix: String,
     pub(crate) coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
     disclosures: DisclosureCache<Readership>,

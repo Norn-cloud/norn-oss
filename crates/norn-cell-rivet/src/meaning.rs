@@ -18,7 +18,6 @@ use crate::search_follow::whole;
 const MAGIC: &[u8; 4] = b"NMV1";
 const HASH: usize = 32;
 const PIN: usize = 64;
-const MOST_BYTES: usize = 268_435_456;
 const MOST_RELATED: usize = 5;
 const ASKED_TOGETHER: usize = 4;
 const READ_TOGETHER: usize = 1_024;
@@ -195,11 +194,9 @@ impl Meanings {
         filled.as_deref() == Some(manifest)
     }
 
-    fn keep(&self, table: Table) -> Arc<Table> {
-        let table = Arc::new(table);
+    fn keep(&self, table: Table) {
         let mut held = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = Some(Arc::clone(&table));
-        table
+        *held = Some(Arc::new(table));
     }
 }
 
@@ -210,7 +207,7 @@ struct Wanted {
 
 impl SearchActorService {
     fn meaning_path(&self) -> String {
-        self.manifest_key().replace("manifest.json", "meaning.nmv")
+        format!("{}/meaning.nmv", self.prefix)
     }
 
     async fn meaning_table(&self, endpoint: &MeaningEndpoint) -> Result<Arc<Table>, SearchError> {
@@ -229,7 +226,12 @@ impl SearchActorService {
             Err(BlobError::NotFound(_)) => Table::default(),
             Err(error) => return Err(SearchError::Storage(error.to_string())),
         };
-        Ok(self.meanings.keep(table))
+        let mut held = self
+            .meanings
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(held.get_or_insert_with(|| Arc::new(table))))
     }
 
     #[doc = "`pub async fn meant(&self, query: &SearchQuery) -> Option<Vec<i16>>`"]
@@ -297,7 +299,7 @@ impl SearchActorService {
         table: &Table,
         most: usize,
     ) -> Result<Option<(String, Wanted)>, SearchError> {
-        let _reader = self.coordination.gate.read().await;
+        let reader = self.coordination.gate.read().await;
         let Some(loaded) = self.load_manifest().await? else {
             return Ok(None);
         };
@@ -305,6 +307,7 @@ impl SearchActorService {
             return Ok(None);
         }
         let snapshot = SearchSnapshot::open(self, &loaded.manifest).await?;
+        drop(reader);
         let live: Vec<_> = snapshot.live_records().into_iter().collect();
         let mut wanted = Wanted {
             live: BTreeSet::new(),
@@ -351,7 +354,7 @@ impl SearchActorService {
             };
             let width = usize::try_from(endpoint.dims()).unwrap_or(usize::MAX);
             let bytes = wanted.live.len().saturating_mul(width).saturating_mul(2);
-            if bytes > MOST_BYTES {
+            if bytes > endpoint.most_bytes() {
                 return Err(SearchError::Storage(format!(
                     "{} records are too many to search by meaning",
                     wanted.live.len()
@@ -397,7 +400,7 @@ impl SearchActorService {
                 }
                 Err(failed) => failed,
             };
-            if let Err(NoVector::Unavailable(why)) = endpoint.record("ready", RECORD_WAITS).await {
+            if let Err(why) = endpoint.record("ready", RECORD_WAITS).await {
                 return Err(SearchError::Storage(format!(
                     "the embeddings endpoint: {why}"
                 )));
@@ -424,7 +427,7 @@ impl SearchActorService {
             .await;
         match saved {
             Ok(stored) => {
-                let _table = self.meanings.keep(Table {
+                self.meanings.keep(Table {
                     stored: Some(stored),
                     vectors,
                 });
