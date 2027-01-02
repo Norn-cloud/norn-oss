@@ -2417,6 +2417,14 @@
       "tier": "T3"
     },
     {
+      "code": "law.conservation.unbalanced",
+      "fix": "Ensure the signed effect legs for each event and currency cancel to zero for every input valuation, or fix mismatched currencies or coefficients.",
+      "message": "conservation writer does not balance signed effects to zero: {detail}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
       "code": "law.example.mismatch",
       "fix": "Fix the law, its exceptions or the example's expectation so they agree.",
       "message": "a law example's verdict differs from its expectation: {detail}",

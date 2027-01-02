@@ -2,7 +2,7 @@ import { E, Norn, P, T, type ActionCtx, type Decimal, type Expr, type LifecycleE
 
 type Require<T extends true> = T
 const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org"], access: "pay.ops" })
-const Payout = Norn.object(pay, { name: "Payout", implements: ["finance.Payment"], properties: { ref: T.text({ maxBytes: 32 }) }, lifecycle: { states: ["pending", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
+const Payout = Norn.object(pay, { name: "Payout", implements: ["finance.Payment"], properties: { ref: T.text({ maxBytes: 32, nonBlank: true }) }, lifecycle: { states: ["pending", "settled", "rejected"], initial: "pending", endings: { settled: "completed", rejected: "cancelled" } } })
 const WirePayout = Norn.object(pay, { name: "WirePayout", extends: Payout, properties: { iban: T.text({ maxBytes: 34 }) } })
 type PayoutStates = NonNullable<(typeof WirePayout)["lifecycle"]>["states"][number]
 const Line = Norn.object(pay, {
@@ -47,6 +47,12 @@ const band = Norn.declassify(a >= b ? "high" : "low", "pay.amount", "classificat
 const amount = Norn.declassify(E.sub(a, b), "pay.amount", "variance")
 const classified = Norn.match([a - b], [{ when: [P.any()], value: "seen" }])
 const hits = Norn.match([a < b], [{ when: [true], value: "under" }], { hitPolicy: "collect" })
+const windowOverlap = E.intervalsOverlap(
+  E.param<string>("aStart"),
+  E.param<string>("aEnd"),
+  E.param<string>("bStart"),
+  E.param<string>("bEnd"),
+)
 
 const Case = Norn.object(pay, {
   name: "Case",
@@ -199,6 +205,7 @@ export type AuthoringContract = [
   Require<typeof amount extends Expr<Decimal> ? true : false>,
   Require<typeof classified extends Expr<"seen"> ? true : false>,
   Require<typeof hits extends Expr<readonly "under"[]> ? true : false>,
+  Require<typeof windowOverlap extends Expr<boolean> ? true : false>,
   Require<keyof Entry extends "amount" | "currency" | "posted" ? true : false>,
   Require<Entry extends { amount: Decimal; currency: "EGP"; posted: boolean } ? true : false>,
   Require<ReturnType<typeof E.dec> extends Expr<Decimal> & number ? true : false>,

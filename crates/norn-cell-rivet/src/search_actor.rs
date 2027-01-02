@@ -1,30 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, anyhow};
 use norn_api::scope::CellScope;
 use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
-use norn_cell::search::scoring::{
-    AuthorizedCorpus, Bm25Outcome, Bm25WandPlanner, PostingBlockRef, canonical_query_terms,
-    extract_snippet, extract_trigrams, rrf_fuse, score_bm25_exhaustive, score_vectors_exact,
-    term_bucket, trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
-};
-use norn_cell::search::segment::{
-    BlockKind, DocMetaBlock, DocStoreBlock, EncodedSegment, FilterColBlock, PostingBlock,
-    PostingBlockSummary, PostingDirBlock, SEGMENT_PREFIX_LEN, SegmentBuildConfig, SegmentBuilder,
-    SegmentToc, StoredDocFields, TrigramBlock, VectorBlock, doc_meta_label, doc_store_label,
-    filter_col_label, posting_dir_label, sha256_hex, trigram_label,
-};
+use norn_cell::search::segment::{SegmentBuildConfig, sha256_hex};
 use norn_cell::search::types::{
-    AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
-    SearchQuery, SearchResponse, VisibilitySet,
+    AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, SearchMode, SearchQuery,
+    SearchResponse, VisibilitySet,
 };
-use norn_cell::search::{LiveDocRef, selects_live_revision};
+use norn_cell::search::{ReadableRecords, Ready, SealedSegment, SearchSnapshot, SegmentHost};
 use rivetkit::action::Raw;
 use rivetkit::{Actor, ActorHttpResponse, Ctx, Request, Response};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::access::{Disclosed, Disclosures, SearchPass};
+use crate::disclosure_cache::DisclosureCache;
+use crate::disclosure_reuse::Stamp;
 
 use crate::blob_store::{
     BlobError, BlockKey, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
@@ -38,6 +32,7 @@ pub const SEARCH_ACTOR: &str = "search";
 pub const SEARCH_DEFAULT_CACHE_BYTES: u64 = 67_108_864;
 #[doc = "`pub const SEARCH_MAX_BODY_BYTES: usize`"]
 pub const SEARCH_MAX_BODY_BYTES: usize = 33_554_432;
+const DISCLOSURE_CACHE_BYTES: usize = 33_554_432;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[doc = "`pub struct SearchTombstone`"]
@@ -167,6 +162,11 @@ pub struct LoadedSearchManifest {
     pub sha256: String,
 }
 
+struct Readership {
+    disclosures: Disclosures,
+    records: ReadableRecords<Arc<VisibilitySet>>,
+}
+
 #[derive(Debug)]
 #[doc = "`pub struct SearchActorService`"]
 pub struct SearchActorService {
@@ -175,6 +175,7 @@ pub struct SearchActorService {
     prefix: String,
     coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
+    disclosures: DisclosureCache<Readership>,
     stats: Mutex<SearchServiceStats>,
 }
 
@@ -203,6 +204,7 @@ impl SearchActorService {
             store,
             scope,
             prefix,
+            disclosures: DisclosureCache::new(DISCLOSURE_CACHE_BYTES),
             stats: Mutex::new(SearchServiceStats::default()),
         })
     }
@@ -234,7 +236,7 @@ impl SearchActorService {
     #[must_use]
     #[doc = "`pub fn segment_key(&self, segment_id: &str) -> String`"]
     pub fn segment_key(&self, segment_id: &str) -> String {
-        format!("{}/segments/{segment_id}.nsg2", self.prefix)
+        format!("{}/segments/{segment_id}.nsg3", self.prefix)
     }
 
     #[doc = "`pub async fn load_manifest(&self) -> Result<Option<LoadedSearchManifest>, SearchError>`\n\n# Errors\n\n`Result<Option<LoadedSearchManifest>, SearchError>`"]
@@ -315,13 +317,12 @@ impl SearchActorService {
             ));
         }
         let (analyzer, embedding) = resolve_pins(current.as_ref(), req)?;
-        let config = req.build_config.unwrap_or_default();
-        let encoded = SegmentBuilder::build_with_config(
+        req.build_config.unwrap_or_default().validate()?;
+        let encoded = SealedSegment::build(
             &req.segment_id,
-            analyzer.clone(),
-            embedding.clone(),
+            &analyzer,
+            embedding.as_ref(),
             &req.documents,
-            config,
         )?;
         let entry = self.segment_entry(&encoded)?;
 
@@ -373,56 +374,6 @@ impl SearchActorService {
         })
     }
 
-    async fn query_against_manifest(
-        &self,
-        manifest: &SearchManifest,
-        visibility: &VisibilitySet,
-        query: &SearchQuery,
-    ) -> Result<SearchResponse, SearchError> {
-        manifest.validate()?;
-        if let Some(raw_vec) = query.vector.as_deref() {
-            let pin = manifest
-                .embedding
-                .as_ref()
-                .ok_or(SearchError::MissingEmbeddingPin)?;
-            let _validated = validate_and_prepare_vector(raw_vec, pin)?;
-        }
-        if visibility.is_empty() || manifest.segments.is_empty() {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        }
-
-        let segments = self.load_segment_headers(manifest).await?;
-        let filter_blocks = self
-            .load_requested_filters(&segments, &query.filters)
-            .await?;
-        let corpus = build_corpus(
-            &segments,
-            &filter_blocks,
-            &manifest.tombstones,
-            visibility,
-            query,
-        );
-        if corpus.is_empty() {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        }
-
-        let mut response = self
-            .dispatch_query_mode(manifest, &segments, &corpus, visibility, query)
-            .await?;
-
-        if query.include_snippets && !response.hits.is_empty() {
-            self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)
-                .await?;
-        }
-        Ok(response)
-    }
-
     #[doc = "`pub async fn compact(&self, req: &SearchCompactRequest) -> Result<SearchCompactResponse, SearchError>`\n\n# Errors\n\n`Result<SearchCompactResponse, SearchError>`"]
     pub async fn compact(
         &self,
@@ -456,7 +407,11 @@ impl SearchActorService {
         validate_safe_segment("compacted_segment_id", &seg_id)
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
 
-        let live_docs = self.collect_live_documents(&current.manifest).await?;
+        req.build_config.unwrap_or_default().validate()?;
+        let live_docs = SearchSnapshot::open(self, &current.manifest)
+            .await?
+            .live_documents(self)
+            .await?;
         let live_doc_count = u64::try_from(live_docs.len()).unwrap_or(u64::MAX);
         let mut next = current
             .manifest
@@ -473,13 +428,11 @@ impl SearchActorService {
         if live_docs.is_empty() {
             self.stage_segments(&pending).await?;
         } else {
-            let config = req.build_config.unwrap_or_default();
-            let encoded = SegmentBuilder::rebuild_prepared(
+            let encoded = SealedSegment::rebuild(
                 &seg_id,
-                current.manifest.analyzer.clone(),
-                current.manifest.embedding.clone(),
+                &current.manifest.analyzer,
+                current.manifest.embedding.as_ref(),
                 &live_docs,
-                config,
             )?;
             next.segments.push(self.segment_entry(&encoded)?);
             current.manifest.validate_advance(&next)?;
@@ -500,11 +453,12 @@ impl SearchActorService {
         })
     }
 
-    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, headers: &http::HeaderMap) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
+    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, headers: &http::HeaderMap, pass: SearchPass) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
     pub async fn governed_query(
         &self,
         query: &SearchQuery,
         headers: &http::HeaderMap,
+        pass: SearchPass,
     ) -> Result<SearchResponse, SearchError> {
         let _reader = self.coordination.gate.read().await;
         if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)
@@ -526,23 +480,50 @@ impl SearchActorService {
                 "unsupported search world".to_owned(),
             ));
         }
-        let segments = self.load_segment_headers(manifest).await?;
-        let latest = resolve_live_doc_refs(&segments, manifest);
-        let readable =
-            crate::access::search_disclosures(&self.scope, headers, latest, query).await?;
-        let locations: Vec<_> = readable.keys().copied().collect();
-        let docs = self
-            .load_doc_store_for_locations(&segments, &locations)
-            .await?;
-        let mut visibility = VisibilitySet::empty();
-        for disclosure in readable.into_values() {
-            disclosure.bind(&docs, &mut visibility);
-        }
-        self.query_against_manifest(manifest, &visibility, query)
-            .await
+        let stamp = pass
+            .stamp(&self.scope, &loaded.sha256)
+            .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let readership = match self.disclosures.get(stamp) {
+            Some(held) => held,
+            None => self.disclose(&snapshot, headers, stamp).await?,
+        };
+        let (response, skipped) = if query.mode == SearchMode::Trigram {
+            let visibility = readership.disclosures.visible(query);
+            snapshot.find_substring(self, &visibility, query).await?
+        } else {
+            snapshot.answer(self, &readership.records, query).await?
+        };
+        self.record_wand_skips(skipped);
+        Ok(response)
     }
 
-    async fn handle_http(&self, request: Request) -> Response {
+    async fn disclose(
+        &self,
+        snapshot: &SearchSnapshot<'_>,
+        headers: &http::HeaderMap,
+        asked: Stamp,
+    ) -> Result<Arc<Readership>, SearchError> {
+        let Disclosed {
+            readable,
+            authority,
+        } = crate::access::search_disclosures(&self.scope, headers, snapshot.live_records())
+            .await?;
+        let locations: Vec<_> = readable.keys().copied().collect();
+        let docs = snapshot.stored_fields(self, locations).await?;
+        let disclosures = Disclosures::gather(readable, &docs);
+        let records = snapshot.readable(disclosures.whole());
+        let weight = disclosures.weight().saturating_add(records.size());
+        let readership = Arc::new(Readership {
+            disclosures,
+            records,
+        });
+        self.disclosures
+            .insert(Stamp { authority, ..asked }, weight, &readership);
+        Ok(readership)
+    }
+
+    async fn handle_http(&self, request: Request, pass: SearchPass) -> Response {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
@@ -573,7 +554,10 @@ impl SearchActorService {
                         );
                     }
                 };
-                match self.governed_query(&req.query, request.headers()).await {
+                match self
+                    .governed_query(&req.query, request.headers(), pass)
+                    .await
+                {
                     Ok(resp) => json_ok(&resp),
                     Err(err) => search_error_response(&err),
                 }
@@ -641,29 +625,29 @@ impl SearchActorService {
         Ok(())
     }
 
-    fn segment_entry(&self, encoded: &EncodedSegment) -> Result<SegmentManifestEntry, SearchError> {
-        validate_safe_segment("segment_id", &encoded.toc.segment_id)
+    fn segment_entry(&self, encoded: &SealedSegment) -> Result<SegmentManifestEntry, SearchError> {
+        validate_safe_segment("segment_id", encoded.segment_id())
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
-        let object_path = self.segment_key(&encoded.toc.segment_id);
+        let object_path = self.segment_key(encoded.segment_id());
         self.validate_segment_path(&object_path)?;
-        let total_bytes = u64::try_from(encoded.bytes.len())
+        let total_bytes = u64::try_from(encoded.bytes().len())
             .map_err(|_err| SearchError::InvalidSegment("segment length overflow".to_owned()))?;
         Ok(SegmentManifestEntry {
-            segment_id: encoded.toc.segment_id.clone(),
+            segment_id: encoded.segment_id().to_owned(),
             object_path,
-            whole_sha256: encoded.whole_sha256.clone(),
-            toc_sha256: encoded.toc_sha256.clone(),
-            header_len: encoded.header_len,
+            whole_sha256: encoded.whole_sha256().to_owned(),
+            toc_sha256: encoded.toc_sha256().to_owned(),
+            header_len: encoded.header_len(),
             total_bytes,
-            doc_count: encoded.toc.doc_count,
+            doc_count: encoded.doc_count(),
         })
     }
 
-    async fn publish_segment(&self, encoded: &EncodedSegment) -> Result<(), SearchError> {
-        let object_path = self.segment_key(&encoded.toc.segment_id);
+    async fn publish_segment(&self, encoded: &SealedSegment) -> Result<(), SearchError> {
+        let object_path = self.segment_key(encoded.segment_id());
         match self
             .store
-            .put_create(&object_path, encoded.bytes.clone())
+            .put_create(&object_path, encoded.bytes().to_vec())
             .await
         {
             Ok(_ver) => {}
@@ -674,7 +658,7 @@ impl SearchActorService {
                     .await
                     .map_err(|err| SearchError::Storage(err.to_string()))?;
                 self.record_remote_get(existing.len());
-                if sha256_hex(&existing) != encoded.whole_sha256 {
+                if sha256_hex(&existing) != encoded.whole_sha256() {
                     return Err(SearchError::SegmentAlreadyExists(object_path));
                 }
             }
@@ -735,700 +719,61 @@ impl SearchActorService {
         })
     }
 
-    async fn fetch_verified_range(
-        &self,
-        object_path: &str,
-        start: u64,
-        end: u64,
-        expected_sha256: &str,
-        label: &str,
-    ) -> Result<Arc<[u8]>, SearchError> {
-        self.validate_segment_path(object_path)?;
-        let cache_key = BlockKey::range(object_path, start, end, expected_sha256);
-        if let Some(cached) = self.cache.shared_verified(&cache_key) {
-            self.record_cache_hit();
-            return Ok(cached);
-        }
-        self.record_cache_miss();
-        let bytes = self
-            .store
-            .get_range(object_path, start, end)
-            .await
-            .map_err(|err| SearchError::Storage(err.to_string()))?;
-        self.record_remote_get(bytes.len());
-        let actual = sha256_hex(&bytes);
-        if actual != expected_sha256 {
-            self.record_corrupt_rejection();
-            return Err(SearchError::DigestMismatch {
-                label: label.to_owned(),
-                expected: expected_sha256.to_owned(),
-                actual,
-            });
-        }
-        let bytes = Arc::<[u8]>::from(bytes);
-        self.cache.insert(cache_key, Arc::clone(&bytes));
-        Ok(bytes)
-    }
-
-    async fn fetch_toc(&self, entry: &SegmentManifestEntry) -> Result<SegmentToc, SearchError> {
-        let header_end = SEGMENT_PREFIX_LEN
-            .checked_add(u64::from(entry.header_len))
-            .ok_or_else(|| SearchError::InvalidSegment("header end overflow".to_owned()))?;
-        let raw = self
-            .fetch_verified_range(
-                &entry.object_path,
-                0,
-                header_end,
-                &entry.toc_sha256,
-                &format!("toc:{}", entry.segment_id),
-            )
-            .await?;
-        let (toc, decoded_len) = SegmentToc::decode_header(&raw)?;
-        if decoded_len != entry.header_len {
-            return Err(SearchError::InvalidSegment(format!(
-                "segment `{}` header_len mismatch",
-                entry.segment_id
-            )));
-        }
-        if toc.segment_id != entry.segment_id || toc.doc_count != entry.doc_count {
-            return Err(SearchError::InvalidSegment(format!(
-                "segment `{}` TOC metadata disagrees with manifest",
-                entry.segment_id
-            )));
-        }
-        Ok(toc)
-    }
-
-    async fn fetch_verified_block<T: DeserializeOwned>(
-        &self,
-        object_path: &str,
-        toc: &SegmentToc,
-        block_idx: usize,
-    ) -> Result<T, SearchError> {
-        let entry = toc
-            .block_table
-            .get(block_idx)
-            .ok_or_else(|| SearchError::MissingBlock(format!("block index {block_idx}")))?;
-        let end = entry
-            .offset
-            .checked_add(entry.len)
-            .ok_or_else(|| SearchError::InvalidSegment("block end overflow".to_owned()))?;
-        let raw = self
-            .fetch_verified_range(object_path, entry.offset, end, &entry.sha256, &entry.label)
-            .await?;
-        if let Err(err) = toc.verify_block(block_idx, &raw) {
-            if matches!(err, SearchError::DigestMismatch { .. }) {
-                self.record_corrupt_rejection();
-            }
-            return Err(err);
-        }
-        self.record_block_fetched();
-        serde_json::from_slice(&raw).map_err(|err| SearchError::Codec(err.to_string()))
-    }
-
-    async fn load_segment_headers(
-        &self,
-        manifest: &SearchManifest,
-    ) -> Result<Vec<LoadedSegmentHeader>, SearchError> {
-        let mut out = Vec::with_capacity(manifest.segments.len());
-        for entry in &manifest.segments {
-            let toc = self.fetch_toc(entry).await?;
-            if toc.analyzer != manifest.analyzer || toc.embedding != manifest.embedding {
-                return Err(SearchError::PinMismatch(format!(
-                    "segment `{}` pin mismatch against manifest",
-                    entry.segment_id
-                )));
-            }
-            let Some((meta_idx, _)) = toc.find_block(BlockKind::DocMeta, doc_meta_label()) else {
-                return Err(SearchError::MissingBlock(format!(
-                    "doc_meta missing in segment `{}`",
-                    entry.segment_id
-                )));
-            };
-            let doc_meta: DocMetaBlock = self
-                .fetch_verified_block(&entry.object_path, &toc, meta_idx)
-                .await?;
-            out.push(LoadedSegmentHeader {
-                object_path: entry.object_path.clone(),
-                toc,
-                doc_meta,
-            });
-        }
-        Ok(out)
-    }
-
-    async fn load_requested_filters(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        filters: &[FilterPredicate],
-    ) -> Result<Vec<BTreeMap<String, FilterColBlock>>, SearchError> {
-        let fields: BTreeSet<&str> = filters.iter().map(FilterPredicate::field).collect();
-        let mut out = Vec::with_capacity(segments.len());
-        for seg in segments {
-            let mut seg_filters = BTreeMap::new();
-            for field in &fields {
-                let label = filter_col_label(field);
-                if let Some((idx, _)) = seg.toc.find_block(BlockKind::FilterCol, &label) {
-                    let block: FilterColBlock = self
-                        .fetch_verified_block(&seg.object_path, &seg.toc, idx)
-                        .await?;
-                    seg_filters.insert((*field).to_owned(), block);
-                }
-            }
-            out.push(seg_filters);
-        }
-        Ok(out)
-    }
-
-    async fn dispatch_query_mode(
-        &self,
-        manifest: &SearchManifest,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        visibility: &VisibilitySet,
-        query: &SearchQuery,
-    ) -> Result<SearchResponse, SearchError> {
-        match query.mode {
-            SearchMode::Bm25Wand => {
-                self.run_bm25_query(segments, corpus, query.text.as_deref(), query.top_k, true)
-                    .await
-            }
-            SearchMode::Bm25Exhaustive => {
-                self.run_bm25_query(segments, corpus, query.text.as_deref(), query.top_k, false)
-                    .await
-            }
-            SearchMode::Vector => {
-                self.run_vector_query(
-                    manifest,
-                    segments,
-                    corpus,
-                    query.vector.as_deref(),
-                    query.top_k,
-                )
-                .await
-            }
-            SearchMode::Trigram => {
-                self.run_trigram_query(
-                    segments,
-                    corpus,
-                    query.substring.as_deref(),
-                    visibility,
-                    query.top_k,
-                )
-                .await
-            }
-            SearchMode::HybridRrf => {
-                self.run_hybrid_rrf(manifest, segments, corpus, visibility, query)
-                    .await
-            }
-        }
-    }
-
-    async fn run_bm25_query(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        text: Option<&str>,
-        top_k: u32,
-        use_wand: bool,
-    ) -> Result<SearchResponse, SearchError> {
-        let Some(query_text) = text else {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        };
-        let query_terms = canonical_query_terms(query_text);
-        if query_terms.is_empty() {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        }
-
-        let dir_blocks = self
-            .load_posting_dirs_for_terms(segments, corpus, &query_terms)
-            .await?;
-        let summary_storage = collect_term_summaries(&query_terms, &dir_blocks);
-        let summary_refs: Vec<Vec<(usize, &PostingBlockSummary)>> = summary_storage
-            .iter()
-            .map(|list| list.iter().map(|(seg_idx, sum)| (*seg_idx, sum)).collect())
-            .collect();
-
-        let outcome = if use_wand {
-            self.execute_wand_async(segments, corpus, &query_terms, &summary_refs, top_k)
-                .await?
-        } else {
-            self.execute_exhaustive_async(segments, corpus, &query_terms, &summary_refs, top_k)
-                .await?
-        };
-        self.record_wand_skips(outcome.blocks_skipped_wand);
-        Ok(SearchResponse {
-            hits: outcome.hits,
-            total_hits: outcome.total_hits,
-        })
-    }
-
-    async fn load_posting_dirs_for_terms(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        query_terms: &[(String, u32)],
-    ) -> Result<Vec<BTreeMap<String, Vec<PostingBlockSummary>>>, SearchError> {
-        let active_segs = active_segment_indices(corpus);
-        let mut out = Vec::with_capacity(segments.len());
-        for (seg_idx, seg) in segments.iter().enumerate() {
-            let mut seg_terms: BTreeMap<String, Vec<PostingBlockSummary>> = BTreeMap::new();
-            if !active_segs.contains(&seg_idx) {
-                out.push(seg_terms);
-                continue;
-            }
-            let buckets: BTreeSet<u32> = query_terms
-                .iter()
-                .map(|(term, _tf)| term_bucket(term, seg.toc.term_buckets))
-                .collect();
-            for bucket in buckets {
-                let label = posting_dir_label(bucket);
-                if let Some((idx, _)) = seg.toc.find_block(BlockKind::PostingDir, &label) {
-                    let dir: PostingDirBlock = self
-                        .fetch_verified_block(&seg.object_path, &seg.toc, idx)
-                        .await?;
-                    for (term, _tf) in query_terms {
-                        if let Some(list) = dir.terms.get(term) {
-                            seg_terms.insert(term.clone(), list.clone());
-                        }
-                    }
-                }
-            }
-            out.push(seg_terms);
-        }
-        Ok(out)
-    }
-
-    async fn execute_wand_async(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        query_terms: &[(String, u32)],
-        summary_refs: &[Vec<(usize, &PostingBlockSummary)>],
-        top_k: u32,
-    ) -> Result<Bm25Outcome, SearchError> {
-        let mut planner = Bm25WandPlanner::new(corpus, query_terms, summary_refs, top_k);
-        loop {
-            let needed = planner.next_needed_blocks();
-            if needed.is_empty() {
-                break;
-            }
-            for block_ref in needed {
-                let seg = segments.get(block_ref.segment_idx).ok_or_else(|| {
-                    SearchError::MissingBlock(format!("segment {}", block_ref.segment_idx))
-                })?;
-                let block: PostingBlock = self
-                    .fetch_verified_block(&seg.object_path, &seg.toc, block_ref.block_idx)
-                    .await?;
-                planner.provide_block(block_ref, &block);
-            }
-        }
-        Ok(planner.finish())
-    }
-
-    async fn execute_exhaustive_async(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        query_terms: &[(String, u32)],
-        summary_refs: &[Vec<(usize, &PostingBlockSummary)>],
-        top_k: u32,
-    ) -> Result<Bm25Outcome, SearchError> {
-        let mut to_fetch = BTreeSet::new();
-        for list in summary_refs {
-            for (seg_idx, summary) in list {
-                let has_auth = summary
-                    .doc_ids
-                    .iter()
-                    .any(|doc_id| corpus.by_location.contains_key(&(*seg_idx, *doc_id)));
-                if has_auth && let Ok(block_idx) = usize::try_from(summary.block_index) {
-                    to_fetch.insert(PostingBlockRef {
-                        segment_idx: *seg_idx,
-                        block_idx,
-                    });
-                }
-            }
-        }
-        let mut loaded: BTreeMap<PostingBlockRef, PostingBlock> = BTreeMap::new();
-        for block_ref in to_fetch {
-            let seg = segments.get(block_ref.segment_idx).ok_or_else(|| {
-                SearchError::MissingBlock(format!("segment {}", block_ref.segment_idx))
-            })?;
-            let block: PostingBlock = self
-                .fetch_verified_block(&seg.object_path, &seg.toc, block_ref.block_idx)
-                .await?;
-            loaded.insert(block_ref, block);
-        }
-        score_bm25_exhaustive(corpus, query_terms, summary_refs, top_k, |block_ref| {
-            loaded
-                .get(&block_ref)
-                .cloned()
-                .ok_or_else(|| SearchError::MissingBlock(format!("{block_ref:?}")))
-        })
-    }
-
-    async fn run_vector_query(
-        &self,
-        manifest: &SearchManifest,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        query_vector: Option<&[f32]>,
-        top_k: u32,
-    ) -> Result<SearchResponse, SearchError> {
-        let Some(raw_vec) = query_vector else {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        };
-        let pin = manifest
-            .embedding
-            .as_ref()
-            .ok_or(SearchError::MissingEmbeddingPin)?;
-        let _validated = validate_and_prepare_vector(raw_vec, pin)?;
-
-        let active_segs = active_segment_indices(corpus);
-        let mut owned_blocks: Vec<(usize, VectorBlock)> = Vec::new();
-        for (seg_idx, seg) in segments.iter().enumerate() {
-            if !active_segs.contains(&seg_idx) {
-                continue;
-            }
-            for (block_idx, _) in seg.toc.blocks_of_kind(BlockKind::Vector) {
-                let block: VectorBlock = self
-                    .fetch_verified_block(&seg.object_path, &seg.toc, block_idx)
-                    .await?;
-                owned_blocks.push((seg_idx, block));
-            }
-        }
-        let refs: Vec<(usize, &VectorBlock)> = owned_blocks
-            .iter()
-            .map(|(seg_idx, block)| (*seg_idx, block))
-            .collect();
-        let outcome = score_vectors_exact(corpus, pin, raw_vec, &refs, top_k)?;
-        Ok(SearchResponse {
-            hits: outcome.hits,
-            total_hits: outcome.total_hits,
-        })
-    }
-
-    async fn run_trigram_query(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        substring: Option<&str>,
-        visibility: &VisibilitySet,
-        top_k: u32,
-    ) -> Result<SearchResponse, SearchError> {
-        let Some(sub) = substring else {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        };
-        if sub.is_empty() {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        }
-        let seg_trigrams = self.load_trigram_buckets(segments, corpus, sub).await?;
-        let candidates = trigram_candidates(corpus, sub, &seg_trigrams);
-        let stored_docs = self
-            .load_doc_store_for_locations(segments, &candidates)
-            .await?;
-        let outcome =
-            verify_trigram_matches(corpus, sub, &candidates, &stored_docs, visibility, top_k);
-        Ok(SearchResponse {
-            hits: outcome.hits,
-            total_hits: outcome.total_hits,
-        })
-    }
-
-    async fn load_trigram_buckets(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        substring: &str,
-    ) -> Result<Vec<BTreeMap<String, Vec<u32>>>, SearchError> {
-        let trigrams = extract_trigrams(substring);
-        let active_segs = active_segment_indices(corpus);
-        let mut out = Vec::with_capacity(segments.len());
-
-        for (seg_idx, seg) in segments.iter().enumerate() {
-            let mut seg_map = BTreeMap::new();
-            if !active_segs.contains(&seg_idx) || trigrams.is_empty() {
-                out.push(seg_map);
-                continue;
-            }
-            let buckets: BTreeSet<u32> = trigrams
-                .iter()
-                .map(|tri| term_bucket(&encode_trigram_hex(*tri), seg.toc.trigram_buckets))
-                .collect();
-            for bucket in buckets {
-                let label = trigram_label(bucket);
-                if let Some((idx, _)) = seg.toc.find_block(BlockKind::Trigram, &label) {
-                    let block: TrigramBlock = self
-                        .fetch_verified_block(&seg.object_path, &seg.toc, idx)
-                        .await?;
-                    for (tri_hex, ids) in block.postings {
-                        seg_map.insert(tri_hex, ids);
-                    }
-                }
-            }
-            out.push(seg_map);
-        }
-        Ok(out)
-    }
-
-    async fn run_hybrid_rrf(
-        &self,
-        manifest: &SearchManifest,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        visibility: &VisibilitySet,
-        query: &SearchQuery,
-    ) -> Result<SearchResponse, SearchError> {
-        let fusion_k = query.top_k.saturating_mul(4).max(64);
-        let text = query.text.as_deref().filter(|s| !s.trim().is_empty());
-        let vector = query.vector.as_deref();
-        let substring = query.substring.as_deref().filter(|s| !s.is_empty());
-        let multiple = [text.is_some(), vector.is_some(), substring.is_some()]
-            .into_iter()
-            .filter(|active| *active)
-            .count()
-            > 1;
-        let limit = if multiple {
-            u32::try_from(corpus.by_location.len()).unwrap_or(u32::MAX)
-        } else {
-            fusion_k
-        };
-        let mut lists = Vec::new();
-        let mut matched = BTreeSet::new();
-        let mut total_hits = 0;
-        let mut add = |response: SearchResponse| {
-            if multiple {
-                matched.extend(
-                    response
-                        .hits
-                        .iter()
-                        .map(|hit| (hit.object_type.clone(), hit.object_id.clone())),
-                );
-                total_hits = u64::try_from(matched.len()).unwrap_or(u64::MAX);
-            } else {
-                total_hits = response.total_hits;
-            }
-            let mut prefix = response.hits;
-            prefix.truncate(usize::try_from(fusion_k).unwrap_or(usize::MAX));
-            prefix.shrink_to_fit();
-            lists.push(prefix);
-        };
-        if text.is_some() {
-            add(self
-                .run_bm25_query(segments, corpus, text, limit, false)
-                .await?);
-        }
-        if vector.is_some() {
-            add(self
-                .run_vector_query(manifest, segments, corpus, vector, limit)
-                .await?);
-        }
-        if substring.is_some() {
-            add(self
-                .run_trigram_query(segments, corpus, substring, visibility, limit)
-                .await?);
-        }
-        let refs: Vec<&[SearchHit]> = lists.iter().map(Vec::as_slice).collect();
-        let fused = rrf_fuse(&refs, query.top_k);
-        Ok(SearchResponse {
-            hits: fused,
-            total_hits,
-        })
-    }
-
-    async fn attach_snippets(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        corpus: &AuthorizedCorpus,
-        visibility: &VisibilitySet,
-        query: &SearchQuery,
-        hits: &mut [SearchHit],
-    ) -> Result<(), SearchError> {
-        let mut key_to_loc: BTreeMap<(String, String), (usize, u32)> = BTreeMap::new();
-        for (&loc, doc) in &corpus.by_location {
-            key_to_loc.insert((doc.object_type.clone(), doc.object_id.clone()), loc);
-        }
-        let locations: Vec<(usize, u32)> = hits
-            .iter()
-            .filter_map(|hit| {
-                key_to_loc
-                    .get(&(hit.object_type.clone(), hit.object_id.clone()))
-                    .copied()
-            })
-            .collect();
-        let stored_docs = self
-            .load_doc_store_for_locations(segments, &locations)
-            .await?;
-        let query_terms: Vec<String> = query.text.as_deref().map_or_default(|text| {
-            canonical_query_terms(text)
-                .into_iter()
-                .map(|(term, _tf)| term)
-                .collect()
-        });
-
-        for hit in hits {
-            let key = (hit.object_type.clone(), hit.object_id.clone());
-            if let Some(loc) = key_to_loc.get(&key)
-                && let Some(stored) = stored_docs.get(loc)
-            {
-                hit.snippet = extract_snippet(
-                    stored,
-                    &hit.object_type,
-                    &hit.object_id,
-                    visibility,
-                    &query_terms,
-                    query.substring.as_deref(),
-                );
-            }
-        }
-        Ok(())
-    }
-
-    async fn load_doc_store_for_locations(
-        &self,
-        segments: &[LoadedSegmentHeader],
-        locations: &[(usize, u32)],
-    ) -> Result<BTreeMap<(usize, u32), StoredDocFields>, SearchError> {
-        let mut chunks_needed: BTreeSet<(usize, u32)> = BTreeSet::new();
-        for &(seg_idx, doc_id) in locations {
-            if let Some(seg) = segments.get(seg_idx) {
-                let chunk = doc_id
-                    .checked_div(seg.toc.doc_store_block_size.max(1))
-                    .unwrap_or(0);
-                chunks_needed.insert((seg_idx, chunk));
-            }
-        }
-        let mut out = BTreeMap::new();
-        let mut blocks = BTreeMap::new();
-        for (seg_idx, seg) in segments.iter().enumerate() {
-            for (idx, entry) in seg.toc.blocks_of_kind(BlockKind::DocStore) {
-                blocks.entry((seg_idx, entry.label.as_str())).or_insert(idx);
-            }
-        }
-        for (seg_idx, chunk_index) in chunks_needed {
-            let Some(seg) = segments.get(seg_idx) else {
-                continue;
-            };
-            let label = doc_store_label(chunk_index);
-            if let Some(&idx) = blocks.get(&(seg_idx, label.as_str())) {
-                let block: DocStoreBlock = self
-                    .fetch_verified_block(&seg.object_path, &seg.toc, idx)
-                    .await?;
-                for doc in block.docs {
-                    out.insert((seg_idx, doc.doc_id), doc);
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    async fn collect_live_documents(
-        &self,
-        manifest: &SearchManifest,
-    ) -> Result<Vec<SearchDocument>, SearchError> {
-        let segments = self.load_segment_headers(manifest).await?;
-        let latest = resolve_live_doc_refs(&segments, manifest);
-        let locations: Vec<(usize, u32)> = latest
-            .values()
-            .map(|live| (live.segment_idx, live.doc_id))
-            .collect();
-        let stored_docs = self
-            .load_doc_store_for_locations(&segments, &locations)
-            .await?;
-        let vectors = self.load_all_vectors(&segments).await?;
-
-        let mut docs = Vec::with_capacity(latest.len());
-        for (idx, ((object_type, object_id), live)) in latest.into_iter().enumerate() {
-            let new_doc_id = u32::try_from(idx).map_err(|_err| {
-                SearchError::InvalidSegment("compacted doc_id overflow".to_owned())
-            })?;
-            let stored = stored_docs
-                .get(&(live.segment_idx, live.doc_id))
-                .ok_or_else(|| {
-                    SearchError::MissingBlock(format!(
-                        "stored doc missing for segment {} doc {}",
-                        live.segment_idx, live.doc_id
-                    ))
-                })?;
-            let embedding = vectors.get(&(live.segment_idx, live.doc_id)).cloned();
-            docs.push(SearchDocument {
-                doc_id: new_doc_id,
-                object_type,
-                object_id,
-                version: live.version,
-                commit_seq: live.commit_seq,
-                text_fields: stored.text_fields.clone(),
-                filter_fields: stored.filter_fields.clone(),
-                embedding,
-            });
-        }
-        Ok(docs)
-    }
-
-    async fn load_all_vectors(
-        &self,
-        segments: &[LoadedSegmentHeader],
-    ) -> Result<BTreeMap<(usize, u32), Vec<f32>>, SearchError> {
-        let mut out = BTreeMap::new();
-        for (seg_idx, seg) in segments.iter().enumerate() {
-            for (block_idx, _) in seg.toc.blocks_of_kind(BlockKind::Vector) {
-                let block: VectorBlock = self
-                    .fetch_verified_block(&seg.object_path, &seg.toc, block_idx)
-                    .await?;
-                for entry in block.entries {
-                    let vec: Vec<f32> = entry.vector_bits.into_iter().map(f32::from_bits).collect();
-                    out.insert((seg_idx, entry.doc_id), vec);
-                }
-            }
-        }
-        Ok(out)
+    fn counters(&self) -> MutexGuard<'_, SearchServiceStats> {
+        self.stats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn record_remote_get(&self, bytes_len: usize) {
-        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stats = self.counters();
         stats.remote_gets = stats.remote_gets.saturating_add(1);
         stats.remote_bytes = stats
             .remote_bytes
             .saturating_add(u64::try_from(bytes_len).unwrap_or(u64::MAX));
     }
 
-    fn record_cache_hit(&self) {
-        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        stats.cache_hits = stats.cache_hits.saturating_add(1);
+    fn record_wand_skips(&self, skipped: u64) {
+        let mut stats = self.counters();
+        stats.blocks_skipped_wand = stats.blocks_skipped_wand.saturating_add(skipped);
+    }
+}
+
+impl SegmentHost for SearchActorService {
+    async fn read(
+        &self,
+        object_path: &str,
+        _digest: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, SearchError> {
+        self.validate_segment_path(object_path)?;
+        let bytes = self
+            .store
+            .get_range(object_path, range.start, range.end)
+            .await
+            .map_err(|err| SearchError::Storage(err.to_string()))?;
+        self.record_remote_get(bytes.len());
+        Ok(bytes)
     }
 
-    fn record_cache_miss(&self) {
-        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        stats.cache_misses = stats.cache_misses.saturating_add(1);
+    fn held(&self, object_path: &str, digest: &str, part: &str) -> Option<Ready> {
+        let held = self.cache.ready(&BlockKey::part(object_path, digest, part));
+        let mut stats = self.counters();
+        if held.is_some() {
+            stats.cache_hits = stats.cache_hits.saturating_add(1);
+        } else {
+            stats.cache_misses = stats.cache_misses.saturating_add(1);
+        }
+        held
     }
 
-    fn record_block_fetched(&self) {
-        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+    fn hold(&self, object_path: &str, digest: &str, part: &str, bytes: usize, value: Ready) {
+        let key = BlockKey::part(object_path, digest, part);
+        self.cache.insert_ready(key, bytes, value);
+        let mut stats = self.counters();
         stats.blocks_fetched = stats.blocks_fetched.saturating_add(1);
     }
 
-    fn record_wand_skips(&self, skipped: u64) {
-        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        stats.blocks_skipped_wand = stats.blocks_skipped_wand.saturating_add(skipped);
-    }
-
-    fn record_corrupt_rejection(&self) {
-        let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+    fn refuse(&self, _object_path: &str, _digest: &str, _range: Range<u64>) {
+        let mut stats = self.counters();
         stats.corrupt_rejections = stats.corrupt_rejections.saturating_add(1);
     }
 }
@@ -1463,18 +808,13 @@ impl Actor for SearchActor {
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
         let target = crate::router::RouteTarget::Search(self.service.scope.clone());
-        let _actor = match crate::access::admit(&target, &mut req, SEARCH_MAX_BODY_BYTES).await {
-            Ok(actor) => actor,
+        let pass = match crate::access::admit_search(&target, &mut req, SEARCH_MAX_BODY_BYTES).await
+        {
+            Ok((_actor, pass)) => pass,
             Err(refused) => return Ok((*refused).into()),
         };
-        Ok(self.service.handle_http(req).await.into())
+        Ok(self.service.handle_http(req, pass).await.into())
     }
-}
-
-struct LoadedSegmentHeader {
-    object_path: String,
-    toc: SegmentToc,
-    doc_meta: DocMetaBlock,
 }
 
 fn resolve_pins(
@@ -1506,80 +846,6 @@ fn resolve_pins(
             req.embedding.clone(),
         ))
     }
-}
-
-fn resolve_live_doc_refs(
-    segments: &[LoadedSegmentHeader],
-    manifest: &SearchManifest,
-) -> BTreeMap<(String, String), LiveDocRef> {
-    let mut latest: BTreeMap<(String, String), LiveDocRef> = BTreeMap::new();
-    for (segment_idx, seg) in segments.iter().enumerate() {
-        for entry in &seg.doc_meta.docs {
-            let key = (entry.object_type.clone(), entry.object_id.clone());
-            let cand = LiveDocRef {
-                segment_idx,
-                doc_id: entry.doc_id,
-                version: entry.version,
-                commit_seq: entry.commit_seq,
-            };
-            if selects_live_revision(
-                cand,
-                latest.get(&key).copied(),
-                manifest.tombstones.get(&key).copied(),
-            ) {
-                latest.insert(key, cand);
-            }
-        }
-    }
-    latest
-}
-
-fn build_corpus(
-    segments: &[LoadedSegmentHeader],
-    filter_blocks: &[BTreeMap<String, FilterColBlock>],
-    tombstones: &BTreeMap<(String, String), u64>,
-    visibility: &VisibilitySet,
-    query: &SearchQuery,
-) -> AuthorizedCorpus {
-    let metas: Vec<&DocMetaBlock> = segments.iter().map(|seg| &seg.doc_meta).collect();
-    let filter_refs: Vec<BTreeMap<String, &FilterColBlock>> = filter_blocks
-        .iter()
-        .map(|map| map.iter().map(|(k, v)| (k.clone(), v)).collect())
-        .collect();
-    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)
-}
-
-fn active_segment_indices(corpus: &AuthorizedCorpus) -> BTreeSet<usize> {
-    corpus
-        .by_location
-        .keys()
-        .map(|(seg_idx, _doc_id)| *seg_idx)
-        .collect()
-}
-
-fn collect_term_summaries(
-    query_terms: &[(String, u32)],
-    dir_blocks: &[BTreeMap<String, Vec<PostingBlockSummary>>],
-) -> Vec<Vec<(usize, PostingBlockSummary)>> {
-    query_terms
-        .iter()
-        .map(|(term, _tf)| {
-            let mut list = Vec::new();
-            for (seg_idx, map) in dir_blocks.iter().enumerate() {
-                if let Some(summaries) = map.get(term) {
-                    for summary in summaries {
-                        list.push((seg_idx, summary.clone()));
-                    }
-                }
-            }
-            list
-        })
-        .collect()
-}
-
-fn encode_trigram_hex(tri: [u8; 3]) -> String {
-    let [b0, b1, b2] = tri;
-    format!("{b0:02x}{b1:02x}{b2:02x}")
 }
 
 fn json_ok<T: Serialize>(value: &T) -> Response {
