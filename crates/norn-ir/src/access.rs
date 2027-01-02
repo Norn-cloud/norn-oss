@@ -149,8 +149,10 @@ impl PolicyRoot {
             serde_json::from_value(value).map(Self::Access)
         } else if value.get("policyVersion").is_some() {
             serde_json::from_value(value).map(Self::Obligations)
-        } else {
+        } else if value.get("policyId").is_some() {
             serde_json::from_value(value).map(Self::Approval)
+        } else {
+            crate::forms::unmatched("PolicyRoot")
         }
     }
 }

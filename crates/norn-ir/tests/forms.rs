@@ -9,7 +9,10 @@ use serde::de::IntoDeserializer as _;
 use serde_json::{Value, json};
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "data did not match any variant of untagged enum EntityRoot"
+)]
 enum AnyEntity {
     V2(EntityRootV2),
     V2Interface(EntityInterfaceRootV2),
@@ -31,7 +34,10 @@ impl From<AnyEntity> for EntityRoot {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "data did not match any variant of untagged enum PolicyRoot"
+)]
 enum AnyPolicy {
     Obligations(ObligationPolicyRoot),
     Approval(ApprovalPolicyRoot),
@@ -158,28 +164,40 @@ fn change(tc: &hegel::TestCase, payload: &mut Value) {
     }
 }
 
-fn ir<T: for<'de> Deserialize<'de>>(value: JsonValue) -> Result<T, serde::de::value::Error> {
+fn ir<T: for<'de> Deserialize<'de>>(value: JsonValue) -> Result<T, String> {
     T::deserialize(value.into_deserializer())
+        .map_err(|error: serde::de::value::Error| error.to_string())
+}
+
+fn json<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
+    T::deserialize(value).map_err(|error| error.to_string())
+}
+
+fn text<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).map_err(|error| error.to_string())
 }
 
 fn same(payload: &Value) -> bool {
-    let entity = serde_json::from_value::<AnyEntity>(payload.clone()).map(EntityRoot::from);
-    let policy = serde_json::from_value::<AnyPolicy>(payload.clone()).map(PolicyRoot::from);
+    let entity = json::<AnyEntity>(payload).map(EntityRoot::from);
+    let policy = json::<AnyPolicy>(payload).map(PolicyRoot::from);
+    assert_eq!(json(payload), entity);
+    assert_eq!(json(payload), policy);
+    assert_eq!(text(&payload.to_string()), entity);
+    assert_eq!(text(&payload.to_string()), policy);
     let (entity, policy) = (entity.ok(), policy.ok());
     assert_eq!(EntityRoot::from_json(payload.clone()).ok(), entity);
     assert_eq!(PolicyRoot::from_json(payload.clone()).ok(), policy);
-    assert_eq!(serde_json::from_value(payload.clone()).ok(), entity);
-    assert_eq!(serde_json::from_value(payload.clone()).ok(), policy);
-    let text = payload.to_string();
-    assert_eq!(serde_json::from_str(&text).ok(), entity);
-    assert_eq!(serde_json::from_str(&text).ok(), policy);
-    if let Ok(tree) = serde_json::from_value::<JsonValue>(payload.clone()) {
-        let wanted = ir::<AnyEntity>(tree.clone()).map(EntityRoot::from);
-        assert_eq!(ir::<EntityRoot>(tree.clone()).ok(), wanted.ok());
-        let wanted = ir::<AnyPolicy>(tree.clone()).map(PolicyRoot::from);
-        assert_eq!(ir::<PolicyRoot>(tree).ok(), wanted.ok());
+    if let Ok(tree) = json::<JsonValue>(payload) {
+        same_ir(&tree);
     }
     entity.is_some() || policy.is_some()
+}
+
+fn same_ir(tree: &JsonValue) {
+    let wanted = ir::<AnyEntity>(tree.clone()).map(EntityRoot::from);
+    assert_eq!(ir(tree.clone()), wanted);
+    let wanted = ir::<AnyPolicy>(tree.clone()).map(PolicyRoot::from);
+    assert_eq!(ir(tree.clone()), wanted);
 }
 
 #[test]
@@ -204,10 +222,23 @@ fn a_form_is_read_as_if_each_were_tried() {
                 JsonValue::Object([("demo/1.0.0".to_owned(), JsonValue::Number(number))].into()),
             );
             let tree = JsonValue::Object(members);
-            assert!(
-                ir::<EntityRoot>(tree.clone()).is_err() && ir::<AnyEntity>(tree.clone()).is_err()
-            );
-            assert!(ir::<PolicyRoot>(tree.clone()).is_err() && ir::<AnyPolicy>(tree).is_err());
+            assert!(ir::<EntityRoot>(tree.clone()).is_err());
+            assert!(ir::<PolicyRoot>(tree.clone()).is_err());
+            same_ir(&tree);
         }
     });
+    crate::check_property(0..payloads.len(), |index| {
+        let once = payloads[index].to_string();
+        let twice = once.replacen('{', r#"{"extensions":{"demo/1.0.0":{"a":1,"a":2}},"#, 1);
+        assert!(text::<EntityRoot>(&twice).is_err() && text::<PolicyRoot>(&twice).is_err());
+    });
+    crate::check_property(
+        [
+            json!([]),
+            json!(["p", "demo.Order", "always", ["reviewer"]]),
+        ],
+        |list| {
+            assert!(json::<EntityRoot>(&list).is_err() && json::<PolicyRoot>(&list).is_err());
+        },
+    );
 }

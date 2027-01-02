@@ -96,9 +96,7 @@ impl EntityRoot {
             Some("objectTypeExtension") => serde_json::from_value(value).map(Self::V2Extension),
             Some("propertyTypes") => serde_json::from_value(value).map(Self::V2PropertyTypes),
             Some("markings") => serde_json::from_value(value).map(Self::V2Markings),
-            Some(_) | None => Err(serde::de::Error::custom(
-                "data did not match any variant of untagged enum EntityRoot",
-            )),
+            Some(_) | None => crate::forms::unmatched("EntityRoot"),
         }
     }
 
