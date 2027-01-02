@@ -4497,6 +4497,94 @@
       "function": "releases",
       "before": " && !holder.other_record",
       "after": ""
+    },
+    {
+      "name": "claim-work-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "allowed",
+      "before": "(Step::Claim | Step::Withdraw, Phase::Waiting)\n",
+      "after": "(Step::Claim | Step::Withdraw, Phase::Waiting | Phase::Claimed)\n"
+    },
+    {
+      "name": "report-after-claim-closed",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "allowed",
+      "before": "| (Step::Report, Phase::Claimed)\n",
+      "after": "| (Step::Report, Phase::Claimed | Phase::Closed)\n"
+    },
+    {
+      "name": "forget-late-success",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "allowed",
+      "before": "matches!(now.evidence, Evidence::Nothing)\n        }\n        (Step::Claim",
+      "after": "matches!(now.evidence, Evidence::Nothing | Evidence::Success)\n        }\n        (Step::Claim"
+    },
+    {
+      "name": "change-work-that-left",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "allowed",
+      "before": "| (Step::Leave, _) => !now.left,",
+      "after": "| (Step::Leave, _) => true,"
+    },
+    {
+      "name": "leave-ended-claim-open",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "next",
+      "before": "Step::Close => (Phase::Closed, evidence, left),",
+      "after": "Step::Close => (phase, evidence, left),"
+    },
+    {
+      "name": "read-half-a-claim",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "whole",
+      "before": "Phase::Claimed | Phase::Reported | Phase::Closed => held,",
+      "after": "Phase::Claimed | Phase::Reported | Phase::Closed => true,"
+    },
+    {
+      "name": "run-claim-at-its-expiry",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "running",
+      "before": "!now.left && at < expires_at,",
+      "after": "!now.left && at <= expires_at,"
+    },
+    {
+      "name": "run-reported-claim",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "running",
+      "before": "(Phase::Claimed, Some(expires_at))",
+      "after": "(Phase::Claimed | Phase::Reported, Some(expires_at))"
+    },
+    {
+      "name": "run-claim-of-work-that-left",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "running",
+      "before": "!now.left && at < expires_at,",
+      "after": "at < expires_at,"
+    },
+    {
+      "name": "grant-endless-lease",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "lease_fits",
+      "before": "lease != 0 && lease <= most",
+      "after": "lease != 0"
+    },
+    {
+      "name": "reuse-attempt-number",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "follows",
+      "before": "earlier < generation",
+      "after": "earlier <= generation"
     }
   ],
   "bridges": {

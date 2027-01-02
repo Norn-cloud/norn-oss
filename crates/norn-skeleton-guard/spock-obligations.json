@@ -30,6 +30,23 @@
     },
     "specification_sha256": "8c3435247c3916cff75ab260d4efef4e92502e700ab14c7c2e98d9a8d8277974"
   },
+  "spock:prove:external-work": {
+    "model": "external_work",
+    "obligation_statements": {
+      "State::claim_once": "86b29db60e99b20ef3699e2bb7956e243ff43cc1708c2503fad73653e6dbd835",
+      "State::compensating": "abe795f516ba98e550a25105113d685b7cb6cd1c25a5436652ed35df26502f7b",
+      "State::deciding": "4c653ecf05469ce10640d4029e88e4354cdab00853a445e3b1746798d687670b",
+      "State::earlier_ended": "51ec48f535a137f764ce9cfb43c3795e6f315d342df7ea995f5f3dfc59451d7d",
+      "State::ending": "e77b08f31df098250f0d2e99148a5dab69be56c8caec479352d29d48bc43db8f",
+      "State::evidence": "9708f05689d1c0c416fab0242114876f99f541d544b59611c13b924d6b345c9e",
+      "State::reissue": "280ca5caaa1cdd7d66e0eac2f3f5e6077ed8f55453e3398819311411e8089381",
+      "State::restoring": "48a0df5792dac169de43edec04a8b1a48efd5466c01e751341d126ce339b432e",
+      "State::stable": "04326bc516ff7a33d3e7e9bb73497a2cba1f857e5ccfa3e6166dfd11f35bf459",
+      "State::well_formed": "654f7907678d3c4931cf33df85529769d70f1ad40fd91ccd31b2aca3d58c24c6",
+      "State::withdrawal": "ed09d52d54206f6068147a0bae5f54f46387b85fd3bc635e7e3ee402ae49f9bc"
+    },
+    "specification_sha256": "1193ea6637e9dcd02cdac932bb59511fb2b2f9ae9ef008ed1b5a452025e8b738"
+  },
   "spock:prove:handoff": {
     "model": "handoff",
     "obligation_statements": {

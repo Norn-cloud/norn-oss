@@ -4,8 +4,8 @@ use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
 use norn_ir::access::{
-    AUDIT_ACTION, AUDIT_RESOURCE, AccessCondition, AccessRule, MARKING_RESOURCE_TYPE,
-    ResourceCompareOp, ResourceOperand,
+    AUDIT_ACTION, AUDIT_RESOURCE, AccessCondition, AccessRule, CONNECTOR_RESOURCE,
+    MARKING_RESOURCE_TYPE, ResourceCompareOp, ResourceOperand, connector_duty,
 };
 
 use super::{
@@ -54,6 +54,10 @@ fn names_no_record(rule: &AccessRule) -> bool {
     match rule.resource_type.as_str() {
         MARKING_RESOURCE_TYPE => true,
         AUDIT_RESOURCE => matches!(rule.actions.as_slice(), [action] if action == AUDIT_ACTION),
+        CONNECTOR_RESOURCE => rule
+            .actions
+            .iter()
+            .all(|action| connector_duty(action).is_some()),
         _ => false,
     }
 }
@@ -215,6 +219,13 @@ mod tests {
             ("norn.Activity", json!(["norn.read"]), true),
             ("norn.Other", json!(["norn.audit"]), true),
             ("norn.Marking", json!(["norn.reveal"]), false),
+            ("norn.Connector", json!(["norn.serve:mail"]), false),
+            (
+                "norn.Connector",
+                json!(["norn.settle:mail", "norn.read"]),
+                true,
+            ),
+            ("store.Item", json!(["norn.serve:mail"]), true),
         ] {
             let scope = json!({"dimensions": ["org", "environment"]});
             let auditor = json!({"role": {"anyOf": ["auditor"]}});

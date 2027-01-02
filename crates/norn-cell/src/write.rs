@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{FactChange, RuntimeValue as Value};
+use norn_kernel::world::outbox::Queue;
 use norn_kernel::{EffectiveValuesError, TypeCatalog};
 use norn_projections::PropertyColumn;
 use norn_projections::sqlite_ddl::{
@@ -136,6 +137,14 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) link_order_needed: bool,
     keeps: Option<crate::store::KeptValues>,
     pub(crate) keeps_values: bool,
+    pub(crate) outside: OutsideWork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutsideWork {
+    NotServed,
+    Unused,
+    Used,
 }
 
 type KnownSnapshot = (
@@ -167,6 +176,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_order_needed: false,
             keeps,
             keeps_values: false,
+            outside: OutsideWork::Unused,
         }
     }
 
@@ -292,6 +302,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .extend(crate::link_lineage::endpoint_markings(self)?);
         }
         if let Some(c) = &self.batch.consumes {
+            if !self.reader().is_pending(c)? {
+                return Err(CellError::NotPending(c.clone()));
+            }
             self.consume(c)?;
         }
         let mut written = Vec::with_capacity(
@@ -628,10 +641,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             .transpose()
     }
 
-    fn consume(&self, consumption: &Consumption) -> Result<(), CellError> {
-        if !self.reader().is_pending(consumption)? {
-            return Err(CellError::NotPending(consumption.clone()));
-        }
+    pub(crate) fn consume(&self, consumption: &Consumption) -> Result<(), CellError> {
         let seq = self.commit_seq_sql()?;
         match consumption {
             Consumption::Timer { timer_id, .. } => {
@@ -2168,7 +2178,16 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     pub(crate) fn apply_effects(&mut self) -> Result<(), CellError> {
         for effect in &self.batch.effects {
             match effect {
-                EffectRow::Enqueue { command } => self.enqueue(command)?,
+                EffectRow::Enqueue { command } => {
+                    if self.queue_of(command) == Queue::External {
+                        self.outside = OutsideWork::Used;
+                    }
+                    self.enqueue(command)?;
+                }
+                EffectRow::External { change } => {
+                    self.outside = OutsideWork::Used;
+                    self.apply_external(change)?;
+                }
                 EffectRow::ClaimPerform {
                     command_id,
                     generation,
@@ -2180,6 +2199,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     confirmed_outcome,
                     fenced_at,
                 } => {
+                    self.refuse_external(command_id, *generation)?;
                     self.reconcile_outbox(
                         command_id,
                         *generation,
@@ -2193,13 +2213,19 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     generation,
                     ok,
                     fenced_at,
-                } => self.record_compensation(command_id, *generation, *ok, *fenced_at)?,
+                } => {
+                    self.refuse_external(command_id, *generation)?;
+                    self.record_compensation(command_id, *generation, *ok, *fenced_at)?;
+                }
                 EffectRow::RecordLateOutcome {
                     command_id,
                     proof,
                     ok,
                     outcome,
-                } => self.record_late_outcome(command_id, *proof, *ok, outcome)?,
+                } => {
+                    self.refuse_external(command_id, proof.generation)?;
+                    self.record_late_outcome(command_id, *proof, *ok, outcome)?;
+                }
                 EffectRow::Schedule { timer } => self.schedule(timer)?,
                 EffectRow::CancelTimer { timer_id } => {
                     crate::timer_hold::untrack(self.conn, timer_id)?;
@@ -2213,14 +2239,28 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(())
     }
 
-    fn enqueue(&self, cmd: &OutboxCommand) -> Result<(), CellError> {
+    fn queue_of(&self, command: &OutboxCommand) -> Queue {
+        if self.outside != OutsideWork::NotServed
+            && crate::external_work::is_external(&command.command)
+        {
+            Queue::External
+        } else {
+            crate::read::classify(&command.command)
+        }
+    }
+
+    pub(crate) fn enqueue(&self, cmd: &OutboxCommand) -> Result<(), CellError> {
         let (commit_seq, gen_sql) = (
             self.commit_seq_sql()?,
             to_i64(cmd.generation, "generation")?,
         );
         let deadline = cmd.deadline.map(|d| to_i64(d, "deadline")).transpose()?;
         let serialized = canonical_json(&cmd.command)?;
-        let queue = crate::read::classify(&cmd.command);
+        let queue = self.queue_of(cmd);
+        let stored_queue = match queue {
+            Queue::Fifo => Queue::Fifo,
+            Queue::Parked | Queue::External => Queue::Parked,
+        };
         let pos =
             match crate::outbox_ledger::record_enqueue(self.conn, cmd, queue, self.commit_seq)? {
                 crate::outbox_ledger::EnqueueAction::Noop => return Ok(()),
@@ -2243,14 +2283,18 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         if let Some(p) = pos {
             self.conn.execute(
                 &format!("INSERT INTO \"{OUTBOX}\" (\"command_id\",\"position\",\"generation\",\"commit_seq\",\"idempotency_key\",\"deadline\",\"command\",\"result\",\"consumed_commit_seq\",\"queue\") VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8)"),
-                params![cmd.command_id, p, gen_sql, commit_seq, cmd.idempotency_key, deadline, serialized, queue.as_str()],
-            )
+                params![cmd.command_id, p, gen_sql, commit_seq, cmd.idempotency_key, deadline, serialized, stored_queue.as_str()],
+            )?;
         } else {
             self.conn.execute(
                 &format!("UPDATE \"{OUTBOX}\" SET \"generation\"=?1,\"commit_seq\"=?2,\"idempotency_key\"=?3,\"deadline\"=?4,\"command\"=?5,\"result\"=NULL WHERE \"command_id\"=?6"),
                 params![gen_sql, commit_seq, cmd.idempotency_key, deadline, serialized, cmd.command_id],
-            )
+            )?;
         }
+        if queue == Queue::External {
+            self.track_external(cmd)?;
+        }
+        Ok(())
     }
 
     fn schedule(&self, timer: &TimerEntry) -> Result<(), CellError> {
