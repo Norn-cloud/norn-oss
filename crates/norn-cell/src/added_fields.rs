@@ -133,15 +133,10 @@ struct NamedTable<'a> {
 
 fn tables(model: &Model) -> Vec<NamedTable<'_>> {
     let schema = model.schema();
-    let objects = schema.object_tables.iter().flat_map(|object| {
-        let named = move |table, columns| NamedTable {
-            table,
-            owner: object.object_type.as_str().to_owned(),
-            columns,
-        };
-        let keys = object.subtype_keys.iter();
-        std::iter::once(named(object.table.as_str(), object.columns.as_slice()))
-            .chain(keys.map(move |key| named(key.table.as_str(), key.columns.as_slice())))
+    let objects = schema.object_tables.iter().map(|object| NamedTable {
+        table: &object.table,
+        owner: object.object_type.as_str().to_owned(),
+        columns: &object.columns,
     });
     let links = schema.link_tables.iter().map(|link| NamedTable {
         table: &link.table,

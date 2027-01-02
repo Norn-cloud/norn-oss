@@ -65,6 +65,7 @@ fn restored_json(report: &RestoreReport) -> Value {
         "fencedCommands": report.fenced_commands,
         "versionRecordsMissing": missing_json(&report.sight_gaps),
         "addedFieldsNotCompared": added_fields_json(&report.not_compared),
+        "keysSharedByRecords": report.shared_keys,
     })
 }
 

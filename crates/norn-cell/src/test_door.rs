@@ -72,6 +72,7 @@ thread_local! {
     static FALLBACKS: Cell<BatchFallbacks> = Cell::new(BatchFallbacks::default());
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
     static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_KEYS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_INSTALL_CHECKS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_COLUMN_DEFAULTS: Cell<bool> = const { Cell::new(false) };
     static UNREADABLE_INSTALL: Cell<u64> = const { Cell::new(0) };
@@ -167,6 +168,15 @@ pub(crate) fn earlier_deletion_types() -> bool {
 pub(crate) fn with_earlier_deletion_types<T>(earlier: bool, write: impl FnOnce() -> T) -> T {
     let _switched = Switched::to(&EARLIER_DELETION_TYPES, earlier);
     write()
+}
+
+pub(crate) fn earlier_keys() -> bool {
+    EARLIER_KEYS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_keys<T>(run: impl FnOnce() -> T) -> T {
+    let _switched = Switched::to(&EARLIER_KEYS, true);
+    run()
 }
 
 pub(crate) fn earlier_install_checks() -> bool {

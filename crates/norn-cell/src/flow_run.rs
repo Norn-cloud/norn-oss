@@ -246,11 +246,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 args.push(SqlValue::from(value.as_str()));
                 let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
             }
-            let Some(id) = self
-                .conn
-                .query_optional(&sql, &args, |row| row.get::<String>(0))?
-            else {
-                return Ok(Some(Vec::new()));
+            sql.push_str(" LIMIT 2");
+            let id = match self.conn.query(&sql, &args)?.as_slice() {
+                [] => return Ok(Some(Vec::new())),
+                [row] => match row.as_slice() {
+                    [SqlValue::Text(id)] => id.clone(),
+                    _ => return Err(CellError::OutOfRange("governed key projection")),
+                },
+                _ => return Ok(None),
             };
             let rows = self.governed_objects(world, object_type, &[&id])?;
             if !rows.iter().all(|row| {

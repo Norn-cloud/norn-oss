@@ -754,6 +754,16 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     if retained.is_none() {
         check_link_fields(engine, previous, candidate)?;
         crate::identity::preflight(engine, previous, candidate)?;
+        crate::stored_keys::preflight(engine, previous, candidate, &|owner, column| {
+            let property = candidate_catalog
+                .object_type_named(owner)
+                .and_then(Result::ok)
+                .and_then(|found| found.properties.iter().find(|p| p.id == column.property));
+            property
+                .map(|found| sql_default_literal(found, column))
+                .transpose()
+                .map(Option::flatten)
+        })?;
     }
     let law_checked = match law_check_at {
         Some(at) => v2_laws::validate_candidate_v2_laws(
@@ -778,6 +788,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     candidate: &Model,
     plan: &MigrationPlan,
     added: &dyn AddedDefaults,
+    repeats: crate::stored_keys::Repeats,
 ) -> Result<(), CellError> {
     let run = |sql: String| engine.execute_batch(&sql);
     let drop_tbl = |name: &str| run(format!("DROP TABLE IF EXISTS {}", quote_identifier(name)));
@@ -830,22 +841,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
             engine.execute_batch(create)?;
         }
     }
-    for stmt in candidate
-        .schema()
-        .object_tables
-        .iter()
-        .flat_map(|t| t.statements.iter().skip(1))
-        .chain(
-            candidate
-                .schema()
-                .link_tables
-                .iter()
-                .flat_map(|t| t.statements.iter().skip(1)),
-        )
-    {
-        engine.execute_batch(stmt)?;
-    }
-    Ok(())
+    crate::stored_keys::settle(engine, previous, candidate, repeats)
 }
 
 pub(crate) fn query_invariant_object_page<E: SqlEngine>(
