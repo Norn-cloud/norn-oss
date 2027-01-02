@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use norn_cell::engine::NativeEngine;
+use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::store::snapshots::SnapshotSource;
 use norn_cell::store::{JournalMode, StoreOptions};
 use norn_cell::{CellError, CommitBatch, HostStore, MAIN_WORLD, Model};
@@ -171,4 +171,47 @@ fn the_log_shrinks_after_a_long_read_ends(tc: TestCase) {
     assert!(log() <= KEPT_LOG_BYTES, "{} bytes stay in the log", log());
     source.begin(&mut store, LONG).unwrap();
     assert_eq!(stored(&store, committed).unwrap(), committed);
+}
+
+#[hegel::test(cases(24))]
+fn every_statement_that_writes_gives_the_store_a_new_version(tc: TestCase) {
+    let steps: Vec<u8> = (0..draw(&tc, 1_usize..12))
+        .map(|_| draw(&tc, 0_u8..6))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let ours = open(&dir.path().join("cell.db"));
+    ours.conn.execute_batch("CREATE TABLE mark (n)").unwrap();
+    let source = ours.snapshots().unwrap();
+    let mut store = reader(&source);
+    let mut named = std::collections::HashMap::new();
+    let mut written = 0_i64;
+    for step in std::iter::once(5).chain(steps) {
+        let insert = "INSERT INTO mark VALUES (1) RETURNING n";
+        let counted = match step {
+            0 => ours.conn.query(insert, &[]).unwrap().len(),
+            1 => ours.conn.query_ref(insert, &[]).unwrap().len(),
+            2 => {
+                ours.conn
+                    .execute("INSERT INTO mark VALUES (1)", &[])
+                    .unwrap();
+                1
+            }
+            3 => {
+                let refused = ours.conn.query(
+                    "INSERT INTO mark VALUES (1), (abs(-9223372036854775808)) RETURNING n",
+                    &[],
+                );
+                assert!(refused.is_err());
+                0
+            }
+            _ => 0,
+        };
+        written = written.saturating_add(i64::try_from(counted).unwrap());
+        source.begin(&mut store, LONG).unwrap();
+        let version = store.read().database_revision().unwrap().unwrap();
+        let found = store.conn.query("SELECT count(*) FROM mark", &[]).unwrap();
+        assert_eq!(found, [[SqlValue::Integer(written)]]);
+        assert_eq!(*named.entry(version).or_insert(written), written);
+        assert!(store.end_snapshot());
+    }
 }

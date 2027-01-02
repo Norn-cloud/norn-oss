@@ -303,7 +303,7 @@ pub(crate) struct OverdueRecords {
 
 pub(crate) fn overdue<E: SqlEngine>(
     host: &Reads<'_, E>,
-    retained: Retained,
+    retained: impl FnOnce() -> Result<Retained, Refusal>,
     now: u64,
     limit: usize,
 ) -> Result<(Vec<OverdueRecords>, bool), Refusal> {
@@ -318,7 +318,7 @@ pub(crate) fn overdue<E: SqlEngine>(
     }
     let partial = found.len() > limit;
     found.truncate(limit);
-    let retained = retained?;
+    let retained = retained()??;
     let records = found
         .into_iter()
         .filter_map(|found| {

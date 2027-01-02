@@ -375,9 +375,8 @@ fn held_crowd(
         assert_eq!(turn(&host, now)?.failed.len(), 1);
     }
     for (limit, partial) in [(held, false), (held.saturating_sub(1), true)] {
-        let (timers, more) = retained_actions(&host)
-            .and_then(|retained| overdue(&host.reads(), retained, now, limit))
-            .map_err(refused)?;
+        let (timers, more) =
+            overdue(&host.reads(), || retained_actions(&host), now, limit).map_err(refused)?;
         assert_eq!((timers.len(), more), (limit, partial));
     }
     now = now.saturating_add(quiet);
@@ -789,6 +788,20 @@ fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
             .collect(),
     );
     let quiet = (get("/readyz", None), get("/v1/cell/timers", Some(&caller)));
+    let saving = runtime.host().cell().map_err(refused)?;
+    let beside = std::thread::scope(|scope| {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (get, caller) = (&get, &caller);
+        scope.spawn(move || tell.send(get("/v1/cell/timers", Some(caller))));
+        let answer = told.recv_timeout(Duration::from_secs(20));
+        drop(saving);
+        answer
+    });
+    assert_eq!(
+        beside.as_ref(),
+        Ok(&quiet.1),
+        "the timer list beside a save"
+    );
     issue_as_clerk(&runtime, "seen")?;
     let scope = demo_scope();
     let reads = runtime
