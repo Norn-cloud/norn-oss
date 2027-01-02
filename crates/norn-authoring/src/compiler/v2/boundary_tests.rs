@@ -2348,6 +2348,8 @@ export const Voucher = Norn.object(app, {
     memo: T.text({ maxBytes: 64 }),
   },
 })
+export const not_draft = Norn.refusal(app, { code: "not_draft", category: "conflict" })
+export const not_posted = Norn.refusal(app, { code: "not_posted", category: "conflict" })
 export const record = Norn.action(app, {
   id: "record",
   produces: { ev: AuditEvent },
@@ -2359,21 +2361,21 @@ export const record = Norn.action(app, {
 export const post_voucher = Norn.action(app, {
   id: "post_voucher",
   pins: { v: Voucher },
+  refusal: [not_draft],
   decide: (ctx) => ({
-    refuse: ctx.v.status !== "draft" ? { code: "imm.not_draft" } : undefined,
+    refuse: [Norn.refuseIf(ctx.v.status !== "draft", not_draft)],
     write: { v: { status: "posted" } },
   }),
 })
 export const void_voucher = Norn.action(app, {
   id: "void_voucher",
   pins: { v: Voucher },
+  refusal: [not_posted],
   decide: (ctx) => ({
-    refuse: ctx.v.status !== "posted" ? { code: "imm.not_posted" } : undefined,
+    refuse: [Norn.refuseIf(ctx.v.status !== "posted", not_posted)],
     write: { v: { status: "voided" } },
   }),
 })
-export const not_draft = Norn.refusal(app, { code: "not_draft", category: "conflict" })
-export const not_posted = Norn.refusal(app, { code: "not_posted", category: "conflict" })
 export const ops = Norn.access(app, { id: "ops", grants: { clerk: [record, post_voucher, void_voucher] } })"#;
 
     let out = expect_ok(&[("/imm.ts", base_src)], &Options::default());
@@ -2516,7 +2518,8 @@ export const Fixed = Norn.object(app, {
   name: "Fixed",
   implements: ["core.Entity"],
   immutable: true,
-  properties: { target: T.link(Target, "one") },
+  properties: { label: T.text({ maxBytes: 16 }) },
+  links: { target: T.link(Target, "one") },
 })
 export const relink = Norn.action(app, {
   id: "relink",
