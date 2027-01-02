@@ -55,6 +55,8 @@ fn definitions(
             membership: in_the_model
                 .map(|role| serde_json::from_value(members(role)))
                 .transpose()?,
+            derived_aggregates: Vec::new(),
+            reversals: Vec::new(),
         },
         &StatedMarkings::of_artifacts(&artifacts)?,
     )?;

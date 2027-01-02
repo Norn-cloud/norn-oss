@@ -65,6 +65,8 @@ pub struct PropertyDecl {
     pub markings: Vec<MarkingId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prose: bool,
+    #[serde(skip)]
+    pub sealed_kernel: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +78,8 @@ pub struct PropertyDecl {
 pub struct LinkDecl {
     pub target: ObjectTypeName,
     pub cardinality: LinkCardinality,
+    #[serde(skip)]
+    pub sealed_kernel: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -149,6 +153,10 @@ pub struct ObjectDecl {
     pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_from: Vec<DistinctFromDecl>,
+    #[serde(skip)]
+    pub derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+    #[serde(skip)]
+    pub reversal: Option<norn_ir::v2::ReversalSpec>,
     #[serde(skip)]
     pub(super) inherited: InheritedMembers,
 }
@@ -256,6 +264,8 @@ pub struct ActionDecl {
     pub count_binding: Option<norn_ir::v2::decision::CountBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverses: Option<norn_ir::v2::ActionReversal>,
     #[serde(skip)]
     pub(super) prose: Option<PropertyId>,
 }

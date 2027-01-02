@@ -114,6 +114,8 @@ fn model(link: Option<&Fields>) -> Outcome<Model> {
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
         membership: None,
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
     };
     let artifacts = serde_json::from_value::<Vec<ArtifactEnvelope>>(artifacts(link))?;
     let stated = StatedMarkings::of_artifacts(&artifacts)?;

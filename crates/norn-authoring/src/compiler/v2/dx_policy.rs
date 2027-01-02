@@ -299,6 +299,13 @@ fn ledger(
                 quantity_node,
             )
         })?;
+    if property.sealed_kernel {
+        return Err(CompileError::new(
+            "NORN-V2-LEDGER",
+            "a ledger cannot target a kernel-maintained derived or reversal property",
+            quantity_node,
+        ));
+    }
     if !matches!(
         property.contract.additivity,
         norn_ir::PropertyAdditivity::Undeclared {} | norn_ir::PropertyAdditivity::Additive {}

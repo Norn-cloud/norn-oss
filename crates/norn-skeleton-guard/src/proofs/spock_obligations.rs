@@ -834,12 +834,14 @@ mod tests {
             &[
                 "spock:prove:approval",
                 "spock:prove:commitment",
+                "spock:prove:derived-aggregate",
                 "spock:prove:external-work",
                 "spock:prove:handoff",
                 "spock:prove:outbox",
                 "spock:prove:overlay",
                 "spock:prove:quantity-ledger",
                 "spock:prove:reconciliation",
+                "spock:prove:reversal-chain",
                 "spock:prove:search-deletions",
                 "spock:prove:tallies",
                 "spock:prove:timers",
@@ -910,6 +912,16 @@ mod tests {
                 "spock:prove:search-deletions",
                 "verification/kernel-v2/models/search-deletions.spock",
                 "search_deletions",
+            ),
+            (
+                "spock:prove:derived-aggregate",
+                "verification/kernel-v2/models/derived-aggregate.spock",
+                "derived_aggregate",
+            ),
+            (
+                "spock:prove:reversal-chain",
+                "verification/kernel-v2/models/reversal-chain.spock",
+                "reversal_chain",
             ),
             (
                 "spock:prove:tallies",

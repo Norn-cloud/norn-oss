@@ -43,7 +43,13 @@ fn type_catalog_tail(expr: &syn::Expr) -> bool {
     let Some(work) = method(expr, "with_definition_work") else {
         return false;
     };
-    let Some(settings) = method(&work.receiver, "with_settings") else {
+    let Some(reversals) = method(&work.receiver, "with_reversals") else {
+        return false;
+    };
+    let Some(aggregates) = method(&reversals.receiver, "with_derived_aggregates") else {
+        return false;
+    };
+    let Some(settings) = method(&aggregates.receiver, "with_settings") else {
         return false;
     };
     let Some(properties) = method(&settings.receiver, "with_property_types") else {
@@ -61,6 +67,18 @@ fn type_catalog_tail(expr: &syn::Expr) -> bool {
     path_is(&indexed.func, &["norn_kernel", "TypeCatalog", "from_indexed_types"])
         && indexed.args.len() == 1
         && argument_field(settings, 0, "self", &["inner", "setting_artifacts"])
+        && argument_field(
+            aggregates,
+            0,
+            "self",
+            &["inner", "stated_markings", "derived_aggregates"],
+        )
+        && argument_field(
+            reversals,
+            0,
+            "self",
+            &["inner", "stated_markings", "reversals"],
+        )
         && argument_self_method(properties, 0, "property_types")
         && argument_self_method(interfaces, 0, "interfaces")
         && argument_field(stated, 0, "self", &["inner", "stated_markings", "interfaces"])
@@ -418,6 +436,11 @@ mod tests {
                 ".with_stated_interfaces(&self.inner.stated_markings.interfaces)",
                 "",
             ),
+            (
+                ".with_derived_aggregates(&self.inner.stated_markings.derived_aggregates)",
+                "",
+            ),
+            (".with_reversals(&self.inner.stated_markings.reversals)", ""),
             (
                 "from_indexed_types(&self.inner.types)",
                 "from_indexed_types(&BTreeMap::new())",

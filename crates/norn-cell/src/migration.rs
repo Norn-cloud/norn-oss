@@ -149,6 +149,67 @@ fn holds_link_fields<E: SqlEngine>(engine: &E, link: &LinkTable) -> Result<bool,
     Ok(expected.is_empty() && !overflow)
 }
 
+fn check_agg_rev_migration<E: SqlEngine>(
+    engine: &E,
+    previous: &Model,
+    candidate: &Model,
+) -> Result<(), CellError> {
+    let type_has_rows = |ty: &str| -> Result<bool, CellError> {
+        let Some(table) = previous.schema().object_table(ty) else {
+            return Ok(false);
+        };
+        table_has_rows(engine, &table.table)
+    };
+    if previous.derived_aggregates() != candidate.derived_aggregates() {
+        for agg in previous
+            .derived_aggregates()
+            .iter()
+            .filter(|p| !candidate.derived_aggregates().contains(p))
+            .chain(
+                candidate
+                    .derived_aggregates()
+                    .iter()
+                    .filter(|n| !previous.derived_aggregates().contains(n)),
+            )
+        {
+            if type_has_rows(agg.parent.as_str())? || type_has_rows(agg.from.as_str())? {
+                return Err(refused(format!(
+                    "cannot add, change, or remove derived aggregate `{}.{}` while `{}` or `{}` has stored rows",
+                    agg.parent.as_str(),
+                    agg.property.as_str(),
+                    agg.parent.as_str(),
+                    agg.from.as_str()
+                )));
+            }
+        }
+    }
+    if previous.reversals() != candidate.reversals() {
+        for spec in previous
+            .reversals()
+            .iter()
+            .filter(|p| !candidate.reversals().contains(p))
+            .chain(
+                candidate
+                    .reversals()
+                    .iter()
+                    .filter(|n| !previous.reversals().contains(n)),
+            )
+        {
+            let parent_has_rows = match &spec.chain {
+                Some(chain) => type_has_rows(chain.parent.as_str())?,
+                None => false,
+            };
+            if type_has_rows(spec.event.as_str())? || parent_has_rows {
+                return Err(refused(format!(
+                    "cannot add, change, or remove reversal spec on `{}` while stored rows exist",
+                    spec.event.as_str()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_link_fields<E: SqlEngine>(
     engine: &E,
     previous: &Model,
@@ -753,6 +814,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     }
     if retained.is_none() {
         check_link_fields(engine, previous, candidate)?;
+        check_agg_rev_migration(engine, previous, candidate)?;
         crate::identity::preflight(engine, previous, candidate)?;
     }
     let law_checked = match law_check_at {
