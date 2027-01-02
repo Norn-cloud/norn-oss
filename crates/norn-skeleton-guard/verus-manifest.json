@@ -32,6 +32,7 @@
     "crates/norn-cell/src/search/visibility_core.rs",
     "crates/norn-cell/src/sight_core.rs",
     "crates/norn-cell/src/store/decision.rs",
+    "crates/norn-cell/src/stored_keys_core.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
     "crates/norn-cert/src/cert_core.rs",
     "crates/norn-checker/src/admitted_world_core.rs",

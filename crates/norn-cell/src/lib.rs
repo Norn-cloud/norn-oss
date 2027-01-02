@@ -93,6 +93,8 @@ pub use sight_restore::recorded_sights;
 pub use sight_restore::{SightGap, StoredSights};
 pub(crate) mod snapshot;
 pub mod store;
+mod stored_keys;
+mod stored_keys_core;
 pub mod system;
 pub mod timer_hold;
 mod timer_hold_core;

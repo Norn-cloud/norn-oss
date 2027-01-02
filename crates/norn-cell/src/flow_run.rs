@@ -205,6 +205,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         scope: &str,
         object_type: &str,
         fields: &BTreeMap<String, String>,
+        (after, limit): (Option<&str>, usize),
     ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
         if fields.is_empty() {
             return Ok(None);
@@ -221,13 +222,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 continue;
             };
             let table = self.model().table(owner)?;
-            let (name, columns, index) = table.identity_storage(&key.name);
+            let (name, columns, _) = table.identity_storage(&key.name);
+            let (listed, from) =
+                crate::stored_keys::rows_of_key(self.conn, self.model(), table, &key.name)?;
             let mut args = vec![SqlValue::from(scope), SqlValue::from(world)];
             let mut sql = format!(
-                "SELECT {} FROM {} INDEXED BY {} WHERE {}=?1 AND {}=?2",
+                "{listed}SELECT {} FROM {from} WHERE {}=?1 AND {}=?2",
                 quote_identifier(ID_COLUMN),
-                quote_identifier(name),
-                quote_identifier(&index),
                 quote_identifier(SCOPE_COLUMN),
                 quote_identifier(WORLD_COLUMN),
             );
@@ -246,13 +247,42 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 args.push(SqlValue::from(value.as_str()));
                 let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
             }
-            let Some(id) = self
-                .conn
-                .query_optional(&sql, &args, |row| row.get::<String>(0))?
-            else {
-                return Ok(Some(Vec::new()));
-            };
-            let rows = self.governed_objects(world, object_type, &[&id])?;
+            let id = quote_identifier(ID_COLUMN);
+            let root = crate::history_selection::storage_root(owner, self.model().chain(owner)?)
+                .ok_or(CellError::OutOfRange("governed key root"))?;
+            if owner != object_type {
+                let root = self.model().table(root)?;
+                let kinds: Vec<&str> = self
+                    .model()
+                    .object_types()
+                    .map(|kind| kind.name.as_str())
+                    .filter(|kind| self.model().is_a(kind, object_type))
+                    .collect();
+                args.push(SqlValue::from(crate::codec::canonical_json(&kinds)?));
+                let _own = write!(
+                    sql,
+                    " AND EXISTS (SELECT 1 FROM {} AS kind WHERE kind.{}=?2 AND kind.{id}={}.{id} AND kind.{} IN (SELECT value FROM json_each(?{})))",
+                    quote_identifier(&root.table),
+                    quote_identifier(WORLD_COLUMN),
+                    quote_identifier(name),
+                    quote_identifier(TYPE_COLUMN),
+                    args.len(),
+                );
+            }
+            if let Some(after) = after {
+                args.push(SqlValue::from(after));
+                let _paged = write!(sql, " AND {id}>?{}", args.len());
+            }
+            let _paged = write!(sql, " ORDER BY {id} LIMIT {limit}");
+            let found = self.conn.query(&sql, &args)?;
+            let ids: Vec<&str> = found
+                .iter()
+                .filter_map(|row| match row.as_slice() {
+                    [SqlValue::Text(id)] => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let rows = self.governed_objects(world, object_type, &ids)?;
             if !rows.iter().all(|row| {
                 row.scope == scope
                     && fields.iter().all(|(field, value)| {

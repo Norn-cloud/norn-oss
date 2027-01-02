@@ -37,6 +37,7 @@ mod optional_fields;
 pub mod snapshots;
 mod system_write;
 
+use crate::stored_keys::Repeats;
 pub use copied_values::{CopiedMarkings, EarlierSet, FlowWalk, NewlyMarked};
 pub use held_records::{HeldRecords, HeldSoFar};
 pub use held_texts::HeldTexts;
@@ -1145,7 +1146,11 @@ impl<E: SqlEngine> HostStore<E> {
                 "retained replay requires an empty engine".to_owned(),
             ));
         }
-        conn.transaction(|| Self::init_schema(&conn, &model, &mut |_| Ok(cell_id.clone())))?;
+        conn.transaction(|| {
+            Self::init_schema(&conn, &model, Repeats::Replayed, &mut |_| {
+                Ok(cell_id.clone())
+            })
+        })?;
         conn.admitted()?;
         Ok(Self::unverified(conn, model))
     }
@@ -1157,6 +1162,9 @@ impl<E: SqlEngine> HostStore<E> {
         )?
         .recorded_as(self.model.model_hash())?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
+        self.conn.transaction(|| {
+            crate::stored_keys::settle(&self.conn, &self.model, &model, None, Repeats::Refused)
+        })?;
         self.model = model;
         self.forget_disclosure_catalog();
         Ok(())
@@ -1492,6 +1500,7 @@ impl<E: SqlEngine> HostStore<E> {
     fn init_schema(
         conn: &E,
         model: &Model,
+        repeats: Repeats,
         source: &mut impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
     ) -> Result<(), CellError> {
         validate_store_format(conn)?;
@@ -1500,9 +1509,7 @@ impl<E: SqlEngine> HostStore<E> {
         export_journal::init(conn)?;
         crate::migration::upgrade_raw_property_columns(conn, model)?;
         let forget = crate::identity::forget_other_rules(model)?;
-        for statement in model.schema().statements().chain([forget.as_str()]) {
-            conn.execute_batch(statement)?;
-        }
+        conn.execute_batch(&forget)?;
         let current_seq = conn
             .query_optional(
                 "SELECT \"commit_seq\" FROM \"_norn_clock\" WHERE \"id\"=1",
@@ -1552,6 +1559,7 @@ impl<E: SqlEngine> HostStore<E> {
                 });
             }
         }
+        crate::stored_keys::settle(conn, model, model, None, repeats)?;
         if adopt_marking_watermark {
             meta_insert(conn, MARKING_ADOPTION_META, &current_seq.to_string())?;
         } else {
@@ -1617,7 +1625,7 @@ impl<E: SqlEngine> HostStore<E> {
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
         let (verified, fork, installed) = store.conn.transaction(|| {
-            Self::init_schema(&store.conn, &store.model, source)?;
+            Self::init_schema(&store.conn, &store.model, Repeats::Refused, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
             }
@@ -2040,7 +2048,7 @@ impl<E: SqlEngine> HostStore<E> {
         provisioned_history: &RefCell<Option<(crate::transparency::ReceiptLog, LedgerHead)>>,
     ) -> Result<Option<Receipt>, CellError> {
         if Self::engine_is_fresh(&self.conn)? {
-            Self::init_schema(&self.conn, &self.model, &mut |_| {
+            Self::init_schema(&self.conn, &self.model, Repeats::Refused, &mut |_| {
                 let mut source = fresh_identity.try_borrow_mut().map_err(|e| {
                     CellError::Engine(format!("cell identity source re-entered: {e}"))
                 })?;
@@ -2066,6 +2074,7 @@ impl<E: SqlEngine> HostStore<E> {
         let pass = RefCell::default();
         let verified = self.verify_history(&pass)?;
         crate::definition_scope::verify_active(&self.conn, &self.model, &active)?;
+        crate::stored_keys::settle(&self.conn, &self.model, &self.model, None, Repeats::Refused)?;
         provisioned_history.replace(Some((verified.transparency, verified.head)));
         admitted_boundary.set(verified.boundary);
         self.verifier()
@@ -2189,7 +2198,7 @@ impl<E: SqlEngine> HostStore<E> {
                 crate::definition_scope::check_install_policy(&self.conn, install.input, matches!(origin, CommitOrigin::Provisioning(..)))?;
                 crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
                 installed_law_checked.set(Some(preflight.migration.law_checked));
-                crate::migration::apply_model_migration(&self.conn, &self.model, install.candidate_model, &preflight.migration, Self::added_defaults(self))?;
+                crate::migration::apply_model_migration(&self.conn, &self.model, install.candidate_model, &preflight.migration, Self::added_defaults(self), (preflight.installed.version, if retained.is_some() { Repeats::Replayed } else { Repeats::Refused }))?;
                 let version = preflight.installed.version;
                 let mut event_batch = batch.clone();
                 crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);
@@ -2374,6 +2383,14 @@ impl<E: SqlEngine> HostStore<E> {
                 .is_none()
                 .then(|| self.tallied_before_write(&reader, effective_batch, old_commits))
                 .flatten();
+            let sharing = if retained.is_some() {
+                crate::stored_keys::Sharing::new()
+            } else {
+                if installation.is_none() {
+                    crate::stored_keys::follow(&self.conn, commit_model, actual_version)?;
+                }
+                crate::stored_keys::sharing(&self.conn, commit_model, effective_batch)?
+            };
             let saving_model = match origin {
                 CommitOrigin::Retained(record)
                     if record.storage_version.effective() < JOINED_MARKINGS_VERSION =>
@@ -2428,6 +2445,7 @@ impl<E: SqlEngine> HostStore<E> {
                     !matches!(origin, CommitOrigin::Retained(_)),
                 )?;
                 if !matches!(origin, CommitOrigin::Retained(_)) {
+                    crate::stored_keys::refuse_new_sharing(&self.conn, commit_model, effective_batch, &sharing)?;
                     writer
                         .counting_reader(commit_model)
                         .keep_a_keeper(effective_batch, (installation.is_some(), had_members))?;

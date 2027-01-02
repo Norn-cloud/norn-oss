@@ -13,6 +13,9 @@ mod cell_identity;
 #[cfg(feature = "native")]
 #[path = "../tests/change_rules.rs"]
 mod change_rules;
+#[cfg(feature = "native")]
+#[path = "../tests/changed_keys.rs"]
+mod changed_keys;
 #[path = "../tests/companion.rs"]
 mod companion;
 #[path = "../tests/declared_members.rs"]

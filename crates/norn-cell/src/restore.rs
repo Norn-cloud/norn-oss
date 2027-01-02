@@ -52,7 +52,7 @@ restore_types! {
         #[error("restore file: {0}")] File(#[from] std::io::Error),
     }
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap>, pub left_out: u64, pub not_compared: Vec<AddedField> }
+    pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap>, pub left_out: u64, pub not_compared: Vec<AddedField>, pub shared_keys: Vec<String> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct HistoryDiagnosis { pub head_commit: u64, pub journal_commits: u64, pub proven_through: u64, pub first_unproven: Option<UnprovenEntry> }
     #[derive(Debug)]
@@ -644,6 +644,7 @@ impl HostStore<NativeEngine> {
         if let Some(key) = kept.receipt_key {
             store.insert_receipt_key(&key)?;
         }
+        let shared_keys = crate::stored_keys::held_keys(&store.conn, &store.model)?;
         store.conn.close()?;
         file.as_file().sync_all()?;
         refuse_existing(path)?;
@@ -661,6 +662,7 @@ impl HostStore<NativeEngine> {
             fenced_commands,
             sight_gaps: sights.into_gaps(),
             not_compared: attempt.added_fields.not_compared.clone(),
+            shared_keys,
         })
     }
 

@@ -129,24 +129,31 @@ struct NamedTable<'a> {
     table: &'a str,
     owner: String,
     columns: &'a [PropertyColumn],
+    derived: bool,
 }
 
 fn tables(model: &Model) -> Vec<NamedTable<'_>> {
     let schema = model.schema();
     let objects = schema.object_tables.iter().flat_map(|object| {
-        let named = move |table, columns| NamedTable {
+        let named = move |table, columns, derived| NamedTable {
             table,
             owner: object.object_type.as_str().to_owned(),
             columns,
+            derived,
         };
         let keys = object.subtype_keys.iter();
-        std::iter::once(named(object.table.as_str(), object.columns.as_slice()))
-            .chain(keys.map(move |key| named(key.table.as_str(), key.columns.as_slice())))
+        std::iter::once(named(
+            object.table.as_str(),
+            object.columns.as_slice(),
+            false,
+        ))
+        .chain(keys.map(move |key| named(key.table.as_str(), key.columns.as_slice(), true)))
     });
     let links = schema.link_tables.iter().map(|link| NamedTable {
         table: &link.table,
         owner: format!("{}.{}", link.source.as_str(), link.link.as_str()),
         columns: &link.columns,
+        derived: false,
     });
     objects.chain(links).collect()
 }
@@ -326,7 +333,7 @@ impl ReplayedDefaults {
         let restored = read_tables(engine, model)?;
         let nothing = TableDefaults::new();
         for named in tables(model) {
-            if self.dropped(named.table, |commit| commit > self.cut) {
+            if named.derived || self.dropped(named.table, |commit| commit > self.cut) {
                 continue;
             }
             let original = match originals.tables.get(named.table) {

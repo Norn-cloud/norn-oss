@@ -96,6 +96,18 @@ pub(crate) mod subtype {
             }
             Ok(format!("SELECT {} FROM {}", cols.join(", "), self.from))
         }
+
+        pub(crate) fn filled(&self, key: &SubtypeKeyTable) -> String {
+            let required = key.columns.iter().filter(|column| !column.nullable);
+            std::iter::once("1".to_owned())
+                .chain(
+                    required
+                        .filter_map(|column| self.property(&column.property))
+                        .map(|(_, expression)| format!("{expression} IS NOT NULL")),
+                )
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        }
     }
 
     fn qualified(t: &ObjectTable, col: &str) -> String {
@@ -110,17 +122,17 @@ pub(crate) mod subtype {
         key.columns.iter().filter_map(|c| c.column.as_deref())
     }
 
-    pub(crate) fn insert_prefix(key: &SubtypeKeyTable) -> String {
+    pub(crate) fn named(key: &SubtypeKeyTable) -> String {
         let cols: Vec<_> = [WORLD_COLUMN, ID_COLUMN, SCOPE_COLUMN]
             .into_iter()
             .chain(key_cols(key))
             .map(quote_identifier)
             .collect();
-        format!(
-            "INSERT INTO {} ({})",
-            quote_identifier(&key.table),
-            cols.join(", ")
-        )
+        format!("{} ({})", quote_identifier(&key.table), cols.join(", "))
+    }
+
+    pub(crate) fn insert_prefix(key: &SubtypeKeyTable) -> String {
+        format!("INSERT INTO {}", named(key))
     }
 
     pub(crate) fn sync<E: SqlEngine>(
@@ -142,11 +154,12 @@ pub(crate) mod subtype {
                     .collect();
                 e.execute(
                     &format!(
-                        "{} {} WHERE {} = ?1 AND {} = ?2 ON CONFLICT ({}, {}) DO UPDATE SET {}",
+                        "{} {} WHERE {} = ?1 AND {} = ?2 AND {} ON CONFLICT ({}, {}) DO UPDATE SET {}",
                         insert_prefix(key),
                         rows.physical_key(key)?,
                         rows.system(WORLD_COLUMN),
                         rows.system(ID_COLUMN),
+                        rows.filled(key),
                         quote_identifier(WORLD_COLUMN),
                         quote_identifier(ID_COLUMN),
                         assigns.join(", "),
