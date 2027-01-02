@@ -15,6 +15,7 @@ use norn_ir::{
 use serde::{Deserialize, Serialize};
 
 use crate::cell_host::{CommitError, Consumed, FactKey, FactVersion, JsonObject};
+use crate::commit::{ChangeRules, ChangeRulesUnavailable};
 use crate::effect::{Command, Effect, Timer};
 use crate::observations::{LogicalTime, World};
 
@@ -62,6 +63,7 @@ pub struct DefinitionWork {
 
 #[derive(Debug, Clone, Default)]
 struct EffectiveModel {
+    change_rules: BTreeMap<ObjectTypeName, Result<ChangeRules, ChangeRulesUnavailable>>,
     links: BTreeMap<ObjectTypeName, Vec<norn_checker::EffectiveLink>>,
     object_types: BTreeMap<ObjectTypeName, EffectiveObjectType>,
     within: BTreeMap<String, Vec<ObjectTypeName>>,
@@ -165,6 +167,44 @@ impl<'a> TypeCatalog<'a> {
         self.effective_model().ok()?.object_types.get(object_type)
     }
 
+    pub fn change_rules(
+        &self,
+        object_type: &ObjectTypeName,
+    ) -> Result<Option<&ChangeRules>, ChangeRulesUnavailable> {
+        if self.types.get(object_type.as_str()).is_none() {
+            return Ok(None);
+        }
+        self.effective_model()?
+            .change_rules
+            .get(object_type)
+            .ok_or_else(|| ChangeRulesUnavailable::Type(object_type.clone()))?
+            .as_ref()
+            .map(Some)
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn default_state(
+        &self,
+        object_type: &ObjectTypeName,
+        property: &str,
+    ) -> Option<String> {
+        let property = self.effective_type(object_type)?.property(property)?;
+        let value = property
+            .runtime_default_literal(&property.default()?.0)
+            .ok()?;
+        if let RuntimeValue::String(state) = value {
+            Some(state)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_computed(&self, object_type: &ObjectTypeName, property: &str) -> bool {
+        self.effective_type(object_type)
+            .and_then(|object| object.property(property))
+            .is_some_and(EffectiveProperty::is_computed)
+    }
+
     pub(crate) fn types_within(&self, name: &ObjectTypeName) -> Option<Vec<&EffectiveObjectType>> {
         let model = self.effective_model().ok()?;
         let within = model.within.get(name.as_str())?.iter();
@@ -244,6 +284,9 @@ impl<'a> TypeCatalog<'a> {
                     within.push(object_type.name.clone());
                 }
             }
+            effective_model
+                .change_rules
+                .insert(object_type.name.clone(), ChangeRules::of(&object_type));
             effective_model
                 .links
                 .insert(object_type.name.clone(), links);
@@ -668,12 +711,12 @@ pub enum DecisionRefusal<X> {
         "{key}: {property} is a lifecycle property and changes only through a declared transition"
     )]
     LifecyclePropertySet { key: FactKey, property: String },
-    #[error("{key} is in immutable {lifecycle} state {state}; property writes are refused")]
-    ImmutableStateWrite {
-        key: FactKey,
-        lifecycle: String,
-        state: String,
-    },
+    #[error("{key} is immutable")]
+    ImmutableObject { key: FactKey },
+    #[error("{key} is in an immutable state; only a declared transition can change it")]
+    ImmutableStateWrite { key: FactKey },
+    #[error("{key}: {property} is set at creation and cannot change")]
+    CreateOnlyField { key: FactKey, property: String },
     #[error("invalid decision output: {reason}")]
     InvalidOutput { reason: String },
     #[error("{key} changed before commit (expected {expected}, current {current})")]
@@ -729,7 +772,9 @@ impl<X> DecisionRefusal<X> {
             Self::IdentityReuse => norn_checker::IDENTITY_REUSE,
             Self::IdentityCollision { .. } => norn_checker::IDENTITY_COLLISION,
             Self::LifecyclePropertySet { .. } => lifecycle_codes::DIRECT_WRITE,
+            Self::ImmutableObject { .. } => crate::refusal::IMMUTABLE_OBJECT,
             Self::ImmutableStateWrite { .. } => lifecycle_codes::IMMUTABLE_STATE_WRITE,
+            Self::CreateOnlyField { .. } => crate::refusal::CREATE_ONLY_FIELD,
             Self::InvalidOutput { .. } => "decision.invalid_output",
             Self::Stale { .. } => "decision.stale_state",
             Self::Conflict { code, .. } => code,
@@ -749,7 +794,9 @@ impl<X> DecisionRefusal<X> {
             Self::ObjectMissing { key }
             | Self::ObjectExists { key }
             | Self::LifecyclePropertySet { key, .. }
-            | Self::ImmutableStateWrite { key, .. }
+            | Self::ImmutableObject { key }
+            | Self::ImmutableStateWrite { key }
+            | Self::CreateOnlyField { key, .. }
             | Self::Stale { key, .. }
             | Self::AccountingPosting { key, .. }
             | Self::InvariantBudgetExceeded { key, .. }
@@ -807,9 +854,11 @@ impl<X> DecisionRefusal<X> {
                 actual_bytes,
                 max_bytes,
             },
-            CommitError::ImmutableObject { key } => Self::InvalidOutput {
-                reason: format!("{key} is immutable"),
-            },
+            CommitError::ImmutableObject { key } => Self::ImmutableObject { key },
+            CommitError::ImmutableStateWrite { key } => Self::ImmutableStateWrite { key },
+            CommitError::CreateOnlyField { key, property } => {
+                Self::CreateOnlyField { key, property }
+            }
             CommitError::NotPending { consumed } | CommitError::ReceiptNotAccepted { consumed } => {
                 Self::NotPending { consumed }
             }

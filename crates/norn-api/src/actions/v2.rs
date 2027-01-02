@@ -18,7 +18,7 @@ use norn_cell_wasm::{
 };
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::{ArtifactEnvelope, InterfaceName, RuntimeObject};
+use norn_ir::{ArtifactEnvelope, InterfaceName, ObjectTypeName, RuntimeObject};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
@@ -433,6 +433,71 @@ fn marks<E: SqlEngine>(
     Ok(out)
 }
 
+fn declares_change_rules(envelope: &Value) -> bool {
+    let set = |value: Option<&Value>| value.and_then(Value::as_bool) == Some(true);
+    let Some(payload) = envelope.get("payload") else {
+        return false;
+    };
+    ["/objectType", "/objectTypeExtension", "/interface"]
+        .into_iter()
+        .filter_map(|root| payload.pointer(root))
+        .any(|root| {
+            let each = |list: &str| {
+                root.get(list)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            };
+            set(root.get("immutable"))
+                || each("properties").any(|property| set(property.get("immutableAfterCreate")))
+                || each("lifecycles").next().is_some()
+        })
+}
+
+fn change_ruled_types<'a>(
+    envelopes: &[Value],
+    artifacts: &impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
+) -> Result<BTreeSet<String>, String> {
+    if !envelopes.iter().any(declares_change_rules) {
+        return Ok(BTreeSet::new());
+    }
+    let Ok(model) = crate::kernel_set::kernel_model(&artifacts()?) else {
+        return Ok(envelopes
+            .iter()
+            .flat_map(|envelope| {
+                ["/payload/objectType/name", "/payload/interface/name"]
+                    .map(|name| envelope.pointer(name).and_then(Value::as_str))
+            })
+            .flatten()
+            .map(str::to_owned)
+            .collect());
+    };
+    let catalog = model.type_catalog();
+    let ruled = model.object_types().filter(|object| {
+        !matches!(
+            catalog.change_rules(&object.name),
+            Ok(Some(rules)) if !rules.restrict_changes()
+        )
+    });
+    let mut pending: Vec<&str> = ruled.map(|object| object.name.as_str()).collect();
+    let mut named = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !named.insert(name.to_owned()) {
+            continue;
+        }
+        let objects = model
+            .object_types()
+            .filter(|held| held.name.as_str() == name);
+        for object in objects {
+            pending.extend(object.extends.iter().map(ObjectTypeName::as_str));
+            pending.extend(object.implements.iter().map(InterfaceName::as_str));
+        }
+        let interfaces = model.interfaces().filter(|held| held.name.as_str() == name);
+        pending.extend(interfaces.flat_map(|held| held.extends.iter().map(InterfaceName::as_str)));
+    }
+    Ok(named)
+}
+
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
@@ -542,6 +607,13 @@ impl SharedV2Pack {
                     .flatten()
                     .map(|law| json!({ "kind": "law", "payload": law })),
             );
+        }
+        let ruled = change_ruled_types(envelopes, &artifacts)?;
+        if !ruled.is_empty() {
+            definitions.push(json!({
+                "kind": norn_cell_wasm::CHANGE_RULES,
+                "payload": { "objectTypes": ruled },
+            }));
         }
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
         let authoring_json = serde_json::to_string(&json!({ "definitions": definitions }))

@@ -10,6 +10,9 @@ mod quantity_support;
 mod added_fields;
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
+#[cfg(feature = "native")]
+#[path = "../tests/change_rules.rs"]
+mod change_rules;
 #[path = "../tests/companion.rs"]
 mod companion;
 #[path = "../tests/declared_members.rs"]

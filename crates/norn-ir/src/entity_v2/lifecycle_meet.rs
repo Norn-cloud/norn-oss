@@ -3,7 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::interface::InterfaceDef;
 use super::lifecycle::{Lifecycle, LifecycleEnding, LifecycleEvent, Transition};
 use super::object::PropertyId;
-use super::property::PropertyType;
+use super::property::{PropertyType, PropertyTypeDef};
+
+pub(super) type Definitions<'d, 'a> = (
+    &'d dyn Fn(&str) -> Option<&'a InterfaceDef>,
+    &'d [PropertyTypeDef],
+);
 
 pub(super) type InterfaceLifecycleCache<'a> =
     BTreeMap<&'a str, (BTreeMap<PropertyId, Lifecycle>, BTreeSet<PropertyId>)>;
@@ -22,6 +27,7 @@ pub(super) fn merge_inherited_lifecycles(
             continue;
         }
         let Some(prop_states) = states(&property) else {
+            inherited.insert(property, None);
             continue;
         };
         let restricted = lifecycle.restricted(&prop_states);
@@ -61,8 +67,21 @@ pub(super) fn apply_declared_lifecycles(
     }
 }
 
-pub(super) fn inline_enum_values(property_type: &PropertyType) -> Option<Vec<String>> {
-    match property_type {
+pub(super) fn enum_values(
+    property_type: &PropertyType,
+    property_types: &[PropertyTypeDef],
+) -> Option<Vec<String>> {
+    let mut named = property_type;
+    for _ in property_types {
+        let PropertyType::Ref { name, .. } = named else {
+            break;
+        };
+        named = &property_types
+            .iter()
+            .find(|known| known.name == *name)?
+            .property_type;
+    }
+    match named {
         PropertyType::Enum { values } => {
             Some(values.iter().map(|value| value.value.clone()).collect())
         }
@@ -82,6 +101,7 @@ pub(super) fn inline_enum_values(property_type: &PropertyType) -> Option<Vec<Str
 
 fn compute_interface_enum_states<'a>(
     owners: &[&'a InterfaceDef],
+    property_types: &[PropertyTypeDef],
 ) -> BTreeMap<&'a str, BTreeMap<PropertyId, Option<Vec<String>>>> {
     let mut enum_cache: BTreeMap<&'a str, BTreeMap<PropertyId, Option<Vec<String>>>> =
         BTreeMap::new();
@@ -93,24 +113,22 @@ fn compute_interface_enum_states<'a>(
             };
             for (prop, parent_vals) in parent_props {
                 match (props.get_mut(prop), parent_vals) {
-                    (None, vals) => {
+                    (None | Some(None), vals) => {
                         props.insert(prop.clone(), vals.clone());
                     }
-                    (Some(slot), None) => *slot = None,
+                    (Some(Some(_)), None) => {}
                     (Some(Some(existing)), Some(incoming)) => {
                         existing.retain(|state| incoming.contains(state));
                     }
-                    (Some(None), Some(_)) => {}
                 }
             }
         }
         for member in &owner.properties {
-            let own_vals = inline_enum_values(&member.property_type);
+            let own_vals = enum_values(&member.property_type, property_types);
             match (props.get(&member.id), own_vals) {
                 (_, None) => {
                     props.insert(member.id.clone(), None);
                 }
-                (Some(None), Some(_)) => {}
                 (Some(Some(parent_vals)), Some(own)) => {
                     let narrowed: Vec<String> = own
                         .into_iter()
@@ -118,7 +136,7 @@ fn compute_interface_enum_states<'a>(
                         .collect();
                     props.insert(member.id.clone(), Some(narrowed));
                 }
-                (None, Some(own)) => {
+                (None | Some(None), Some(own)) => {
                     props.insert(member.id.clone(), Some(own));
                 }
             }
@@ -129,7 +147,7 @@ fn compute_interface_enum_states<'a>(
 }
 
 pub(super) fn interface_effective_lifecycles<'a>(
-    interfaces: &dyn Fn(&str) -> Option<&'a InterfaceDef>,
+    (interfaces, property_types): Definitions<'_, 'a>,
     owners: &[&'a InterfaceDef],
     target: &'a InterfaceDef,
     cache: &mut InterfaceLifecycleCache<'a>,
@@ -137,7 +155,7 @@ pub(super) fn interface_effective_lifecycles<'a>(
     if let Some(hit) = cache.get(target.name.as_str()) {
         return hit.clone();
     }
-    let enum_cache = compute_interface_enum_states(owners);
+    let enum_cache = compute_interface_enum_states(owners, property_types);
     for &owner in owners {
         if cache.contains_key(owner.name.as_str()) {
             continue;
@@ -168,6 +186,11 @@ pub(super) fn interface_effective_lifecycles<'a>(
         }
         let mut machines = inherited.clone();
         apply_declared_lifecycles(&owner.lifecycles, &states, &inherited, &mut machines);
+        for lifecycle in &owner.lifecycles {
+            if states(&lifecycle.property).is_none() {
+                machines.insert(lifecycle.property.clone(), None);
+            }
+        }
         let mut resolved = BTreeMap::new();
         let mut conflicts = BTreeSet::new();
         for (property, lifecycle) in machines {

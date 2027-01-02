@@ -539,6 +539,70 @@
       "after": "None"
     },
     {
+      "name": "delete-an-append-only-record",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if append_only && (deleted || relinked || altered)",
+      "after": "if append_only && (relinked || altered)"
+    },
+    {
+      "name": "delete-a-record-in-an-immutable-state",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if frozen && (deleted || relinked || !moves_only)",
+      "after": "if frozen && (relinked || !moves_only)"
+    },
+    {
+      "name": "relink-an-append-only-record",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if append_only && (deleted || relinked || altered)",
+      "after": "if append_only && (deleted || altered)"
+    },
+    {
+      "name": "relink-a-record-in-an-immutable-state",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if frozen && (deleted || relinked || !moves_only)",
+      "after": "if frozen && (deleted || !moves_only)"
+    },
+    {
+      "name": "change-a-create-only-field",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "Some(field) if !deleted => ChangeVerdict::CreateOnly { field },",
+      "after": "Some(field) if deleted => ChangeVerdict::CreateOnly { field },"
+    },
+    {
+      "name": "judge-the-new-state-instead-of-the-saved-one",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "is_frozen",
+      "before": "match (&change.machine, change.before)",
+      "after": "match (&change.machine, change.after)"
+    },
+    {
+      "name": "leave-an-immutable-state-backwards",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "is_transition",
+      "before": "is_joined(machine.edges.as_slice(), from, to)",
+      "after": "is_joined(machine.edges.as_slice(), to, from)"
+    },
+    {
+      "name": "treat-a-removed-value-as-the-same",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "same",
+      "before": "(Some(_), None) | (None, Some(_)) => false,",
+      "after": "(Some(_), None) | (None, Some(_)) => true,"
+    },
+    {
       "name": "reuse-other-source-version",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",

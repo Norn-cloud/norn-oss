@@ -15,9 +15,9 @@ use norn_ir::{
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
-    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionRefusal, CellHost, DecisionTurn,
-    DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World, commit_action,
-    resolve_next_local_day_start_millis,
+    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionRefusal, CellHost, DecisionRefusal,
+    DecisionTurn, DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World,
+    commit_action, resolve_next_local_day_start_millis,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -1006,6 +1006,14 @@ fn commit_timer_delivery<E: SqlEngine>(
                 .commit_timer_refusal(due, head, delivery.action, &refusal.code)
                 .map(|_receipt| ())
                 .map_err(|error| Refusal::from_commit_host_error(&error).into()),
+            Err(ActionRefusal::Decision(
+                refusal @ (DecisionRefusal::ImmutableObject { .. }
+                | DecisionRefusal::ImmutableStateWrite { .. }
+                | DecisionRefusal::CreateOnlyField { .. }),
+            )) => cell
+                .commit_timer_refusal(due, head, delivery.action, refusal.code())
+                .map(|_receipt| ())
+                .map_err(|error| Refusal::from_commit_host_error(&error).into()),
             Err(error) => Err(unfired(error)),
         }
     })
@@ -1159,7 +1167,13 @@ fn check_instance_pin<E: SqlEngine>(
 fn is_terminal_timer_refusal(refusal: &norn_kernel::Refusal) -> bool {
     if matches!(
         refusal.code.as_str(),
-        "claim.already_consumed" | "claim.missing" | "lifecycle.transition"
+        "claim.already_consumed"
+            | "claim.missing"
+            | "lifecycle.transition"
+            | norn_kernel::refusal::IMMUTABLE_OBJECT
+            | norn_kernel::refusal::CREATE_ONLY_FIELD
+            | norn_ir::lifecycle_codes::IMMUTABLE_STATE_WRITE
+            | "commit.refused"
     ) {
         return true;
     }
