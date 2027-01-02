@@ -1196,7 +1196,8 @@ verus! {
 
     spec fn offered(
         world: World, caller: Caller, close: Closeness, floor: int, found: Seq<nat>, key: nat,
-    ) -> Option<int> {
+    ) -> Option<int>
+    {
         match whole_view(world, caller, key) {
             Some(view) => match close(key, view) {
                 Some(score) => if nearer_meaning(score, floor, None, true) && !found.contains(key) {
