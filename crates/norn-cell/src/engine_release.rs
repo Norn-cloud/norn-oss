@@ -12,7 +12,9 @@ use crate::system::META;
 pub const STAMP_KEY: &str = "engine";
 pub const STAMP_FORMAT: &str = ENGINE_STAMP_FORMAT;
 pub const STORAGE_VERSION: u32 = 14;
-pub const LAYOUT_VERSION: u32 = 21;
+pub const LAYOUT_VERSION: u32 = 22;
+pub(crate) const FIRST_LAYOUT_VERSION: u32 = 21;
+pub(crate) const CONVERTING: &str = "converting";
 pub(crate) const OLD_HISTORY: &str = "_norn_fact_values";
 pub const JOINED_MARKINGS_VERSION: u32 = 15;
 pub const LINK_ORDER_VERSION: u32 = 16;
@@ -74,13 +76,13 @@ const fn newest_version(storage: u32, records: &[(u32, &str)]) -> u32 {
         assert!(
             below == 0
                 || *version == below.saturating_add(1)
-                || (below.saturating_add(1) == LAYOUT_VERSION
+                || (below.saturating_add(1) == FIRST_LAYOUT_VERSION
                     && *version == LAYOUT_VERSION.saturating_add(1)),
-            "record versions must follow each other, with a gap only at the layout version"
+            "record versions must follow each other, with a gap only at the layout versions"
         );
         assert!(
-            *version != storage && *version != LAYOUT_VERSION,
-            "a record version must differ from the storage and the layout version"
+            *version != storage && (*version < FIRST_LAYOUT_VERSION || *version > LAYOUT_VERSION),
+            "a record version must differ from the storage and the layout versions"
         );
         newest = crate::marking_evidence::raised_version(newest, *version);
         (below, rest) = (*version, later);
@@ -255,9 +257,12 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
             let stamp = text(s)?;
             let converted = serde_json::from_str::<EngineStamp>(&stamp)
                 .is_ok_and(|stamp| stamp.storage >= LAYOUT_VERSION);
-            if converted && has_table(engine, OLD_HISTORY)? {
+            let marked = meta(CONVERTING)?;
+            if marked.is_some() || (converted && has_table(engine, OLD_HISTORY)?) {
+                let before = marked.map(text).transpose()?;
+                let before = before.and_then(|stamp| serde_json::from_str(&stamp).ok());
                 return Err(CellError::EngineUpgradeUnsupported {
-                    cell: STORAGE_VERSION,
+                    cell: before.map_or(STORAGE_VERSION, |stamp: EngineStamp| stamp.storage),
                     engine: LAYOUT_VERSION,
                     reason: "its conversion was stopped; run `norn cell convert` on the file again"
                         .to_owned(),

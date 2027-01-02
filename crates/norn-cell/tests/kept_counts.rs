@@ -376,10 +376,20 @@ impl Desk {
         Ok(())
     }
 
+    fn was_deleted(&mut self, record: usize) -> Outcome<bool> {
+        let key = self.id(record);
+        let reader = self.store()?.read();
+        Ok(reader.version(MAIN_WORLD, PAPER, &key)? > 0
+            && reader.object(MAIN_WORLD, PAPER, &key)?.is_none())
+    }
+
     fn drawn_write(&mut self, tc: &TestCase) -> Outcome<CommitBatch> {
         let mut rows = BTreeMap::new();
         for _ in 0..draw(tc, 1..5_usize) {
-            let record = draw(tc, 0..RECORDS);
+            let mut record = draw(tc, 0..RECORDS);
+            while self.scope == ALIKE_SCOPE && self.was_deleted(record)? {
+                record = record.saturating_add(1).checked_rem(RECORDS).ok_or("one")?;
+            }
             let key = self.id(record);
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
             let row = if live && draw(tc, 0..3_u8) == 0 {
@@ -392,7 +402,8 @@ impl Desk {
         let set = draw(tc, 0..RECORDS);
         let key = self.id(set);
         let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
-        let sets = live && !rows.contains_key(&set) && draw(tc, 0..2_u8) == 0;
+        let sets =
+            live && !rows.contains_key(&set) && !self.was_deleted(set)? && draw(tc, 0..2_u8) == 0;
         let mut batch = self.batch(rows.into_values().collect());
         if sets {
             batch.facts.push(FactChange::Set {
@@ -1165,11 +1176,12 @@ fn reported(error: CellError) -> Outcome<usize> {
     else {
         return Err(error.into());
     };
-    Ok(detail
-        .split(' ')
-        .next()
-        .ok_or("reported records")?
-        .parse()?)
+    let (records, rest) = detail.split_once(" records of ").ok_or("a count")?;
+    assert!(
+        rest.contains(" do not match their receipts, the first at commit "),
+        "{detail}"
+    );
+    Ok(records.parse()?)
 }
 
 fn last_snapshot(desk: &mut Desk, record: usize) -> Outcome<Json> {
@@ -1229,7 +1241,7 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
         r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2 WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
     );
     let rewrite = format!(
-        r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2, hash = ?3 WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
+        r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2, hash = unhex(?3) WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
     );
     for record in &lost {
         let key = SqlValue::from(desk.id(**record));
@@ -1342,7 +1354,7 @@ fn every_record_from_before_an_install_is_checked_against_its_receipt() {
 
 fn every_older_record(other: &NativeEngine, root: &str) -> Outcome<Vec<Vec<SqlValue>>> {
     let sql = format!(
-        r#"SELECT v.id, fv.hash, fv.commit_seq FROM "{VERSIONS}" AS v
+        r#"SELECT v.id, lower(hex(fv.hash)), fv.commit_seq FROM "{VERSIONS}" AS v
         JOIN "{FACT_VALUES}" AS fv ON fv.subject = v.subject AND fv.version = v.version
         WHERE v.world = ?1 AND v.root_type = ?2 AND fv.commit_seq < (
             SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
@@ -1470,7 +1482,7 @@ fn a_record_without_a_hash_stays_in_the_answer(
     start: &str,
 ) -> Outcome<()> {
     let sql = format!(
-        r#"SELECT v.id, r.hash, r.version, r.commit_seq FROM "{FACT_VALUES}" AS r
+        r#"SELECT v.id, lower(hex(r.hash)), r.version, r.commit_seq FROM "{FACT_VALUES}" AS r
         JOIN "{VERSIONS}" AS v ON v.subject = r.subject
         WHERE v.world = ?1 AND v.root_type = ?2 ORDER BY v.id < ?3, v.id, r.version LIMIT 1"#
     );
@@ -1925,6 +1937,9 @@ fn a_portion_stops_after_slow_reads_and_moves_on_exactly_as_far_as_it_checked() 
     });
 }
 
+const DAMAGE_KINDS: u8 = 5;
+const FIRST_WRONG_HASH: u8 = 2;
+
 struct Damage {
     set: String,
     id: SqlValue,
@@ -1941,10 +1956,13 @@ impl Damage {
                 format!(r#"(SELECT id FROM "{VERSIONS}" WHERE subject = "{FACT_VALUES}".{key})"#),
             ]
         };
-        let [table, column, key] = match kind {
-            0 => paper_body(desk)?,
-            1 => facts("hash"),
-            _ => facts("commit_seq"),
+        let unreadable = SqlValue::Blob(vec![255]);
+        let ([table, column, key], given) = match kind {
+            0 => (paper_body(desk)?, unreadable),
+            1 => (facts("commit_seq"), unreadable),
+            FIRST_WRONG_HASH => (facts("hash"), unreadable),
+            3 => (facts("hash"), SqlValue::from("f".repeat(64))),
+            _ => (facts("hash"), SqlValue::Blob(vec![255; 32])),
         };
         let id = SqlValue::from(desk.id(record));
         let store = desk.store()?;
@@ -1958,9 +1976,7 @@ impl Damage {
             .and_then(|mut row| row.pop())
             .ok_or("a stored value")?;
         let set = format!("UPDATE {table} SET {column} = ?2 WHERE {key} = ?1");
-        store
-            .conn
-            .execute(&set, &[id.clone(), SqlValue::Blob(vec![255])])?;
+        store.conn.execute(&set, &[id.clone(), given])?;
         Ok(Self { set, id, was })
     }
 
@@ -1994,15 +2010,15 @@ impl Unchecked {
             ..Self::default()
         };
         if draw(tc, 0..4_u8) == 0 {
-            let kind = draw(tc, 0..3_u8);
-            for record in older {
-                left.damaged
-                    .insert(*record, Damage::done(desk, *record, kind)?);
-            }
+            let kind = draw(tc, 0..DAMAGE_KINDS);
             left.waiting.clear();
+            for record in older {
+                left.damage(desk, *record, kind)?;
+            }
             return Ok(left);
         }
         let mut at = 0_usize;
+        let mut chosen = BTreeSet::new();
         for _ in 0..draw(tc, 0..12_usize) {
             at = if draw(tc, 0..2_u8) == 0 {
                 at.saturating_add(1)
@@ -2010,14 +2026,24 @@ impl Unchecked {
                 draw(tc, 0..older.len())
             };
             if let Some(record) = older.get(at)
-                && !left.damaged.contains_key(record)
+                && chosen.insert(*record)
             {
-                let damage = Damage::done(desk, *record, draw(tc, 0..3_u8))?;
-                left.damaged.insert(*record, damage);
-                left.waiting.remove(record);
+                left.damage(desk, *record, draw(tc, 0..DAMAGE_KINDS))?;
             }
         }
         Ok(left)
+    }
+
+    fn damage(&mut self, desk: &mut Desk, record: usize, kind: u8) -> Outcome<()> {
+        let damage = Damage::done(desk, record, kind)?;
+        if kind >= FIRST_WRONG_HASH {
+            self.waiting.insert(record);
+            self.passed.push(damage);
+        } else {
+            self.waiting.remove(&record);
+            self.damaged.insert(record, damage);
+        }
+        Ok(())
     }
 
     fn lose(&mut self, desk: &mut Desk, record: usize) -> Outcome<()> {
