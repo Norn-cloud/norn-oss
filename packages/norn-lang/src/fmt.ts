@@ -1,16 +1,17 @@
-import type {
-  ActionNode,
-  DomainNode,
-  ExprNode,
-  GoalNode,
-  LabelsNode,
-  NornFile,
-  ObjectNode,
-  PermissionsNode,
-  RefusalsNode,
-  TypeNode,
-  ViewNode,
-  ViewSelectExpr,
+import {
+  MAX_VIEW_LIMIT,
+  type ActionNode,
+  type DomainNode,
+  type ExprNode,
+  type GoalNode,
+  type LabelsNode,
+  type NornFile,
+  type ObjectNode,
+  type PermissionsNode,
+  type RefusalsNode,
+  type TypeNode,
+  type ViewNode,
+  type ViewSelectExpr,
 } from "./ast.ts"
 import { lexWithMeta, RESERVED_EXPR_WORDS } from "./lexer.ts"
 import { parseNorn } from "./parser.ts"
@@ -310,6 +311,52 @@ function formatView(node: ViewNode): string {
     const items = node.sortBy.map((o) => (o.direction === "asc" ? o.column : `${o.column} descending`))
     lines.push(`  |> sort by ${items.join(", ")}`)
   }
+  if (
+    node.limitDefault !== undefined &&
+    (!Number.isSafeInteger(node.limitDefault) || node.limitDefault < 1 || node.limitDefault > MAX_VIEW_LIMIT)
+  ) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-VIEW-LIMIT",
+        severity: "error",
+        message: `view '${node.name}' limitDefault (${String(node.limitDefault)}) must be an integer between 1 and ${MAX_VIEW_LIMIT}`,
+        span: node.span,
+      },
+    ])
+  }
+  if (
+    node.limitMax !== undefined &&
+    (!Number.isSafeInteger(node.limitMax) || node.limitMax < 1 || node.limitMax > MAX_VIEW_LIMIT)
+  ) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-VIEW-LIMIT",
+        severity: "error",
+        message: `view '${node.name}' limitMax (${String(node.limitMax)}) must be an integer between 1 and ${MAX_VIEW_LIMIT}`,
+        span: node.span,
+      },
+    ])
+  }
+  if (node.limitDefault === undefined && node.limitMax !== undefined) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-VIEW-LIMIT",
+        severity: "error",
+        message: `view '${node.name}' cannot specify limitMax without limitDefault`,
+        span: node.span,
+      },
+    ])
+  }
+  if (node.limitDefault !== undefined && node.limitMax !== undefined && node.limitMax < node.limitDefault) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-VIEW-LIMIT",
+        severity: "error",
+        message: `view '${node.name}' limitMax (${node.limitMax}) cannot be less than limitDefault (${node.limitDefault})`,
+        span: node.span,
+      },
+    ])
+  }
   if (node.limitDefault !== undefined) {
     lines.push(
       node.limitMax !== undefined && node.limitMax !== node.limitDefault
@@ -339,8 +386,42 @@ function formatGoal(node: GoalNode): string {
 function formatPermissions(node: PermissionsNode): string {
   const lines = [`permissions ${node.id}`]
   for (const r of node.roles) {
+    if (r.run.includes("all")) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-PERM-WILDCARD",
+          severity: "error",
+          message: `role '${r.role}' cannot include wildcard 'all' in run list; set runAll: true or qualify an action named 'all'`,
+          span: r.span,
+        },
+      ])
+    }
+    if (r.runAll === true && r.run.length > 0) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-PERM-WILDCARD",
+          severity: "error",
+          message: `role '${r.role}' cannot combine wildcard runAll with explicit run actions`,
+          span: r.span,
+        },
+      ])
+    }
+    if (r.runAll !== true && r.run.length === 0 && r.reveal.length === 0 && r.declassify.length === 0) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-EMPTY-ROLE",
+          severity: "error",
+          message: `role '${r.role}' has no grants (run, reveal, or declassify) and runAll is false`,
+          span: r.span,
+        },
+      ])
+    }
     lines.push(`  role ${r.role}`)
-    if (r.run.length > 0) lines.push(`    | can run ${r.run.join(", ")}`)
+    if (r.runAll === true) {
+      lines.push("    | can run all")
+    } else if (r.run.length > 0) {
+      lines.push(`    | can run ${r.run.join(", ")}`)
+    }
     if (r.reveal.length > 0) lines.push(`    | can reveal ${r.reveal.join(", ")}`)
     if (r.declassify.length > 0) lines.push(`    | can declassify ${r.declassify.join(", ")}`)
   }

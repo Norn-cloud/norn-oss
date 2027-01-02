@@ -351,6 +351,7 @@ sources = [
     "crates/norn-cell/src/commit_log.rs",
     "crates/norn-cell/src/companion.rs",
     "crates/norn-cell/src/engine.rs",
+    "crates/norn-cell/src/engine/reader.rs",
     "crates/norn-cell/src/engine_release.rs",
     "crates/norn-cell/src/flow_run.rs",
     "crates/norn-cell/src/fork.rs",
@@ -389,6 +390,7 @@ units = [
     "crates/norn-cell/src/bucket_sums.rs",
     "crates/norn-cell/src/companion_core.rs",
     "crates/norn-cell/src/count_groups.rs",
+    "crates/norn-cell/src/engine/snapshot_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
     "crates/norn-cell/src/record_vouch.rs",
@@ -409,19 +411,26 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell-rivet/src/seat_core.rs#fits" = ["crates/norn-cell-rivet/src/fork_host.rs::HostSettings::read", "crates/norn-cell-rivet/src/home.rs::rows", "crates/norn-cell-rivet/src/home.rs::written"]
 "crates/norn-cell-rivet/src/seat_core.rs#admits" = ["crates/norn-cell-rivet/src/home.rs::accepted"]
 "crates/norn-cell-rivet/src/seat_core.rs#seat" = ["crates/norn-cell-rivet/src/home.rs::standing"]
-"crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
-"crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]
-"crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
-"crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
-"crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
 "crates/norn-cell/src/bucket_sums.rs#BucketSum::totals" = ["crates/norn-cell/src/kept_tally.rs::Lists::total"]
 "crates/norn-cell/src/bucket_sums.rs#joined_buckets" = ["crates/norn-cell/src/kept_tally.rs::Lists::total"]
 "crates/norn-cell/src/bucket_sums.rs#new_bucket" = ["crates/norn-cell/src/kept_tally.rs::Lists::opened"]
 "crates/norn-cell/src/bucket_sums.rs#write_record" = ["crates/norn-cell/src/kept_tally.rs::Lists::write"]
+"crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
+"crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]
+"crates/norn-cell/src/engine/snapshot_core.rs#changed_outside" = ["crates/norn-cell/src/engine/reader.rs::outside_change"]
+"crates/norn-cell/src/engine/snapshot_core.rs#changed_rows" = ["crates/norn-cell/src/engine/reader.rs::rows_changed"]
+"crates/norn-cell/src/engine/snapshot_core.rs#ends_snapshot" = ["crates/norn-cell/src/engine/reader.rs::end"]
+"crates/norn-cell/src/engine/snapshot_core.rs#may_read" = ["crates/norn-cell/src/engine/reader.rs::prepare"]
+"crates/norn-cell/src/engine/snapshot_core.rs#opening_number" = ["crates/norn-cell/src/engine/reader.rs::fresh_number"]
+"crates/norn-cell/src/engine/snapshot_core.rs#settled_changes" = ["crates/norn-cell/src/engine/reader.rs::begin"]
+"crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
+"crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
+"crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
 "crates/norn-cell/src/count_groups.rs#count_after_write" = ["crates/norn-cell/src/kept_count.rs::moved"]
-"crates/norn-cell/src/count_groups.rs#counted_after_commit" = ["crates/norn-cell/src/kept_count.rs::HostStore::moved_groups", "crates/norn-cell/src/kept_count.rs::HostStore::save_counts"]
-"crates/norn-cell/src/count_groups.rs#counted_now" = ["crates/norn-cell/src/kept_count.rs::HostStore::saved_counts", "crates/norn-cell/src/kept_count.rs::KeptCounts::untouched"]
+"crates/norn-cell/src/count_groups.rs#counted_after_commit" = ["crates/norn-cell/src/kept_tally.rs::HostStore::tallied_after_write", "crates/norn-cell/src/kept_count.rs::HostStore::moved_groups", "crates/norn-cell/src/kept_count.rs::HostStore::save_counts"]
+"crates/norn-cell/src/count_groups.rs#counted_now" = ["crates/norn-cell/src/kept_tally.rs::KeptTallies::untouched", "crates/norn-cell/src/kept_count.rs::HostStore::saved_counts", "crates/norn-cell/src/kept_count.rs::KeptCounts::untouched"]
 "crates/norn-cell/src/count_groups.rs#permitted_total" = ["crates/norn-cell/src/kept_count.rs::permitted_records"]
+"crates/norn-cell/src/count_groups.rs#shown_now" = ["crates/norn-cell/src/kept_count.rs::KeptCounts::told_at", "crates/norn-cell/src/kept_tally.rs::KeptTallies::adopted"]
 "crates/norn-cell/src/history_selection.rs#storage_root" = ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"]
 "crates/norn-cell/src/marking_evidence.rs#slot_count_after" = ["crates/norn-cell/src/system.rs::edit_marking_slot"]
 "crates/norn-cell/src/marking_evidence.rs#same_migrated_column" = ["crates/norn-cell/src/added_fields.rs::read_tables", "crates/norn-cell/src/migration.rs::holds_link_fields", "crates/norn-cell/src/migration.rs::installed_column_default", "crates/norn-cell/src/system.rs::check_marking_slot_schema"]
@@ -877,6 +886,42 @@ layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "reconnect"
 guard = "crate::live_delivery::names_one_cell"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::begin -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::settled_changes"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::begin -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::settled_changes"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::end -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::ends_snapshot"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::prepare -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::may_read"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::fresh_number -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "recovery"
+guard = "crate::engine::snapshot_core::opening_number"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::outside_change -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "recovery"
+guard = "crate::engine::snapshot_core::changed_outside"
 
 [mediation."crates/norn-cell/src/commit_log.rs::store_row -> execute_ref"]
 layer = "durable"

@@ -1,4 +1,6 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod admission_law;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod callers_law;
 mod definition_cache;
 mod door;
@@ -8,6 +10,7 @@ use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 pub(crate) use door::{Admission, Members, SavedCallers, Standing};
 mod install_backfill;
 mod pack_seal;
+mod reads;
 mod sign_ins;
 mod taken;
 use crate::{
@@ -25,8 +28,10 @@ use norn_kernel::{Command, FactEvent, Observed};
 pub use pack_seal::{
     HYBRID_SEAL_FORMAT, ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, PackSeal,
 };
+pub(crate) use reads::ReadPool;
+pub use reads::Reads;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, atomic::Ordering};
-pub(crate) use taken::{CellGuard, CellToPin};
+pub(crate) use taken::CellGuard;
 pub(crate) type ActionCell<E> = norn_cell::SqliteCell<FactEvent, RuntimeObject, RuntimeObject, E>;
 pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
@@ -35,6 +40,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) accepted_sets: crate::kernel_set::AcceptedSets,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
+    readers: Option<Arc<ReadPool<E>>>,
     pub(crate) waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
@@ -48,6 +54,8 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) receipt_key: std::sync::OnceLock<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 pub struct Reading<'a> {
@@ -151,8 +159,12 @@ impl<E: SqlEngine> DevHost<E> {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
+        let readers = store
+            .snapshots()
+            .map(|source| Arc::new(ReadPool::new(source)));
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
+        let reached = cell.reached();
         bind_result_authz(&mut cell, &scope, &authorizer);
         Ok(Self {
             scope,
@@ -161,6 +173,7 @@ impl<E: SqlEngine> DevHost<E> {
             accepted_sets: crate::kernel_set::AcceptedSets::default(),
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
+            readers,
             waiting: std::sync::atomic::AtomicUsize::new(0),
             reads: RwLock::new(()),
             pseudonyms: None,
@@ -172,16 +185,18 @@ impl<E: SqlEngine> DevHost<E> {
             scanned_records: norn_ir::ResourceLimitProfile::norn_limits_v1()
                 .question_limits()
                 .max_scanned_records,
-            door: door::Door::new(Arc::default()),
+            door: door::Door::new(Arc::default(), reached),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            receipt_key: std::sync::OnceLock::new(),
         })
     }
 
     #[must_use]
     pub(crate) fn with_clock(mut self, clock: Arc<crate::clock::ManualClock>) -> Self {
-        self.door = door::Door::new(clock);
+        self.door = self.door.with_clock(clock);
         self
     }
 
@@ -230,6 +245,9 @@ impl<E: SqlEngine> DevHost<E> {
         match self.hosted_v2.lock() {
             Ok(mut mount) => mount.invalidate_derived(),
             Err(poisoned) => poisoned.into_inner().invalidate_derived(),
+        }
+        if let Some(readers) = &self.readers {
+            readers.close_idle(true);
         }
         if let Ok(cell) = self.cell() {
             cell.owner().shrink_memory();
@@ -280,6 +298,14 @@ impl<E: SqlEngine> DevHost<E> {
         request: &ReadRequest<'_>,
     ) -> Result<RwLockReadGuard<'_, ()>, Refusal> {
         let epoch = self.definition_read();
+        self.read_allowed(scope, request)?;
+        epoch
+    }
+    pub(crate) fn read_allowed(
+        &self,
+        scope: &ScopeQuery,
+        request: &ReadRequest<'_>,
+    ) -> Result<(), Refusal> {
         let allowed = self.read_permitted(request);
         let scoped = self
             .scope
@@ -287,7 +313,7 @@ impl<E: SqlEngine> DevHost<E> {
         if !allowed || scoped.is_err() {
             return Err(read_denied());
         }
-        epoch
+        Ok(())
     }
     pub(crate) fn read_permitted(&self, request: &ReadRequest<'_>) -> bool {
         let physical = self.scope.authz_key();
@@ -304,6 +330,9 @@ impl<E: SqlEngine> DevHost<E> {
         matches && allowed
     }
     pub(crate) fn admit_request(&self) -> Result<(), Refusal> {
+        if let Some(answer) = self.admit_during_a_save() {
+            return answer;
+        }
         self.waiting.fetch_add(1, Ordering::AcqRel);
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
@@ -311,7 +340,24 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = guard
             .as_ref()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        self.door.admit_request(cell)
+        self.door.admit_request(cell.owner())
+    }
+    fn admit_during_a_save(&self) -> Option<Result<(), Refusal>> {
+        if self.readers.is_none()
+            || !matches!(
+                self.cell.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        {
+            return None;
+        }
+        let answer = self
+            .reads()
+            .to_admit(|store| self.door.admit_request(store));
+        match answer {
+            Err(refusal) if refusal.code != crate::refusal::codes::NO_ACTIVE_ACCESS => None,
+            answer => Some(answer),
+        }
     }
     fn locked_cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         self.waiting.fetch_add(1, Ordering::AcqRel);
@@ -324,7 +370,8 @@ impl<E: SqlEngine> DevHost<E> {
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         let cell = self.locked_cell()?;
-        self.door.admit(&cell)?;
+        self.door.sign_ins.ready(&cell)?;
+        self.door.admit(cell.owner())?;
         Ok(cell)
     }
     pub(crate) fn standing(
@@ -332,12 +379,8 @@ impl<E: SqlEngine> DevHost<E> {
         cell: &ActionCell<E>,
         caller: &crate::LocalActor,
     ) -> Result<Standing, Refusal> {
-        self.door.standing(cell, caller)
+        self.door.standing(cell.owner(), caller)
     }
-    pub(crate) fn cell_to_pin(&self) -> Result<CellToPin<'_, E>, Refusal> {
-        Ok(CellToPin::of(self.locked_cell()?))
-    }
-
     pub fn ingest(
         &self,
         rows: &[(
@@ -553,7 +596,8 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let held = self.cell.lock().map_err(Refusal::host)?;
         let mut cell = CellGuard::taken(held, &self.door)?;
-        self.door.admit(&cell)?;
+        self.door.sign_ins.ready(&cell)?;
+        self.door.admit(cell.owner())?;
         Ok(step(&mut cell))
     }
 
@@ -899,6 +943,9 @@ impl<E: SqlEngine> DevHost<E> {
             Err(poisoned) => poisoned.into_inner().invalidate_derived(),
         }
         self.set_compiled_pack(None);
+        if let Some(readers) = &self.readers {
+            readers.close_idle(true);
+        }
         let types: Vec<norn_ir::ObjectTypeDef> =
             cell.owner().model().object_types().cloned().collect();
         self.authorizer.model_changed(&types);

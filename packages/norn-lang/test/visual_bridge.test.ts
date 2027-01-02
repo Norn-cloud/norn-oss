@@ -15,7 +15,7 @@ import { parseNorn } from "../src/parser.ts"
 import { compileNorn, runBoundedProcess } from "../src/runner.ts"
 import { NornLangError } from "../src/span.ts"
 import { createStudioBuilderHandler, type BuilderGrant, type StudioSessionGrant } from "../src/studio_rpc.ts"
-import { VisualBuilderSession, type VisualObjectDecl } from "../src/visual_bridge.ts"
+import { VisualBuilderSession, type VisualActionDecl, type VisualGoalDecl, type VisualLabelsDecl, type VisualObjectDecl, type VisualPermissionsDecl, type VisualViewDecl } from "../src/visual_bridge.ts"
 import {
   FULL_COVERAGE_NORN,
   IFC_LEAK_VISUAL_NORN,
@@ -1784,6 +1784,939 @@ permissions desk
             expect(out.timeoutScenarioStatus).toBe(504)
             expect(out.noAdmittedStatus).toBe(400)
             expect(out.noAdmittedMsg).toBe("no admitted snapshot exists yet")
+          }),
+      ),
+    ))
+
+  test("visual bridge blocks silent roleGrant wildcard escalation, empty() source injection, view limit drift, empty optional strings, and returns appliedRevision on replay", () =>
+    Effect.runPromise(
+      checkProperty(
+        "visual bridge enforces explicit roleGrant runAll, strict empty() init validation, normalized view limits, non-empty optional strings, and appliedRevision on replay",
+        ["role_grant_escalation", "empty_init_injection", "view_limit_roundtrip", "optional_strings_and_replay"] as const,
+        (mode) =>
+          Effect.tryPromise(async () => {
+            if (mode === "role_grant_escalation") {
+              const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+                foundation: true,
+              })
+              const snap0 = session.getSnapshot()
+              const readerPerm = snap0.draft.declarations.find(
+                (d): d is VisualPermissionsDecl => d.kind === "permissions" && d.id === "reader",
+              )!
+              const workflowPerm = snap0.draft.declarations.find(
+                (d): d is VisualPermissionsDecl => d.kind === "permissions" && d.id === "workflow_access",
+              )!
+              expect(readerPerm.roles[0]!.runAll).toBe(true)
+              const editorRole = workflowPerm.roles.find((r) => r.role === "editor")!
+              expect(editorRole.runAll).toBe(false)
+              expect(editorRole.run).toEqual(["submit_leave"])
+
+              const clearRun = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "clear-editor-run",
+                op: { kind: "updateNodeField", nodeId: editorRole.nodeId, fieldPath: "run", value: [] },
+              })
+              expect(clearRun.ok).toBe(false)
+              if (!clearRun.ok) expect(clearRun.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+              expect(session.getSnapshot().revision).toBe(1)
+              expect(session.getSnapshot().draftSource.ts).toContain('grants: { "editor": [submit_leave]')
+
+              const insertEmpty = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "insert-empty-role",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "intruder", run: [], reveal: [], declassify: [] },
+                },
+              })
+              expect(insertEmpty.ok).toBe(false)
+              if (!insertEmpty.ok) expect(insertEmpty.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              const insertExplicitFalseEmpty = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "insert-false-empty-role",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "intruder", runAll: false, run: [], reveal: [], declassify: [] },
+                },
+              })
+              expect(insertExplicitFalseEmpty.ok).toBe(false)
+              if (!insertExplicitFalseEmpty.ok) expect(insertExplicitFalseEmpty.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              const insertMixedRunAll = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "insert-mixed-runall",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "mixed", runAll: true, run: ["submit_leave"], reveal: [], declassify: [] },
+                },
+              })
+              expect(insertMixedRunAll.ok).toBe(false)
+              if (!insertMixedRunAll.ok) expect(insertMixedRunAll.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              const insertMixedAllToken = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "insert-mixed-all-token",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "mixed2", run: ["all", "submit_leave"], reveal: [], declassify: [] },
+                },
+              })
+              expect(insertMixedAllToken.ok).toBe(false)
+              if (!insertMixedAllToken.ok) expect(insertMixedAllToken.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              const insertFalseWithAllToken = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "insert-false-all-token",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "mixed3", runAll: false, run: ["all"], reveal: [], declassify: [] },
+                },
+              })
+              expect(insertFalseWithAllToken.ok).toBe(false)
+              if (!insertFalseWithAllToken.ok) expect(insertFalseWithAllToken.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              const insertRevealOnly = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "insert-reveal-only",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "auditor", run: [], reveal: ["leave_visual.secret"], declassify: [] },
+                },
+              })
+              expect(insertRevealOnly.ok).toBe(true)
+              if (!insertRevealOnly.ok) throw new Error(insertRevealOnly.message)
+              expect(insertRevealOnly.diagnostics).toEqual([])
+              expect(insertRevealOnly.draftSource.ts).toContain('reveal: { "auditor": ["leave_visual.secret"] }')
+              expect(insertRevealOnly.draftSource.ts).not.toContain('roles: ["auditor"]')
+              const auditorId = insertRevealOnly.insertedNodeId!
+
+              const clearAuditorReveal = await session.applyCommand({
+                expectedRevision: 2,
+                commandId: "clear-auditor-reveal",
+                op: { kind: "updateNodeField", nodeId: auditorId, fieldPath: "reveal", value: [] },
+              })
+              expect(clearAuditorReveal.ok).toBe(false)
+              if (!clearAuditorReveal.ok) expect(clearAuditorReveal.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+              const insertWildcard = await session.applyCommand({
+                expectedRevision: 2,
+                commandId: "insert-wildcard",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "superadmin", runAll: true, run: [], reveal: [], declassify: [] },
+                },
+              })
+              expect(insertWildcard.ok).toBe(true)
+              if (!insertWildcard.ok) throw new Error(insertWildcard.message)
+              expect(insertWildcard.diagnostics).toEqual([])
+              expect(insertWildcard.draftSource.ts).toContain('roles: ["superadmin"]')
+              const superId = insertWildcard.insertedNodeId!
+
+              const disableWildcardEmpty = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: "disable-wildcard-empty",
+                op: { kind: "updateNodeField", nodeId: superId, fieldPath: "runAll", value: false },
+              })
+              expect(disableWildcardEmpty.ok).toBe(false)
+              if (!disableWildcardEmpty.ok) expect(disableWildcardEmpty.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+              const narrowWildcard = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: "narrow-wildcard",
+                op: { kind: "updateNodeField", nodeId: superId, fieldPath: "run", value: ["submit_leave"] },
+              })
+              expect(narrowWildcard.ok).toBe(true)
+              if (!narrowWildcard.ok) throw new Error(narrowWildcard.message)
+              expect(narrowWildcard.diagnostics).toEqual([])
+              expect(narrowWildcard.draftSource.ts).not.toContain('roles: ["superadmin"]')
+              expect(narrowWildcard.draftSource.ts).toContain('"superadmin": [submit_leave]')
+
+              const insertAllToken = await session.applyCommand({
+                expectedRevision: 4,
+                commandId: "insert-all-token",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: workflowPerm.nodeId,
+                  collection: "roles",
+                  node: { role: "ops_admin", run: ["all"], reveal: ["leave_visual.secret"], declassify: [] },
+                },
+              })
+              expect(insertAllToken.ok).toBe(true)
+              if (!insertAllToken.ok) throw new Error(insertAllToken.message)
+              expect(insertAllToken.diagnostics).toEqual([])
+              expect(insertAllToken.draftSource.norn).toContain("| can run all")
+              expect(insertAllToken.draftSource.ts).toContain('roles: ["ops_admin"]')
+              const opsAdminId = insertAllToken.insertedNodeId!
+
+              const demoteOpsToRevealOnly = await session.applyCommand({
+                expectedRevision: 5,
+                commandId: "demote-ops-reveal-only",
+                op: { kind: "updateNodeField", nodeId: opsAdminId, fieldPath: "run", value: [] },
+              })
+              expect(demoteOpsToRevealOnly.ok).toBe(true)
+              if (!demoteOpsToRevealOnly.ok) throw new Error(demoteOpsToRevealOnly.message)
+              expect(demoteOpsToRevealOnly.diagnostics).toEqual([])
+              expect(demoteOpsToRevealOnly.draftSource.ts).not.toContain('roles: ["ops_admin"]')
+              expect(demoteOpsToRevealOnly.draftSource.ts).toContain('"ops_admin": ["leave_visual.secret"]')
+
+              const deleteSuper = await session.applyCommand({
+                expectedRevision: 6,
+                commandId: "delete-super",
+                op: { kind: "deleteNode", nodeId: superId },
+              })
+              expect(deleteSuper.ok).toBe(true)
+              return
+            }
+
+            if (mode === "empty_init_injection") {
+              const badInits: readonly Record<string, unknown>[] = [
+                { namespace: "vault\npermissions evil\n  role pwn" },
+                { namespace: "and" },
+                { namespace: "acme.and" },
+                { namespace: "acme..shop" },
+                { namespace: "acme.__proto__" },
+                { namespace: "123bad" },
+                { namespace: "" },
+                { namespace: "vault", version: "1.0.0\nobject Evil" },
+                { namespace: "vault", version: "1.0" },
+                { namespace: "vault", version: "1.0.0-rc1" },
+                { namespace: "vault", version: "01.0.0" },
+                { namespace: "vault", version: "1.01.0" },
+                { namespace: "vault", version: "1.0.00" },
+                { namespace: "__proto__" },
+                { namespace: "constructor" },
+                { namespace: "prototype" },
+                { namespace: "vault", scope: ["org", "env\npermissions evil\n  role pwn"] },
+                { namespace: "vault", scope: ["and"] },
+                { namespace: "vault", scope: ["org", "constructor"] },
+                { namespace: "vault", scope: ["prototype"] },
+                { namespace: "vault", access: "vault.desk\npermissions evil\n  role pwn" },
+                { namespace: "vault", access: "desk" },
+                { namespace: "vault", access: "vault.desk " },
+                { namespace: "vault", access: "vault.and" },
+                { namespace: "vault", access: "vault.__proto__" },
+                { namespace: "vault", access: "constructor.desk" },
+                { namespace: "vault", access: "vault.prototype" },
+                { namespace: "vault", timezone: "" },
+                { namespace: "vault", timezone: "UTC\nobject Evil" },
+                { namespace: "vault", timezone: "Not/A_Real_Zone" },
+                { namespace: "vault", timezone: "UTC " },
+                { namespace: "vault", file: "" },
+                { namespace: "vault", file: "   " },
+                { namespace: "vault", file: "bad\nfile.norn" },
+                { namespace: "vault", file: "bad\u0085file.norn" },
+                { namespace: "vault", file: "bad\u2028file.norn" },
+                { namespace: "vault", file: "bad\u2029file.norn" },
+                { namespace: "vault", file: "bad\u007ffile.norn" },
+              ]
+              for (const bad of badInits) {
+                let code = ""
+                try {
+                  VisualBuilderSession.empty(bad as { readonly namespace: string })
+                } catch (err) {
+                  if (err instanceof NornLangError) code = err.diagnostics[0]?.code ?? ""
+                }
+                expect(code).toBe("NORN-BRIDGE-INVALID-INIT")
+              }
+
+              const clean = VisualBuilderSession.empty({
+                file: "vault.norn",
+                namespace: "vault",
+                version: "1.2.3",
+                scope: ["org", "environment"],
+                access: "vault.ops",
+                timezone: "Africa/Cairo",
+              })
+              const snap = clean.getSnapshot()
+              expect(snap.diagnostics).toEqual([])
+              expect(snap.draft.domain.timezone).toBe("Africa/Cairo")
+              const perm = snap.draft.declarations[0] as VisualPermissionsDecl
+              expect(perm.kind).toBe("permissions")
+              expect(perm.id).toBe("ops")
+              expect(perm.roles[0]?.runAll).toBe(true)
+              expect(snap.draftSource.norn).toContain("| can run all")
+
+              const dotted = VisualBuilderSession.empty({ namespace: "acme.shop" })
+              const dottedSnap = dotted.getSnapshot()
+              expect(dottedSnap.diagnostics).toEqual([])
+              expect(dottedSnap.draft.domain.namespace).toBe("acme.shop")
+              expect(dottedSnap.draft.domain.access).toBe("acme.shop.desk")
+              return
+            }
+
+            if (mode === "view_limit_roundtrip") {
+              const session = VisualBuilderSession.fromNorn(FULL_COVERAGE_NORN, { file: "full_coverage.norn" })
+              const snap0 = session.getSnapshot()
+              const view0 = snap0.draft.declarations.find((d): d is VisualViewDecl => d.kind === "view")!
+              expect(view0.limitDefault).toBe(20)
+              expect(view0.limitMax).toBe(100)
+
+              const clearMax = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: "view-clear-max",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitMax", value: null },
+              })
+              expect(clearMax.ok).toBe(true)
+              if (!clearMax.ok) throw new Error(clearMax.message)
+              expect(clearMax.diagnostics).toEqual([])
+              expect(clearMax.draftSource.norn).not.toBeNull()
+              const viewAfterClearMax = clearMax.draft.declarations.find((d): d is VisualViewDecl => d.nodeId === view0.nodeId)!
+              expect(viewAfterClearMax.limitDefault).toBe(20)
+              expect(viewAfterClearMax.limitMax).toBe(20)
+
+              const raiseMax = await session.applyCommand({
+                expectedRevision: 2,
+                commandId: "view-raise-max",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitMax", value: 50 },
+              })
+              expect(raiseMax.ok).toBe(true)
+              if (!raiseMax.ok) throw new Error(raiseMax.message)
+              expect(raiseMax.diagnostics).toEqual([])
+              expect(raiseMax.draftSource.norn).toContain("|> limit 20 max 50")
+
+              const badMaxBelowDef = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: "view-bad-max",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitMax", value: 10 },
+              })
+              expect(badMaxBelowDef.ok).toBe(false)
+              if (!badMaxBelowDef.ok) expect(badMaxBelowDef.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+              const badDefAboveMax = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: "view-bad-def",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitDefault", value: 80 },
+              })
+              expect(badDefAboveMax.ok).toBe(false)
+              if (!badDefAboveMax.ok) expect(badDefAboveMax.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+              const clearDef = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: "view-clear-def",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitDefault", value: null },
+              })
+              expect(clearDef.ok).toBe(true)
+              if (!clearDef.ok) throw new Error(clearDef.message)
+              expect(clearDef.diagnostics).toEqual([])
+              expect(clearDef.draftSource.norn).not.toBeNull()
+              const viewAfterClearDef = clearDef.draft.declarations.find((d): d is VisualViewDecl => d.nodeId === view0.nodeId)!
+              expect(viewAfterClearDef.limitDefault).toBeUndefined()
+              expect(viewAfterClearDef.limitMax).toBeUndefined()
+
+              const badMaxWithoutDef = await session.applyCommand({
+                expectedRevision: 4,
+                commandId: "view-max-no-def",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitMax", value: 50 },
+              })
+              expect(badMaxWithoutDef.ok).toBe(false)
+              if (!badMaxWithoutDef.ok) expect(badMaxWithoutDef.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+              const setDefOnly = await session.applyCommand({
+                expectedRevision: 4,
+                commandId: "view-set-def-only",
+                op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitDefault", value: 15 },
+              })
+              expect(setDefOnly.ok).toBe(true)
+              if (!setDefOnly.ok) throw new Error(setDefOnly.message)
+              expect(setDefOnly.diagnostics).toEqual([])
+              expect(setDefOnly.draftSource.norn).toContain("|> limit 15")
+              const viewAfterSetDef = setDefOnly.draft.declarations.find((d): d is VisualViewDecl => d.nodeId === view0.nodeId)!
+              expect(viewAfterSetDef.limitDefault).toBe(15)
+              expect(viewAfterSetDef.limitMax).toBe(15)
+
+              const insertDefaultOnlyView = await session.applyCommand({
+                expectedRevision: 5,
+                commandId: "insert-view-def-only",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: snap0.draft.rootNodeId,
+                  collection: "declarations",
+                  node: {
+                    kind: "view",
+                    name: "v_def_only",
+                    from: "Wallet",
+                    groupBy: [],
+                    show: [{ alias: "currency", expr: { kind: "field", name: "currency" } }],
+                    sortBy: [],
+                    limitDefault: 12,
+                  },
+                },
+              })
+              expect(insertDefaultOnlyView.ok).toBe(true)
+              if (!insertDefaultOnlyView.ok) throw new Error(insertDefaultOnlyView.message)
+              expect(insertDefaultOnlyView.diagnostics).toEqual([])
+              expect(insertDefaultOnlyView.draftSource.norn).not.toBeNull()
+              const insertedView = insertDefaultOnlyView.draft.declarations.find(
+                (d): d is VisualViewDecl => d.nodeId === insertDefaultOnlyView.insertedNodeId,
+              )!
+              expect(insertedView.limitDefault).toBe(12)
+              expect(insertedView.limitMax).toBe(12)
+
+              const insertMaxOnlyView = await session.applyCommand({
+                expectedRevision: 6,
+                commandId: "insert-view-max-only",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: snap0.draft.rootNodeId,
+                  collection: "declarations",
+                  node: {
+                    kind: "view",
+                    name: "v_max_only",
+                    from: "Wallet",
+                    groupBy: [],
+                    show: [{ alias: "currency", expr: { kind: "field", name: "currency" } }],
+                    sortBy: [],
+                    limitMax: 50,
+                  },
+                },
+              })
+              expect(insertMaxOnlyView.ok).toBe(false)
+              if (!insertMaxOnlyView.ok) expect(insertMaxOnlyView.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              const insertBadOrderLimits = await session.applyCommand({
+                expectedRevision: 6,
+                commandId: "insert-view-bad-limits",
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: snap0.draft.rootNodeId,
+                  collection: "declarations",
+                  node: {
+                    kind: "view",
+                    name: "v_bad_lim",
+                    from: "Wallet",
+                    groupBy: [],
+                    show: [{ alias: "currency", expr: { kind: "field", name: "currency" } }],
+                    sortBy: [],
+                    limitDefault: 50,
+                    limitMax: 10,
+                  },
+                },
+              })
+              expect(insertBadOrderLimits.ok).toBe(false)
+              if (!insertBadOrderLimits.ok) expect(insertBadOrderLimits.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+              for (const unsafeVal of [10_001, 1e21, Number.MAX_SAFE_INTEGER + 1, 10.5, 0, -1, Number.NaN] as const) {
+                const expectedUpdCode = Number.isFinite(unsafeVal) ? "NORN-BRIDGE-UPDATE-INVALID" : "NORN-BRIDGE-INVALID-OP"
+                const expectedInsCode = Number.isFinite(unsafeVal) ? "NORN-BRIDGE-INSERT-INVALID" : "NORN-BRIDGE-INVALID-OP"
+                const badUpdateLimit = await session.applyCommand({
+                  expectedRevision: 6,
+                  commandId: `unsafe-view-limit-upd-${String(unsafeVal)}`,
+                  op: { kind: "updateNodeField", nodeId: view0.nodeId, fieldPath: "limitMax", value: unsafeVal },
+                })
+                expect(badUpdateLimit.ok).toBe(false)
+                if (!badUpdateLimit.ok) expect(badUpdateLimit.code).toBe(expectedUpdCode)
+
+                const badInsertLimit = await session.applyCommand({
+                  expectedRevision: 6,
+                  commandId: `unsafe-view-limit-ins-${String(unsafeVal)}`,
+                  op: {
+                    kind: "insertNode",
+                    parentNodeId: snap0.draft.rootNodeId,
+                    collection: "declarations",
+                    node: {
+                      kind: "view",
+                      name: "v_unsafe",
+                      from: "Wallet",
+                      groupBy: [],
+                      show: [{ alias: "currency", expr: { kind: "field", name: "currency" } }],
+                      sortBy: [],
+                      limitDefault: unsafeVal,
+                    },
+                  },
+                })
+                expect(badInsertLimit.ok).toBe(false)
+                if (!badInsertLimit.ok) expect(badInsertLimit.code).toBe(expectedInsCode)
+              }
+              return
+            }
+
+            const session = VisualBuilderSession.fromNorn(FULL_COVERAGE_NORN, { file: "full_coverage.norn" })
+            const snap = session.getSnapshot()
+            const walletObj = snap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Wallet",
+            )!
+            const protectedProp = walletObj.properties.find((p) => p.protectedBy !== undefined)!
+            const ledgerNode = walletObj.ledgers[0]!
+            const actionNode = snap.draft.declarations.find(
+              (d): d is VisualActionDecl => d.kind === "action" && d.access !== undefined,
+            )!
+            const viewNode = snap.draft.declarations.find((d): d is VisualViewDecl => d.kind === "view")!
+
+            const emptyFieldTargets: readonly { readonly nodeId: string; readonly fieldPath: string }[] = [
+              { nodeId: snap.draft.domain.nodeId, fieldPath: "timezone" },
+              { nodeId: walletObj.nodeId, fieldPath: "extends" },
+              { nodeId: protectedProp.nodeId, fieldPath: "protectedBy" },
+              { nodeId: ledgerNode.nodeId, fieldPath: "unit" },
+              { nodeId: actionNode.nodeId, fieldPath: "access" },
+              { nodeId: viewNode.nodeId, fieldPath: "access" },
+            ]
+            for (let i = 0; i < emptyFieldTargets.length; i++) {
+              const target = emptyFieldTargets[i]!
+              const res = await session.applyCommand({
+                expectedRevision: 1,
+                commandId: `empty-opt-${i}`,
+                op: { kind: "updateNodeField", nodeId: target.nodeId, fieldPath: target.fieldPath, value: "" },
+              })
+              expect(res.ok).toBe(false)
+              if (!res.ok) expect(res.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+            }
+
+            const emptyDomainTz = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "empty-domain-tz",
+              op: { kind: "updateDomain", patch: { timezone: "" } },
+            })
+            expect(emptyDomainTz.ok).toBe(false)
+            if (!emptyDomainTz.ok) expect(emptyDomainTz.code).toBe("NORN-BRIDGE-INVALID-OP")
+
+            const c1 = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "clear-tz-null",
+              op: { kind: "updateNodeField", nodeId: snap.draft.domain.nodeId, fieldPath: "timezone", value: null },
+            })
+            expect(c1.ok).toBe(true)
+            if (!c1.ok) throw new Error(c1.message)
+            expect(c1.revision).toBe(2)
+            expect(c1.appliedRevision).toBe(2)
+            expect(c1.draft.domain.timezone).toBeUndefined()
+
+            const c2 = await session.applyCommand({
+              expectedRevision: 2,
+              commandId: "clear-view-access-null",
+              op: { kind: "updateNodeField", nodeId: viewNode.nodeId, fieldPath: "access", value: null },
+            })
+            expect(c2.ok).toBe(true)
+            if (!c2.ok) throw new Error(c2.message)
+            expect(c2.revision).toBe(3)
+            expect(c2.appliedRevision).toBe(3)
+
+            const replayC1 = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "clear-tz-null",
+              op: { kind: "updateNodeField", nodeId: snap.draft.domain.nodeId, fieldPath: "timezone", value: null },
+            })
+            expect(replayC1.ok).toBe(true)
+            if (!replayC1.ok) throw new Error(replayC1.message)
+            expect(replayC1.idempotentReplay).toBe(true)
+            expect(replayC1.revision).toBe(3)
+            expect(replayC1.appliedRevision).toBe(2)
+
+            const goalNode = snap.draft.declarations.find((d): d is VisualGoalDecl => d.kind === "goal")!
+            const labelsNode = snap.draft.declarations.find((d): d is VisualLabelsDecl => d.kind === "labels")!
+            const customerObj = snap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.unique.length > 0,
+            )!
+            const orderObj = snap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.lifecycle !== undefined,
+            )!
+            const slotObj = snap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.noOverlaps.length > 0,
+            )!
+
+            const badSortInsert = await session.applyCommand({
+              expectedRevision: 3,
+              commandId: "ins-empty-sort-col",
+              op: {
+                kind: "insertNode",
+                parentNodeId: viewNode.nodeId,
+                collection: "sortBy",
+                node: { column: "", direction: "asc" },
+              },
+            })
+            expect(badSortInsert.ok).toBe(false)
+            if (!badSortInsert.ok) expect(badSortInsert.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+            const badObjectivePayloads: readonly { readonly node: Record<string, unknown>; readonly code: string }[] = [
+              {
+                node: { name: "", view: "wallet_summary", column: "total", unit: "EGP", per: "100", direction: "min", weight: 1, minWeight: 0, maxWeight: 5 },
+                code: "NORN-BRIDGE-INSERT-INVALID",
+              },
+              {
+                node: { name: "obj1", view: "wallet_summary", column: "total", unit: "EGP", per: "", direction: "min", weight: 1, minWeight: 0, maxWeight: 5 },
+                code: "NORN-BRIDGE-INSERT-INVALID",
+              },
+              {
+                node: { name: "obj2", view: "wallet_summary", column: "total", unit: "EGP", per: "100", direction: "min", weight: Number.NaN, minWeight: 0, maxWeight: 5 },
+                code: "NORN-BRIDGE-INVALID-OP",
+              },
+              {
+                node: { name: "obj3", view: "wallet_summary", column: "total", unit: "EGP", per: "100", direction: "min", weight: 1, minWeight: 0, maxWeight: Number.POSITIVE_INFINITY },
+                code: "NORN-BRIDGE-INVALID-OP",
+              },
+            ]
+            for (let i = 0; i < badObjectivePayloads.length; i++) {
+              const badObjRes = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: `ins-bad-obj-${i}`,
+                op: {
+                  kind: "insertNode",
+                  parentNodeId: goalNode.nodeId,
+                  collection: "objectives",
+                  node: badObjectivePayloads[i]!.node,
+                },
+              })
+              expect(badObjRes.ok).toBe(false)
+              if (!badObjRes.ok) expect(badObjRes.code).toBe(badObjectivePayloads[i]!.code)
+            }
+
+            const emptyArrayUpdates: readonly { readonly nodeId: string; readonly fieldPath: string }[] = [
+              { nodeId: customerObj.unique[0]!.nodeId, fieldPath: "fields" },
+              { nodeId: labelsNode.nodeId, fieldPath: "requiredLocales" },
+              { nodeId: walletObj.nodeId, fieldPath: "implements" },
+              { nodeId: walletObj.nodeId, fieldPath: "markings" },
+              { nodeId: orderObj.lifecycle!.nodeId, fieldPath: "states" },
+              { nodeId: actionNode.nodeId, fieldPath: "confidentialOutcome" },
+              { nodeId: viewNode.nodeId, fieldPath: "groupBy" },
+              { nodeId: goalNode.nodeId, fieldPath: "constraints" },
+              { nodeId: slotObj.noOverlaps[0]!.nodeId, fieldPath: "groupBy" },
+            ]
+            for (let i = 0; i < emptyArrayUpdates.length; i++) {
+              const target = emptyArrayUpdates[i]!
+              const badArrRes = await session.applyCommand({
+                expectedRevision: 3,
+                commandId: `upd-empty-arr-${i}`,
+                op: { kind: "updateNodeField", nodeId: target.nodeId, fieldPath: target.fieldPath, value: [""] },
+              })
+              expect(badArrRes.ok).toBe(false)
+              if (!badArrRes.ok) expect(badArrRes.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+            }
+
+            const badInsertEmptyArray = await session.applyCommand({
+              expectedRevision: 3,
+              commandId: "ins-empty-unique-fields",
+              op: {
+                kind: "insertNode",
+                parentNodeId: customerObj.nodeId,
+                collection: "unique",
+                node: { fields: [""] },
+              },
+            })
+            expect(badInsertEmptyArray.ok).toBe(false)
+            if (!badInsertEmptyArray.ok) expect(badInsertEmptyArray.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+          }),
+      ),
+    ))
+
+  test("studio RPC enforces cumulative scenario step/fork caps, removes retired v2 ops, blocks cross-site Sec-Fetch-Site, and bounds concurrent runs with 429", () =>
+    Effect.runPromise(
+      checkContract(
+        "studio_rpc enforces step/fork caps, retired-op rejection, Sec-Fetch-Site defense-in-depth, and maxConcurrentRuns 429 backpressure",
+        ["studio_rpc_hardening"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+              file: "leave_visual.norn",
+              foundation: true,
+            })
+            const sessions = new Map<string, VisualBuilderSession>([["org_demo/dev/s1", session]])
+            const authGrant: StudioSessionGrant = {
+              actorId: "u-1",
+              orgId: "org_demo",
+              envId: "dev",
+              grants: ["builder.read", "builder.write", "builder.verify", "builder.scenario"] as readonly BuilderGrant[],
+            }
+
+            let badConfigThrew = false
+            try {
+              createStudioBuilderHandler({
+                maxConcurrentRuns: 0,
+                authenticate: async () => authGrant,
+                resolveSession: async () => session,
+              })
+            } catch {
+              badConfigThrew = true
+            }
+
+            const defaultHandler = createStudioBuilderHandler({
+              authenticate: async () => authGrant,
+              resolveSession: async (grant, sessionId) => sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+            })
+
+            const postScenario = (handler: (req: Request) => Promise<Response>, scenario: Record<string, unknown>, extraHeaders: Record<string, string> = {}) =>
+              handler(
+                new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                  method: "POST",
+                  headers: { "content-type": "application/json", ...extraHeaders },
+                  body: JSON.stringify({ target: "draft", scenario }),
+                }),
+              )
+
+            let rejectedScenarioRunCalls = 0
+            const origRunScenario = session.runScenario.bind(session)
+            session.runScenario = async (...args) => {
+              rejectedScenarioRunCalls += 1
+              return origRunScenario(...args)
+            }
+
+            const tooManyTopSteps = await postScenario(defaultHandler, {
+              name: "too-many",
+              org: "org_demo",
+              env: "dev",
+              steps: Array.from({ length: 257 }, () => ({ op: "advance_clock", ms: 1 })),
+            })
+            const tooManyTopStepsBody = (await tooManyTopSteps.json()) as { readonly code: string }
+
+            const tooManyNestedSteps = await postScenario(defaultHandler, {
+              name: "too-many-nested",
+              org: "org_demo",
+              env: "dev",
+              steps: Array.from({ length: 5 }, (_, idx) => ({
+                op: "fork",
+                world: `w${idx}`,
+                steps: Array.from({ length: 52 }, () => ({ op: "advance_clock", ms: 1 })),
+              })),
+            })
+            const tooManyNestedStepsBody = (await tooManyNestedSteps.json()) as { readonly code: string }
+
+            const tooManyForks = await postScenario(defaultHandler, {
+              name: "too-many-forks",
+              org: "org_demo",
+              env: "dev",
+              steps: Array.from({ length: 17 }, (_, idx) => ({ op: "fork", world: `w${idx}`, steps: [] })),
+            })
+            const tooManyForksBody = (await tooManyForks.json()) as { readonly code: string }
+
+            const retiredStepFixtures: readonly Record<string, unknown>[] = [
+              { op: "observation", observed: {}, mapping: {} },
+              { op: "assert_invariant" },
+              { op: "assert_quarantine" },
+              { op: "seed" },
+            ]
+            const retiredStatuses: number[] = []
+            const retiredCodes: string[] = []
+            for (const step of retiredStepFixtures) {
+              const res = await postScenario(defaultHandler, {
+                name: `retired-${String(step["op"])}`,
+                org: "org_demo",
+                env: "dev",
+                steps: [step],
+              })
+              const body = (await res.json()) as { readonly code: string }
+              retiredStatuses.push(res.status)
+              retiredCodes.push(body.code)
+            }
+            session.runScenario = origRunScenario
+
+            const crossSiteNoOriginPost = await defaultHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" },
+                body: JSON.stringify({ expectedRevision: 1, commandId: "cs-1", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+              }),
+            )
+            const crossSiteSameOriginHeaderPost = await defaultHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "sec-fetch-site": "cross-site",
+                  origin: "http://studio.local",
+                },
+                body: JSON.stringify({ expectedRevision: 1, commandId: "cs-2", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+              }),
+            )
+            const crossSiteGet = await defaultHandler(
+              new Request("http://studio.local/api/studio/builder/inventory", {
+                method: "GET",
+                headers: { "sec-fetch-site": "cross-site" },
+              }),
+            )
+            const multiCrossSitePost = await defaultHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json", "sec-fetch-site": "same-origin, cross-site" },
+                body: JSON.stringify({ expectedRevision: 1, commandId: "cs-multi", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+              }),
+            )
+            const sameOriginSitePost = await defaultHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json", "sec-fetch-site": "same-origin, same-site" },
+                body: JSON.stringify({ expectedRevision: 1, commandId: "cs-ok", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+              }),
+            )
+
+            const allowedOriginHandler = createStudioBuilderHandler({
+              allowedOrigins: ["https://studio.norn.cloud"],
+              authenticate: async () => authGrant,
+              resolveSession: async (grant, sessionId) => sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+            })
+            const crossSiteAllowedOrigin = await allowedOriginHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "sec-fetch-site": "same-origin, cross-site",
+                  origin: "https://studio.norn.cloud",
+                },
+                body: JSON.stringify({ expectedRevision: 2, commandId: "cs-allow", op: { kind: "updateDomain", patch: { timezone: "Europe/Paris" } } }),
+              }),
+            )
+            const crossSiteDisallowedOrigin = await allowedOriginHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "sec-fetch-site": "cross-site",
+                  origin: "https://evil.example",
+                },
+                body: JSON.stringify({ expectedRevision: 3, commandId: "cs-deny", op: { kind: "updateDomain", patch: { timezone: "UTC" } } }),
+              }),
+            )
+
+            let releaseGate!: () => void
+            let gateActive = true
+            let markEntered!: () => void
+            const enteredPromise = new Promise<void>((resolve) => {
+              markEntered = resolve
+            })
+            const gatePromise = new Promise<void>((resolve) => {
+              releaseGate = resolve
+            })
+            const gatedSession = Object.create(session) as VisualBuilderSession
+            gatedSession.runScenario = async () => {
+              if (gateActive) {
+                markEntered()
+                await gatePromise
+              }
+              return { ok: true, passed: 1, failed: 0, rawReport: {}, revision: 3, target: "draft" }
+            }
+            const boundedHandler = createStudioBuilderHandler({
+              maxConcurrentRuns: 1,
+              authenticate: async () => authGrant,
+              resolveSession: async () => gatedSession,
+            })
+
+            const firstRunPromise = postScenario(boundedHandler, {
+              name: "first-run",
+              org: "org_demo",
+              env: "dev",
+              steps: [{ op: "advance_clock", ms: 1 }],
+            })
+            await enteredPromise
+
+            const secondScenario429 = await postScenario(boundedHandler, {
+              name: "second-run",
+              org: "org_demo",
+              env: "dev",
+              steps: [{ op: "advance_clock", ms: 1 }],
+            })
+            const secondScenarioBody = (await secondScenario429.json()) as { readonly code: string }
+
+            const concurrentVerify429 = await boundedHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/verify", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({}),
+              }),
+            )
+            const concurrentTsCmd429 = await boundedHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 3,
+                  commandId: "ts-during-run",
+                  op: { kind: "replaceFromSource", dsl: "ts", source: 'import { Norn } from "@norn/authoring/v2"\n' },
+                }),
+              }),
+            )
+            const visualEditWhileBusy = await boundedHandler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 3,
+                  commandId: "visual-while-busy",
+                  op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+                }),
+              }),
+            )
+
+            gateActive = false
+            releaseGate()
+            const firstRunRes = await firstRunPromise
+            const afterReleaseRes = await postScenario(boundedHandler, {
+              name: "after-release",
+              org: "org_demo",
+              env: "dev",
+              steps: [{ op: "advance_clock", ms: 1 }],
+            })
+
+            return {
+              badConfigThrew,
+              rejectedScenarioRunCalls,
+              tooManyTopStepsStatus: tooManyTopSteps.status,
+              tooManyTopStepsCode: tooManyTopStepsBody.code,
+              tooManyNestedStepsStatus: tooManyNestedSteps.status,
+              tooManyNestedStepsCode: tooManyNestedStepsBody.code,
+              tooManyForksStatus: tooManyForks.status,
+              tooManyForksCode: tooManyForksBody.code,
+              retiredStatuses,
+              retiredCodes,
+              crossSiteNoOriginPostStatus: crossSiteNoOriginPost.status,
+              crossSiteSameOriginHeaderPostStatus: crossSiteSameOriginHeaderPost.status,
+              crossSiteGetStatus: crossSiteGet.status,
+              multiCrossSitePostStatus: multiCrossSitePost.status,
+              sameOriginSitePostStatus: sameOriginSitePost.status,
+              crossSiteAllowedOriginStatus: crossSiteAllowedOrigin.status,
+              crossSiteDisallowedOriginStatus: crossSiteDisallowedOrigin.status,
+              secondScenarioStatus: secondScenario429.status,
+              secondScenarioCode: secondScenarioBody.code,
+              concurrentVerifyStatus: concurrentVerify429.status,
+              concurrentTsCmdStatus: concurrentTsCmd429.status,
+              visualEditWhileBusyStatus: visualEditWhileBusy.status,
+              firstRunStatus: firstRunRes.status,
+              afterReleaseStatus: afterReleaseRes.status,
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.badConfigThrew).toBe(true)
+            expect(out.rejectedScenarioRunCalls).toBe(0)
+            expect(out.tooManyTopStepsStatus).toBe(400)
+            expect(out.tooManyTopStepsCode).toBe("NORN-STUDIO-INVALID-SCENARIO")
+            expect(out.tooManyNestedStepsStatus).toBe(400)
+            expect(out.tooManyNestedStepsCode).toBe("NORN-STUDIO-INVALID-SCENARIO")
+            expect(out.tooManyForksStatus).toBe(400)
+            expect(out.tooManyForksCode).toBe("NORN-STUDIO-INVALID-SCENARIO")
+            expect(out.retiredStatuses).toEqual([400, 400, 400, 400])
+            expect(out.retiredCodes).toEqual([
+              "NORN-STUDIO-INVALID-SCENARIO",
+              "NORN-STUDIO-INVALID-SCENARIO",
+              "NORN-STUDIO-INVALID-SCENARIO",
+              "NORN-STUDIO-INVALID-SCENARIO",
+            ])
+            expect(out.crossSiteNoOriginPostStatus).toBe(403)
+            expect(out.crossSiteSameOriginHeaderPostStatus).toBe(403)
+            expect(out.crossSiteGetStatus).toBe(403)
+            expect(out.multiCrossSitePostStatus).toBe(403)
+            expect(out.sameOriginSitePostStatus).toBe(200)
+            expect(out.crossSiteAllowedOriginStatus).toBe(200)
+            expect(out.crossSiteDisallowedOriginStatus).toBe(403)
+            expect(out.secondScenarioStatus).toBe(429)
+            expect(out.secondScenarioCode).toBe("NORN-STUDIO-TOO-MANY-REQUESTS")
+            expect(out.concurrentVerifyStatus).toBe(429)
+            expect(out.concurrentTsCmdStatus).toBe(429)
+            expect(out.visualEditWhileBusyStatus).toBe(200)
+            expect(out.firstRunStatus).toBe(200)
+            expect(out.afterReleaseStatus).toBe(200)
           }),
       ),
     ))

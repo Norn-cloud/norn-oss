@@ -197,6 +197,7 @@ fn same_totals(tally: &PermittedTally, scanned: &Scanned) -> Outcome<()> {
 pub(super) fn same_as_full_scan<'a>(
     store: &HostStore,
     (authority, reveals): (&CallerAuthority, &[String]),
+    beside: &[(&HostStore, CallerAuthority, bool)],
     saved: &'a [(&'a str, Vec<ObjectRecord>)],
 ) -> Outcome<Classified<'a>> {
     let filled = is_filled(store)?;
@@ -212,21 +213,49 @@ pub(super) fn same_as_full_scan<'a>(
         let rows = read.get(plan.object_type.as_str()).ok_or("no records")?;
         for (uncounted, withheld) in [(None, None), (Some(MEMO), None), (None, Some(PAPER))] {
             let reads = |name: &str, _: &str| (uncounted != Some(name), withheld != Some(name));
+            let scanned = scanned(rows, &plan, &reads)?;
             let tally = store.permitted_tally(authority, reveals, &plan, reads)?;
-            if let Some(tally) = &tally {
-                assert_eq!(usize::try_from(tally.examined())?, rows.len());
+            let kept = tally.is_some();
+            assert!(
+                kept || scanned.is_none() || !filled || at >= ALWAYS_KEPT,
+                "{plan:?} is not kept"
+            );
+            let mut told = vec![tally];
+            for (reader, authority, current) in beside {
+                let tally = reader.permitted_tally(authority, reveals, &plan, reads)?;
+                assert_eq!(
+                    tally.is_some(),
+                    kept && *current,
+                    "{plan:?} beside the saves"
+                );
+                told.push(tally);
             }
-            match (tally, scanned(rows, &plan, &reads)?) {
-                (Some(tally), Some(scanned)) => same_totals(&tally, &scanned)?,
-                (Some(_), None) => return Err("a tally of values nobody can add".into()),
-                (None, Some(_)) => {
-                    assert!(!filled || at >= ALWAYS_KEPT, "{plan:?} is not kept");
+            for tally in &told {
+                if let Some(tally) = tally {
+                    assert_eq!(usize::try_from(tally.examined())?, rows.len());
                 }
-                (None, None) => {}
+                match (tally, &scanned) {
+                    (Some(tally), Some(scanned)) => same_totals(tally, scanned)?,
+                    (Some(_), None) => return Err("a tally of values nobody can add".into()),
+                    (None, _) => {}
+                }
             }
         }
     }
     Ok(read)
+}
+
+pub(super) fn kept_plans(
+    store: &HostStore,
+    (authority, reveals): (&CallerAuthority, &[String]),
+) -> Outcome<Vec<bool>> {
+    plans()
+        .iter()
+        .map(|plan| {
+            let tally = store.permitted_tally(authority, reveals, plan, |_, _| (true, true))?;
+            Ok(tally.is_some())
+        })
+        .collect()
 }
 
 pub(super) fn is_filled(store: &HostStore) -> Outcome<bool> {

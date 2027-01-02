@@ -169,7 +169,7 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         });
         assert_eq!(counts.get(ty).copied(), expected, "{ty}");
         let listed = get_object_query(
-            &cell,
+            &cell.reads(),
             &scope,
             actor,
             ty,
@@ -233,7 +233,7 @@ fn a_catalog_count_keeps_its_bound_while_the_records_are_counted(tc: hegel::Test
     };
     assert_eq!(counts.get(TYPE).copied(), count(500));
     let params = ObjectQueryParams::default();
-    let listed = get_object_query(&cell, &scope, Some(CALLER), TYPE, &params, &Uniform);
+    let listed = get_object_query(&cell.reads(), &scope, Some(CALLER), TYPE, &params, &Uniform);
     assert_eq!(listed.unwrap().total, count(256));
 }
 
@@ -250,7 +250,8 @@ fn lineage_requires_sources_and_compares_proven_neighbors() {
             grants.sources.insert("sample".into());
         }
         let cell = revision_host(&[(TYPE, "sample".into())], grants, revisions);
-        let read = |key| get_object_lineage(&cell, &scope, Some(CALLER), TYPE, key, &Mapping);
+        let read =
+            |key| get_object_lineage(&cell.reads(), &scope, Some(CALLER), TYPE, key, &Mapping);
         if !sources {
             assert_eq!(
                 read("sample").err().unwrap().code,

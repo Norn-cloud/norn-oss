@@ -22,7 +22,7 @@ use super::{
     Cursor, ObjectAccess, Population, continued, locked, mapped, not_found, unless_failed, unread,
 };
 use crate::authz::{ReadRequest, read_denied};
-use crate::host::DevHost;
+use crate::host::Reads;
 use crate::object_query::{Bound, cursor_invalid};
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
@@ -319,8 +319,8 @@ fn link_open<E: SqlEngine>(
 
 type NamedCalls = (String, String, Rc<[(ActionCallRecord, bool)]>);
 
-pub(crate) struct ChangeReader<'a, E: SqlEngine> {
-    host: &'a DevHost<E>,
+pub(crate) struct ChangeReader<'a, 'r, E: SqlEngine> {
+    host: &'a Reads<'r, E>,
     access: &'a dyn ObjectAccess,
     actor: &'a str,
     audits: bool,
@@ -342,9 +342,9 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     answers: Option<&'a mut Answers>,
 }
 
-impl<'a, E: SqlEngine> ChangeReader<'a, E> {
+impl<'a, 'r, E: SqlEngine> ChangeReader<'a, 'r, E> {
     pub(crate) fn open(
-        host: &'a DevHost<E>,
+        host: &'a Reads<'r, E>,
         actor: &'a str,
         access: &'a dyn ObjectAccess,
     ) -> Result<Self, Refusal> {
@@ -423,7 +423,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         admitted
     }
 
-    fn history<'h>(&'h self, current: &'h ObjectRecord) -> History<'h, 'a, E> {
+    fn history<'h>(&'h self, current: &'h ObjectRecord) -> History<'h, 'a, 'r, E> {
         History {
             host: self.host,
             access: self.access,
@@ -939,8 +939,7 @@ impl Position {
     fn cursor(&self, bound: Bound) -> String {
         let cursor = Cursor {
             bound,
-            commit: 0,
-            revision: None,
+            version: Bound::default(),
             position: self.text(),
         };
         cursor.encode()
@@ -1127,7 +1126,7 @@ impl Feed<'_> {
 
     fn itemise<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &Known,
         seen: &FieldChanges,
     ) -> Result<(), Refusal> {
@@ -1182,7 +1181,7 @@ impl Feed<'_> {
 
     fn day<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &mut Known,
         day: u64,
         until: u64,
@@ -1199,7 +1198,7 @@ impl Feed<'_> {
 
     fn one<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &mut Known,
     ) -> Result<(), Refusal> {
         let (from, _to) = self.filters.scanned();
@@ -1226,7 +1225,7 @@ impl Feed<'_> {
 
     fn close_day<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         day: u64,
         open: &mut Day,
     ) -> Result<(), Refusal> {
@@ -1256,7 +1255,7 @@ impl Feed<'_> {
 
     fn gather<E: SqlEngine>(
         &self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         day: u64,
         open: &mut Day,
         last: &Key,
@@ -1282,7 +1281,7 @@ impl Feed<'_> {
 
     fn written<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &mut Known,
         (version, commit): (u64, u64),
     ) -> Result<(), Refusal> {
@@ -1296,7 +1295,7 @@ impl Feed<'_> {
 
     fn receipt<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         body: &ReceiptBody,
         open: &mut Day,
     ) -> Result<(), Refusal> {
@@ -1332,7 +1331,7 @@ impl Feed<'_> {
         Ok(())
     }
 
-    fn all<E: SqlEngine>(&mut self, reader: &mut ChangeReader<'_, E>) -> Result<(), Refusal> {
+    fn all<E: SqlEngine>(&mut self, reader: &mut ChangeReader<'_, '_, E>) -> Result<(), Refusal> {
         let resumed = self
             .after
             .as_ref()
@@ -1405,11 +1404,12 @@ fn number<T: std::str::FromStr>(name: &str, text: Option<&str>) -> Result<Option
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "The requested object is unavailable", body = Refusal),
         (status = 409, description = "Snapshot moved", body = Refusal),
-        (status = 413, description = "The request covers more changes than one read can check (`activity.range_too_wide`)", body = Refusal)
+        (status = 413, description = "The request covers more changes than one read can check (`activity.range_too_wide`)", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_activity<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     params: &ActivityParams,
@@ -1421,7 +1421,7 @@ pub fn get_activity<E: SqlEngine>(
 }
 
 pub(crate) fn activity_within<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     params: &ActivityParams,
@@ -1432,7 +1432,7 @@ pub(crate) fn activity_within<E: SqlEngine>(
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(read_denied)?;
-    let _epoch = host.definition_read()?;
+    host.definition_read()?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_refusal| read_denied())?;

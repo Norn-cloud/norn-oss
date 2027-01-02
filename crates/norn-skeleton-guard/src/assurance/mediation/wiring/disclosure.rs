@@ -394,7 +394,7 @@ fn queried_reader(file: &syn::File) -> bool {
         file,
         "get_queried_object",
         r"{
-        let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+        let actor = collection(host, scope, actor, object_type, access)?;
         let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
         project_listed_row(host, &actor, &catalog, observed)
             .map(|listed| listed.to_queried())

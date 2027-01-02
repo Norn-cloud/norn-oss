@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use crate::bucket_sums::{BucketSum, Placed, Totals, joined_buckets, new_bucket, write_record};
-use crate::count_groups::{CountedAt, counted_after_commit, counted_now};
+use crate::count_groups::{CountedAt, ShownAt, counted_after_commit, counted_now, shown_now};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::kept_count::{RecordGroup, counted_type, written_records};
@@ -94,12 +94,22 @@ struct Root {
 #[derive(Debug, Default)]
 pub(crate) struct KeptTallies {
     external: Option<u64>,
+    opened: Option<u64>,
     rules: String,
     at: Option<CountedAt>,
     planned: bool,
     follows: bool,
     roots: BTreeMap<String, Root>,
 }
+
+#[derive(Debug)]
+pub(crate) struct Shown {
+    label: ShownAt,
+    rules: String,
+    tallies: BTreeMap<Arc<TallyPlan>, Arc<Kept>>,
+}
+
+pub(crate) type ShownTallies = Arc<Mutex<Option<Arc<Shown>>>>;
 
 pub(crate) struct Before {
     records: BTreeMap<String, (BTreeSet<String>, SeenRecords)>,
@@ -459,6 +469,46 @@ impl KeptTallies {
             && self.at.is_some_and(|kept| counted_now(kept, now))
     }
 
+    fn tally(&self, root: &str, plan: &TallyPlan) -> Option<&Arc<Kept>> {
+        self.roots
+            .get(root)
+            .filter(|root| root.filled == Filled::All)?
+            .tallies
+            .get(plan)
+    }
+
+    fn label(&self) -> Option<ShownAt> {
+        Some(ShownAt {
+            counted: self.at?,
+            opened: self.opened?,
+        })
+    }
+
+    fn shown(&self) -> Option<Arc<Shown>> {
+        let tallies = self
+            .roots
+            .values()
+            .filter(|root| root.filled == Filled::All)
+            .flat_map(|root| &root.tallies)
+            .map(|(plan, kept)| (Arc::clone(plan), Arc::clone(kept)))
+            .collect::<BTreeMap<_, _>>();
+        if tallies.is_empty() {
+            return None;
+        }
+        Some(Arc::new(Shown {
+            label: self.label()?,
+            rules: self.rules.clone(),
+            tallies,
+        }))
+    }
+
+    fn adopted(&self, shown: &Shown, plan: &TallyPlan) -> Option<Arc<Kept>> {
+        let same_state = self.rules == shown.rules && shown_now(shown.label, self.label()?);
+        same_state
+            .then(|| shown.tallies.get(plan).map(Arc::clone))
+            .flatten()
+    }
+
     fn unfilled(&self) -> Option<(String, Option<String>)> {
         self.roots
             .iter()
@@ -514,20 +564,38 @@ impl<E: SqlEngine> HostReader<'_, E> {
 
 impl<E: SqlEngine> HostStore<E> {
     fn refresh_kept_tallies(&self, commit: u64) -> Result<CountedAt, CellError> {
-        let external = self.conn.external_data_version()?;
+        let (external, opened) = self.conn.outside_writes()?.unzip();
         let rules = self.counting_rules()?;
         let now = self.counted_at(commit)?;
-        let untouched = self.kept_tallies.borrow().untouched(external, &rules, now);
-        if !untouched {
-            let restarted = self.kept_tallies.borrow().restarted();
-            self.kept_tallies.replace(KeptTallies {
+        let mut kept = self.kept_tallies.borrow_mut();
+        let untouched = kept.untouched(external, &rules, now);
+        if untouched && kept.opened == opened {
+            return Ok(now);
+        }
+        if untouched {
+            kept.opened = opened;
+        } else {
+            *kept = KeptTallies {
                 external,
+                opened,
                 rules,
                 at: Some(now),
-                ..restarted
-            });
+                ..kept.restarted()
+            };
         }
+        drop(kept);
+        self.show_tallies();
         Ok(now)
+    }
+
+    pub(crate) fn show_tallies(&self) {
+        let kept = self.kept_tallies.borrow();
+        if kept.follows && Arc::strong_count(&self.shown_tallies) > 1 {
+            *self
+                .shown_tallies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = kept.shown();
+        }
     }
 
     pub fn wants_tally_plans(&self) -> Result<bool, CellError> {
@@ -643,6 +711,11 @@ impl<E: SqlEngine> HostStore<E> {
                 root.failed(now.commit);
                 self.report_untallied(&error);
             }
+            let ended = root.filled == Filled::All;
+            drop(kept);
+            if ended {
+                self.show_tallies();
+            }
             Ok(true)
         })
     }
@@ -727,6 +800,11 @@ impl<E: SqlEngine> HostStore<E> {
 
     pub(crate) fn keep_tallies(&self, after: Option<After>) {
         let reader = self.served_reader();
+        let mut shown = self
+            .shown_tallies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(shown.take());
         let mut kept = self.kept_tallies.borrow_mut();
         let Some(after) = after else {
             *kept = kept.restarted();
@@ -745,6 +823,9 @@ impl<E: SqlEngine> HostStore<E> {
             }
         }
         kept.at = Some(after.at);
+        if Arc::strong_count(&self.shown_tallies) > 1 {
+            *shown = kept.shown();
+        }
     }
 
     pub(crate) fn kept_tally(&self, plan: &TallyPlan) -> Result<Option<Arc<Kept>>, CellError> {
@@ -755,13 +836,18 @@ impl<E: SqlEngine> HostStore<E> {
         }
         self.refresh_kept_tallies(reader.head_commit_seq()?)?;
         let kept = self.kept_tallies.borrow();
-        Ok(kept
-            .roots
-            .get(reader.root_type(&plan.object_type)?)
-            .filter(|root| root.filled == Filled::All)
-            .and_then(|root| root.tallies.get(plan))
-            .filter(|kept| !kept.too_large)
-            .map(Arc::clone))
+        let tally = if kept.follows {
+            let root = reader.root_type(&plan.object_type)?;
+            kept.tally(root, plan).map(Arc::clone)
+        } else {
+            let shown = self
+                .shown_tallies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            shown.and_then(|shown| kept.adopted(&shown, plan))
+        };
+        Ok(tally.filter(|kept| !kept.too_large))
     }
 
     fn report_untallied(&self, error: &CellError) {
@@ -806,7 +892,7 @@ impl<E: SqlEngine> HostStore<E> {
         let at = kept
             .at
             .filter(|_| kept.planned)
-            .and_then(|at| Some((at.commit, kept.external?)));
+            .and_then(|at| Some((at.commit, kept.opened?)));
         Ok(Progress { portions, sum, at })
     }
 }

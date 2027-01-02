@@ -145,8 +145,21 @@ type Registered<Name extends ObjectTypeName, Def> =
     : never
 type Bound<D> = D extends ObjectTypeName ? Registered<D, ObjectBindings[D]> : D
 
+type OptionalView<D> = OptionalReadFields<Bound<D>>
+type OptionalFieldView<S> =
+  S extends LinkSpec<infer Target> ? OptionalView<Target> : Native<Unwrapped<S> | null>
+type OptionalReadFields<D> =
+  D extends ObjectDef<string, infer Props, infer Links, infer State>
+    ? { readonly [K in keyof Props]: OptionalFieldView<Props[K]> } & { readonly [K in keyof Links]: OptionalFieldView<Links[K]> } & ([State] extends [never]
+          ? unknown
+          : { readonly status: Native<State | null> })
+    : Readonly<Record<string, Expr<never>>>
 type FieldView<S> =
-  S extends LinkSpec<infer Target> ? ObjectView<Target> : Native<Unwrapped<S>>
+  S extends LinkSpec<infer Target, "optional">
+    ? OptionalView<Target>
+    : S extends LinkSpec<infer Target>
+      ? ObjectView<Target>
+      : Native<Unwrapped<S>>
 
 export type ObjectView<D> = ReadFields<Bound<D>>
 type ReadFields<D> =

@@ -6,7 +6,9 @@ use norn_kernel::{FactKey, FactMutation, FactWrite};
 use norn_testkit::hegel::generators as gs;
 
 use super::*;
-use crate::actions::timers::{HELD_APART_MS, HOLD_PAUSES, TimerNotice, outlook, overdue, run_due};
+use crate::actions::timers::{
+    HELD_APART_MS, HOLD_PAUSES, TimerNotice, outlook, overdue, retained_actions, run_due,
+};
 use crate::runtime::HttpRequest;
 use crate::timer_service::{
     CLOCK_JUMP_MS, SAFETY_CHECK_MS, SteadyClock, TimerHooks, refuse_timed_artifacts,
@@ -373,7 +375,9 @@ fn held_crowd(
         assert_eq!(turn(&host, now)?.failed.len(), 1);
     }
     for (limit, partial) in [(held, false), (held.saturating_sub(1), true)] {
-        let (timers, more) = overdue(&host, now, limit).map_err(refused)?;
+        let (timers, more) = retained_actions(&host)
+            .and_then(|retained| overdue(&host.reads(), retained, now, limit))
+            .map_err(refused)?;
         assert_eq!((timers.len(), more), (limit, partial));
     }
     now = now.saturating_add(quiet);

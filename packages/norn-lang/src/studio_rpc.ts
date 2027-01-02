@@ -14,6 +14,7 @@ export interface StudioSessionGrant {
 export interface StudioBuilderHandlerConfig {
   readonly basePath?: string
   readonly maxBodyBytes?: number
+  readonly maxConcurrentRuns?: number
   readonly allowedOrigins?: readonly string[]
   readonly authenticate: (request: Request) => Promise<StudioSessionGrant | null>
   readonly resolveSession: (
@@ -24,6 +25,10 @@ export interface StudioBuilderHandlerConfig {
 
 const DEFAULT_BASE_PATH = "/api/studio/builder"
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024
+const DEFAULT_MAX_CONCURRENT_RUNS = 4
+const MAX_SCENARIO_STEPS = 256
+const MAX_FORK_STEPS = 16
+const MAX_FORK_DEPTH = 4
 
 const ALLOWED_SCENARIO_KEYS: ReadonlySet<string> = new Set([
   "name",
@@ -36,14 +41,10 @@ const ALLOWED_SCENARIO_KEYS: ReadonlySet<string> = new Set([
 
 const ALLOWED_SCENARIO_STEP_OPS: ReadonlySet<string> = new Set([
   "advance_clock",
-  "observation",
-  "assert_invariant",
-  "assert_quarantine",
   "question",
   "fork",
   "defs",
   "action",
-  "seed",
   "get_object",
   "reveal",
   "list_objects",
@@ -62,10 +63,18 @@ function hasForbiddenKeysRpc(value: unknown, depth = 0): boolean {
   return false
 }
 
-function validateScenarioSteps(steps: unknown, depth = 0): string | null {
-  if (depth > 4) return "scenario step nesting exceeds limit"
+function validateScenarioSteps(
+  steps: unknown,
+  depth = 0,
+  counts: { totalSteps: number; forkSteps: number } = { totalSteps: 0, forkSteps: 0 },
+): string | null {
+  if (depth > MAX_FORK_DEPTH) return "scenario step nesting exceeds limit"
   if (!Array.isArray(steps)) return "scenario.steps must be an array"
   for (let i = 0; i < steps.length; i++) {
+    counts.totalSteps += 1
+    if (counts.totalSteps > MAX_SCENARIO_STEPS) {
+      return `scenario total steps exceeds limit (${MAX_SCENARIO_STEPS})`
+    }
     const step = steps[i]
     if (step === null || typeof step !== "object" || Array.isArray(step)) {
       return `scenario.steps[${i}] must be a JSON object`
@@ -79,7 +88,11 @@ function validateScenarioSteps(steps: unknown, depth = 0): string | null {
       return `scenario.steps[${i}] must not reference host paths ('source'/'artifacts')`
     }
     if (op === "fork") {
-      const nestedErr = validateScenarioSteps(rec["steps"], depth + 1)
+      counts.forkSteps += 1
+      if (counts.forkSteps > MAX_FORK_STEPS) {
+        return `scenario fork steps exceeds limit (${MAX_FORK_STEPS})`
+      }
+      const nestedErr = validateScenarioSteps(rec["steps"], depth + 1, counts)
       if (nestedErr !== null) return nestedErr
     }
   }
@@ -150,7 +163,29 @@ function isJsonContentType(request: Request): boolean {
   return mediaType === "application/json"
 }
 
+function validateFetchSite(request: Request, allowedOrigins: ReadonlySet<string> | null): Response | null {
+  const rawFetchSite = request.headers.get("sec-fetch-site")
+  if (rawFetchSite === null) {
+    return null
+  }
+  const isCrossSite = rawFetchSite.split(",").some((part) => part.trim().toLowerCase() === "cross-site")
+  if (!isCrossSite) {
+    return null
+  }
+  const origin = request.headers.get("origin")
+  if (allowedOrigins !== null && origin !== null && allowedOrigins.has(origin)) {
+    return null
+  }
+  return jsonResponse(403, {
+    ok: false,
+    code: "NORN-STUDIO-ORIGIN-FORBIDDEN",
+    message: "cross-site request rejected",
+  })
+}
+
 function validateOrigin(request: Request, url: URL, allowedOrigins: ReadonlySet<string> | null): Response | null {
+  const fetchSiteFailure = validateFetchSite(request, allowedOrigins)
+  if (fetchSiteFailure !== null) return fetchSiteFailure
   const origin = request.headers.get("origin")
   if (allowedOrigins !== null) {
     if (origin === null || !allowedOrigins.has(origin)) {
@@ -288,7 +323,28 @@ function parseOptionalExpectedRevision(
 export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): (request: Request) => Promise<Response> {
   const basePath = (config.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, "")
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const maxConcurrentRuns = config.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS
+  if (!Number.isSafeInteger(maxConcurrentRuns) || maxConcurrentRuns < 1) {
+    throw new RangeError("maxConcurrentRuns must be a positive safe integer")
+  }
   const allowedOrigins = config.allowedOrigins !== undefined ? new Set(config.allowedOrigins) : null
+  let activeRuns = 0
+
+  const withRunSlot = async (fn: () => Promise<Response>): Promise<Response> => {
+    if (activeRuns >= maxConcurrentRuns) {
+      return jsonResponse(429, {
+        ok: false,
+        code: "NORN-STUDIO-TOO-MANY-REQUESTS",
+        message: "too many concurrent builder executions in progress",
+      })
+    }
+    activeRuns += 1
+    try {
+      return await fn()
+    } finally {
+      activeRuns -= 1
+    }
+  }
 
   const handleInner = async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
@@ -306,6 +362,9 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         message: "authenticated Studio session required",
       })
     }
+
+    const fetchSiteFailure = validateFetchSite(request, allowedOrigins)
+    if (fetchSiteFailure !== null) return fetchSiteFailure
 
     if (request.method !== "GET" && request.method !== "HEAD") {
       const originFailure = validateOrigin(request, url, allowedOrigins)
@@ -430,32 +489,41 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         commandId,
         op: op as BridgeCommand["op"],
       }
-      const res = await session.applyCommand(cmd, { org: grant.orgId, env: grant.envId })
-      if (!res.ok) {
-        const status =
-          res.code === "NORN-BRIDGE-STALE-REVISION" ||
-          res.code === "NORN-BRIDGE-COMMAND-ID-REUSED" ||
-          res.code === "NORN-BRIDGE-INVALID-RAW-SOURCE"
-            ? 409
-            : 400
-        return jsonResponse(status, { sessionId, ...res })
+      const opRec = op as Record<string, unknown>
+      const runCommand = async (): Promise<Response> => {
+        const res = await session.applyCommand(cmd, { org: grant.orgId, env: grant.envId })
+        if (!res.ok) {
+          const status =
+            res.code === "NORN-BRIDGE-STALE-REVISION" ||
+            res.code === "NORN-BRIDGE-COMMAND-ID-REUSED" ||
+            res.code === "NORN-BRIDGE-INVALID-RAW-SOURCE"
+              ? 409
+              : 400
+          return jsonResponse(status, { sessionId, ...res })
+        }
+        return jsonResponse(200, { sessionId, ...res })
       }
-      return jsonResponse(200, { sessionId, ...res })
+      if (opRec["kind"] === "replaceFromSource" && opRec["dsl"] === "ts") {
+        return await withRunSlot(runCommand)
+      }
+      return await runCommand()
     }
 
     if (action === "verify") {
       const revCheck = parseOptionalExpectedRevision(body)
       if (!revCheck.ok) return revCheck.response
-      const result = await session.verify({
-        org: grant.orgId,
-        env: grant.envId,
-        ...(revCheck.value !== undefined ? { expectedRevision: revCheck.value } : {}),
-      })
-      return jsonResponse(result.stale ? 409 : 200, {
-        ok: !result.stale,
-        sessionId,
-        ...(result.stale ? { code: "NORN-BRIDGE-STALE-REVISION" } : {}),
-        ...result,
+      return await withRunSlot(async () => {
+        const result = await session.verify({
+          org: grant.orgId,
+          env: grant.envId,
+          ...(revCheck.value !== undefined ? { expectedRevision: revCheck.value } : {}),
+        })
+        return jsonResponse(result.stale ? 409 : 200, {
+          ok: !result.stale,
+          sessionId,
+          ...(result.stale ? { code: "NORN-BRIDGE-STALE-REVISION" } : {}),
+          ...result,
+        })
       })
     }
 
@@ -502,55 +570,57 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
       ...(scenarioObj["functionAuthorities"] !== undefined ? { functionAuthorities: scenarioObj["functionAuthorities"] } : {}),
       steps: scenarioObj["steps"],
     }
-    try {
-      const result = await session.runScenario(scopedScenario, {
-        org: grant.orgId,
-        env: grant.envId,
-        target,
-        ...(revCheck.value !== undefined ? { expectedRevision: revCheck.value } : {}),
-      })
-      return jsonResponse(200, {
-        sessionId,
-        ...result,
-      })
-    } catch (err) {
-      if (err instanceof NornLangError) {
-        if (err.diagnostics.some((d) => d.code === "NORN-BRIDGE-STALE-REVISION")) {
-          return jsonResponse(409, {
-            ok: false,
-            sessionId,
-            code: "NORN-BRIDGE-STALE-REVISION",
-            message: err.diagnostics[0]!.message,
-            currentRevision: session.getSnapshot().revision,
-          })
+    return await withRunSlot(async () => {
+      try {
+        const result = await session.runScenario(scopedScenario, {
+          org: grant.orgId,
+          env: grant.envId,
+          target,
+          ...(revCheck.value !== undefined ? { expectedRevision: revCheck.value } : {}),
+        })
+        return jsonResponse(200, {
+          sessionId,
+          ...result,
+        })
+      } catch (err) {
+        if (err instanceof NornLangError) {
+          if (err.diagnostics.some((d) => d.code === "NORN-BRIDGE-STALE-REVISION")) {
+            return jsonResponse(409, {
+              ok: false,
+              sessionId,
+              code: "NORN-BRIDGE-STALE-REVISION",
+              message: err.diagnostics[0]!.message,
+              currentRevision: session.getSnapshot().revision,
+            })
+          }
+          if (err.diagnostics.some((d) => d.code === "NORN-LANG-TIMEOUT")) {
+            return jsonResponse(504, {
+              ok: false,
+              sessionId,
+              code: "NORN-STUDIO-TIMEOUT",
+              message: "scenario execution timed out",
+              currentRevision: session.getSnapshot().revision,
+            })
+          }
+          if (err.diagnostics.some((d) => d.code === "NORN-BRIDGE-SCENARIO-UNAVAILABLE")) {
+            return jsonResponse(400, {
+              ok: false,
+              sessionId,
+              code: "NORN-STUDIO-SCENARIO-ERROR",
+              message: err.diagnostics[0]!.message,
+              currentRevision: session.getSnapshot().revision,
+            })
+          }
         }
-        if (err.diagnostics.some((d) => d.code === "NORN-LANG-TIMEOUT")) {
-          return jsonResponse(504, {
-            ok: false,
-            sessionId,
-            code: "NORN-STUDIO-TIMEOUT",
-            message: "scenario execution timed out",
-            currentRevision: session.getSnapshot().revision,
-          })
-        }
-        if (err.diagnostics.some((d) => d.code === "NORN-BRIDGE-SCENARIO-UNAVAILABLE")) {
-          return jsonResponse(400, {
-            ok: false,
-            sessionId,
-            code: "NORN-STUDIO-SCENARIO-ERROR",
-            message: err.diagnostics[0]!.message,
-            currentRevision: session.getSnapshot().revision,
-          })
-        }
+        return jsonResponse(400, {
+          ok: false,
+          sessionId,
+          code: "NORN-STUDIO-SCENARIO-ERROR",
+          message: "scenario execution failed",
+          currentRevision: session.getSnapshot().revision,
+        })
       }
-      return jsonResponse(400, {
-        ok: false,
-        sessionId,
-        code: "NORN-STUDIO-SCENARIO-ERROR",
-        message: "scenario execution failed",
-        currentRevision: session.getSnapshot().revision,
-      })
-    }
+    })
   }
 
   return async (request: Request): Promise<Response> => {

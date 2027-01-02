@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::authz::{AccessRequest, KernelAuthorizer, Operation};
-use crate::host::{ActionCell, DevHost};
+use crate::host::{ActionCell, DevHost, Reads};
 use crate::kernel_set::retained_artifacts;
 use crate::principal::TIMER_KEY_PREFIX;
 use crate::refusal::Refusal;
@@ -97,7 +97,7 @@ struct V2Write {
     property: PropertyId,
 }
 
-pub(super) struct RetainedActions {
+pub(crate) struct RetainedActions {
     pub(super) version: u64,
     pub(super) receipt_sha256: String,
     #[cfg(not(target_arch = "wasm32"))]
@@ -290,6 +290,10 @@ fn with_retained<E: SqlEngine>(
     Ok((cell, retained))
 }
 
+pub(crate) fn retained_actions<E: SqlEngine>(host: &DevHost<E>) -> Result<Retained, Refusal> {
+    with_retained(host).map(|(_cell, retained)| retained)
+}
+
 pub(crate) struct OverdueRecords {
     pub(crate) action: String,
     pub(crate) records: Vec<(String, String)>,
@@ -298,17 +302,17 @@ pub(crate) struct OverdueRecords {
 }
 
 pub(crate) fn overdue<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
+    retained: Retained,
     now: u64,
     limit: usize,
 ) -> Result<(Vec<OverdueRecords>, bool), Refusal> {
-    let (cell, retained) = with_retained(host)?;
-    let mut found = cell
-        .owner()
-        .read()
-        .overdue_action_timers(now, limit.saturating_add(1))
-        .map_err(Refusal::host)?;
-    drop(cell);
+    let mut found = host.with_store(|store| {
+        store
+            .read()
+            .overdue_action_timers(now, limit.saturating_add(1))
+            .map_err(Refusal::host)
+    })?;
     if found.is_empty() {
         return Ok((Vec::new(), false));
     }
