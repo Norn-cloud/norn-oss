@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 #[allow(
     clippy::wildcard_imports,
     reason = "quantity-ledger IR vocabulary is scoped to this validator"
@@ -639,7 +640,7 @@ fn check_template<'a>(
                     .coefficients
                     .into_iter()
                     .map(|(k, v)| (k, v.to_string()))
-                    .collect(),
+                    .keyed(),
                 certificate_sha256: String::new(),
             };
             cert.certificate_sha256 = conservation_certificate_sha256(&cert);

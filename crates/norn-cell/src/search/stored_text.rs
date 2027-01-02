@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::segment::StoredDocFields;
 use super::types::{SearchDocument, SearchError};
 use super::wire::{Reader, put_column, put_size};
+use norn_ir::Keyed as _;
 
 const BLOCK_BYTES: usize = 16_384;
 
@@ -35,7 +36,7 @@ pub(crate) fn encode_stored(docs: &[&SearchDocument]) -> Result<(Vec<u8>, Vec<u8
         .iter()
         .flat_map(|doc| doc.text_fields.keys().chain(doc.filter_fields.keys()))
         .map(|name| (name.as_str(), 0))
-        .collect();
+        .keyed();
     let (mut index, mut stored) = (Vec::new(), Vec::new());
     put_size(names.len(), &mut index)?;
     for (at, (name, place)) in names.iter_mut().enumerate() {

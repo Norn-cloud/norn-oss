@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
 
@@ -359,7 +360,7 @@ fn seen_changed_reason(changed: &BTreeMap<String, BTreeSet<String>>) -> RefusalR
                 let fields = fields.iter().cloned().map(RuntimeValue::String).collect();
                 (binding.clone(), RuntimeValue::Array(fields))
             })
-            .collect(),
+            .keyed(),
         pin: None,
     }
 }

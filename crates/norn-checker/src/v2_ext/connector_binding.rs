@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::function::FreshnessMode;
 use norn_ir::v2::connector_function::{
     ConnectorDedupContract, ConnectorFunctionSpec, duration_millis,
@@ -340,7 +341,7 @@ fn binding_types(action: &Value) -> BTreeMap<&str, &str> {
                 entry.get("objectType")?.as_str()?,
             ))
         })
-        .collect()
+        .keyed()
 }
 
 fn index_receivers(pool: &[&ArtifactEnvelope]) -> BTreeMap<String, ReceiverInfo> {

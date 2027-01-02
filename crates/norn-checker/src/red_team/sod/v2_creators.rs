@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv};
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Op, ReadSource, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
@@ -524,7 +525,7 @@ pub(super) fn v2_core_env(parsed: &ParsedBindings) -> CoreEnv {
         .iter()
         .filter(|(_, binding)| binding.mode != V2BindingMode::Produce)
         .map(|(name, _)| (name.clone(), ReadSource::Snapshot))
-        .collect();
+        .keyed();
     CoreEnv {
         aliases,
         budget: norn_core::fuel::V2_RULE_FUEL,

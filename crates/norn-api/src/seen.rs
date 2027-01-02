@@ -4,6 +4,7 @@ use norn_cell::engine::SqlEngine;
 use norn_cell::{
     GivenVersion, HostStore, MAIN_WORLD, RecordSight, SealBinding, SealPurpose, ShownSeal,
 };
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeObject;
 use norn_ir::canonical::canonical_json_exact_of;
 use norn_kernel::{SeenRecord, SeenRecords};
@@ -304,7 +305,7 @@ impl<'a, E: SqlEngine> ShownNow<'a, E> {
                 };
                 Ok((subject.binding, sight))
             })
-            .collect()
+            .try_keyed()
     }
 }
 

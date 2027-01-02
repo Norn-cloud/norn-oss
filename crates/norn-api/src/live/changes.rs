@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use norn_ir::Keyed as _;
 use serde_json::value::RawValue;
 
 const MAX_COMPARED_ROWS: usize = 2_000;
@@ -333,7 +334,7 @@ impl Changes {
             .iter()
             .enumerate()
             .map(|(place, (name, _))| (*name, place))
-            .collect::<BTreeMap<_, _>>();
+            .keyed();
         let wanted = new.iter().map(|(name, _)| *name).collect::<BTreeSet<_>>();
         for (name, _) in old {
             if !wanted.contains(name) {

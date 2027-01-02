@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{CoreEnv, Date, Value};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::idx::{Idx, ValueId};
@@ -538,7 +539,7 @@ where
     let aliases = alias_key
         .iter()
         .map(|name| (name.clone(), ReadSource::Snapshot))
-        .collect();
+        .keyed();
     let env = CoreEnv {
         aliases,
         budget: FUEL_BUDGET,
@@ -645,13 +646,13 @@ where
         }
         seen::unchanged(&call.seen, ids, &bound, &counted)?;
     }
-    let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
+    let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).keyed();
     let writers: BTreeMap<&str, usize> = decl
         .writes
         .iter()
         .enumerate()
         .map(|(at, write)| (write.binding.as_str(), at))
-        .collect();
+        .keyed();
     let receipt_binding = admitted_clauses.receipt_binding();
     let writes_fact = |row: &Bound| {
         row.mode != BindingMode::Pin
@@ -667,11 +668,11 @@ where
             .iter()
             .filter(|row| row.mode != BindingMode::Produce)
             .map(|row| (row.name.as_str(), &row.key))
-            .collect(),
+            .keyed(),
         types: bound
             .iter()
             .map(|row| (row.name.as_str(), &row.key.object_type))
-            .collect(),
+            .keyed(),
         pending: BTreeMap::new(),
         links: &[],
         log: &log,
@@ -683,7 +684,7 @@ where
         aliases: bound
             .iter()
             .map(|row| (row.name.as_str(), &row.key))
-            .collect(),
+            .keyed(),
         types: view.types.clone(),
         pending: BTreeMap::new(),
         links: &link_writes,
@@ -849,7 +850,7 @@ where
             let label = policy.label(labels, object_type, write.property.as_str());
             Some((((*object_type).clone(), write.property.clone()), label))
         })
-        .collect();
+        .keyed();
     super::series::summarize_v2_series(
         &allocations,
         |object_type, prop| policy.label(labels, object_type, prop),

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use serde_json::Value;
 
@@ -94,7 +95,7 @@ fn covered_by(world: &World, contract: &ActionContractV2, writes: &[Value]) -> B
     let types: BTreeMap<&str, &str> = bindings
         .iter()
         .map(|binding| (binding.name.as_str(), binding.object_type.as_str()))
-        .collect();
+        .keyed();
     let written = writes.iter().map(|write| {
         let binding = at(write, "/binding").as_str()?;
         let object_type = at(write, "/objectType").as_str()?;

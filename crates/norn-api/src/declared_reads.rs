@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use norn_cell::Model;
+use norn_ir::Keyed as _;
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot, SLICE_READ_ACTION};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, ObjectTypeDef, RuntimeObject, RuntimeValue};
 use norn_kernel::authz::cedar_projection::{
@@ -51,7 +52,7 @@ pub fn row_attributes(values: &RuntimeObject) -> BTreeMap<String, AttrValue> {
     let mut attributes: BTreeMap<String, AttrValue> = values
         .iter()
         .filter_map(|(name, value)| Some((name.clone(), scalar(value)?)))
-        .collect();
+        .keyed();
     attributes.insert(ROW_MARKER.to_owned(), AttrValue::Bool(true));
     attributes
 }
@@ -251,7 +252,7 @@ impl Stage {
                 )
             })
             .map(|(name, value)| (name.clone(), value.clone()))
-            .collect()
+            .keyed()
     }
 }
 

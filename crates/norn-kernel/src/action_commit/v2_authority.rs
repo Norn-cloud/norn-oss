@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{Date, Value};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::label::LabelSet;
 
@@ -48,11 +49,11 @@ pub(super) fn still_holds<H: CellHost + ?Sized>(
             .iter()
             .filter(|row| row.mode != BindingMode::Produce)
             .map(|row| (row.name.as_str(), &row.key))
-            .collect(),
+            .keyed(),
         types: bound
             .iter()
             .map(|row| (row.name.as_str(), &row.key.object_type))
-            .collect(),
+            .keyed(),
         pending: BTreeMap::new(),
         links: &[],
         log: &log,

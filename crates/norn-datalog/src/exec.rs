@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use serde::Serialize;
 
 use crate::table::{PackedRows, PackedTable, RowHashSet, as_usize, to_u32};
@@ -399,7 +400,7 @@ fn build_domain<'a>(
         .predicates
         .iter()
         .map(|p| (p.name.as_str(), p.arity))
-        .collect();
+        .keyed();
     let mut relations = BTreeMap::new();
     let mut arities = Vec::with_capacity(by_name.len());
     for (name, arity) in by_name {
@@ -816,7 +817,7 @@ pub fn evaluate(
         .groups
         .iter()
         .flat_map(|g| g.predicates.iter().map(|n| (n.as_str(), g.stratum)))
-        .collect();
+        .keyed();
     let mut rules: Vec<_> = program
         .rules
         .iter()

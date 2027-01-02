@@ -4,6 +4,7 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
 use norn_checker::v2_ext::made_links::made_links;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
+use norn_ir::Keyed as _;
 use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
@@ -380,7 +381,7 @@ pub(super) fn split_input<X>(
                 | RuntimeValue::Array(_)
                 | RuntimeValue::Object(_) => Err(invalid(&format!("ids.{name}"))),
             })
-            .collect::<Result<_, _>>()?,
+            .try_keyed()?,
         None => BTreeMap::new(),
         Some(_) => return Err(invalid("ids")),
     };
@@ -414,7 +415,7 @@ pub(super) fn inputs<X>(
                 .map(|value| (name.clone(), value))
                 .ok_or_else(|| invalid(name))
         })
-        .collect()
+        .try_keyed()
 }
 
 pub(super) fn resolve_clearance<X>(
@@ -832,15 +833,13 @@ fn series_scope_values<H: CellHost + ?Sized>(
         .flatten()
         .filter(|row| row.mode != BindingMode::Produce)
         .collect();
-    let existing_by_name: BTreeMap<&str, &Bound> = existing
-        .iter()
-        .map(|row| (row.name.as_str(), *row))
-        .collect();
+    let existing_by_name: BTreeMap<&str, &Bound> =
+        existing.iter().map(|row| (row.name.as_str(), *row)).keyed();
     let env = CoreEnv {
         aliases: existing
             .iter()
             .map(|row| (row.name.clone(), ReadSource::Snapshot))
-            .collect(),
+            .keyed(),
         budget: FUEL_BUDGET,
     };
     let view = View {
@@ -849,11 +848,11 @@ fn series_scope_values<H: CellHost + ?Sized>(
         aliases: existing
             .iter()
             .map(|row| (row.name.as_str(), &row.key))
-            .collect(),
+            .keyed(),
         types: existing
             .iter()
             .map(|row| (row.name.as_str(), &row.key.object_type))
-            .collect(),
+            .keyed(),
         pending: BTreeMap::new(),
         links: &[],
         log,

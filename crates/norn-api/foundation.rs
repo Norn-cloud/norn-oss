@@ -64,6 +64,13 @@ fn append_artifact_file(
     Ok(())
 }
 
+pub(super) fn pack_relocations() {
+    let is = |name: &str, wanted: &str| std::env::var(name).is_ok_and(|value| value == wanted);
+    if is("PROFILE", "release") && is("TARGET", "x86_64-unknown-linux-gnu") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
+    }
+}
+
 pub(super) fn write_bundle(
     filename: &str,
     encode: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,

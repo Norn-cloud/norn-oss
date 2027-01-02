@@ -4,6 +4,7 @@ mod older_layout;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 use transparency_sha2::{Digest as _, Sha256};
@@ -187,7 +188,7 @@ impl Rest {
             .iter()
             .filter(|(name, value)| written.get(*name) != Some(*value))
             .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
+            .keyed();
         let without: Vec<_> = written
             .keys()
             .filter(|name| !saved.contains_key(*name))

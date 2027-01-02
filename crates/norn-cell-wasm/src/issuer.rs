@@ -6,6 +6,7 @@ use norn_authz::{
     AccessRequest, ActorKind, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
 };
+use norn_ir::Keyed as _;
 use norn_ir::access::{AccessCondition, AccessIr, READ_ACTION, SLICE_READ_ACTION};
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use norn_kernel::ActionCallRecord;
@@ -175,7 +176,7 @@ impl Policies {
         self.compiled
             .iter()
             .map(|(id, (_, hash))| (id.clone(), hash.clone()))
-            .collect()
+            .keyed()
     }
 
     pub fn issue(

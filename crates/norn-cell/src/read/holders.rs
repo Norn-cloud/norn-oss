@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use norn_ir::Keyed as _;
 use norn_ir::{PropertyId, RuntimeObject};
 use norn_projections::sqlite_ddl::{ID_COLUMN, WORLD_COLUMN, quote_identifier};
 
@@ -36,7 +37,7 @@ fn looked_up(columns: &[ColumnRef<'_>], row: &SqlRow) -> Option<RuntimeObject> {
             let value = crate::codec::decode(&held.table.table, held.column, value).ok()?;
             Some((held.column.property.as_str().to_owned(), value))
         })
-        .collect()
+        .all_keyed()
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
