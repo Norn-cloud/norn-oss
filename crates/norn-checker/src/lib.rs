@@ -152,7 +152,8 @@ pub use receipt::{
 pub use residual_slicer::{LawCertificate, LawSite};
 pub use ripple::{
     BudgetRefusal, DEFAULT_RIPPLE_BUDGET, ImpactKind, RIPPLE_FORMAT, RippleEntry, RippleReport,
-    RippleStatus, compute_ripple_effects, compute_ripple_effects_with_budget,
+    RippleStatus, compute_pack_ripple, compute_pack_ripple_with_budget, compute_ripple_effects,
+    compute_ripple_effects_with_budget, diff_changed_artifact_ids,
 };
 pub use tool_effect::{
     EFFECT_INVALID, EFFECT_KEY_FIXED, EFFECT_KEY_NOT_INPUT, EFFECT_NO_DEDUP_CONTRACT,

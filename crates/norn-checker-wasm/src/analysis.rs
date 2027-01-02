@@ -213,6 +213,15 @@ pub fn ripple_effects_json(
     Ok(crate::abi_json(report))
 }
 
+pub fn pack_ripple_json(before_json: &str, after_json: &str) -> Result<String, AbiError> {
+    let before_values = parse_array("before", before_json)?;
+    let before = envelopes_or_invalid("before", &before_values)?;
+    let after_values = parse_array("after", after_json)?;
+    let after = envelopes_or_invalid("after", &after_values)?;
+    let report = norn_checker::ripple::compute_pack_ripple(&before, &after).to_json_value();
+    Ok(crate::abi_json(report))
+}
+
 #[must_use]
 pub fn explain_code_json(code: &str) -> String {
     let document = match norn_checker::codes::lookup(code) {

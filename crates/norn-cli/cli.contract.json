@@ -2449,6 +2449,72 @@
       },
       "subcommands": {}
     },
+    "ripple": {
+      "args": {
+        "after": {
+          "long": "after",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "before": {
+          "long": "before",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "changed": {
+          "long": "changed",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": true,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "fail_on_broken": {
+          "long": "fail-on-broken",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "json": {
+          "long": "json",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        }
+      },
+      "subcommands": {}
+    },
     "serve": {
       "args": {
         "allow_non_loopback": {

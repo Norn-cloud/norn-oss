@@ -152,6 +152,12 @@ pub fn ripple_effects(
 }
 
 #[cfg(feature = "checker")]
+#[wasm_bindgen(js_name = packRipple)]
+pub fn pack_ripple(before_json: &str, after_json: &str) -> Result<String, JsError> {
+    crate::pack_ripple_json(before_json, after_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 #[doc = " `checkCoreProgram(programJson)`: admit one typed Core program and return its static facts."]
 #[doc = ""]
 #[doc = " # Errors"]

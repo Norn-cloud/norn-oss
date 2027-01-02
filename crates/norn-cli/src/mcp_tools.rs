@@ -643,6 +643,7 @@ pub(crate) fn call_tool(
         | Command::Dashboard(_)
         | Command::Openapi
         | Command::Osi(_)
+        | Command::Ripple(_)
         | Command::SourceDigest { .. }
         | Command::Version { .. }
         | Command::Dev(_)

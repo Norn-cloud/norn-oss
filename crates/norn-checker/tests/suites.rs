@@ -29,6 +29,7 @@ mod presence_reads;
 mod quantity_ledger;
 mod quantity_ledger_properties;
 mod refused_changes;
+mod ripple;
 mod sod_typed_paths;
 mod v2_extension;
 mod value_flows;

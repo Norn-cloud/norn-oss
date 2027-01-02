@@ -10,7 +10,7 @@ mod analysis;
 pub use analysis::{
     analyze_cardinality_json, analyze_red_team_json, analyze_red_team_with_context_json,
     check_answerable_json, explain_code_json, law_honesty_json, law_honesty_with_context_json,
-    ripple_effects_json,
+    pack_ripple_json, ripple_effects_json,
 };
 #[cfg(feature = "checker")]
 pub use norn_projections::mcp::{CHECK_ANSWERABLE_TOOL_NAME, check_answerable_tool};

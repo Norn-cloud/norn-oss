@@ -21,6 +21,7 @@ mod mcp_tools;
 mod osi_cmd;
 mod pack_lock;
 mod red_team;
+mod ripple;
 #[cfg(test)]
 mod structural_duplicates_tests;
 use clap::{Args, Parser, Subcommand};
@@ -198,6 +199,8 @@ pub(crate) enum Command {
     Openapi,
     #[doc = " Export, import, or scaffold OSI 0.1.1 and Apache Ossie 0.2.0 semantic models."]
     Osi(osi_cmd::OsiArgs),
+    #[command(about = "Compute semantic blast radius between two artifact sets.")]
+    Ripple(ripple::RippleArgs),
     #[doc = " Print the HOST-TREE-1 source-tree digest of a directory."]
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
@@ -308,6 +311,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Osi(args) => args.wants_json(),
         Command::Test(args) => args.json,
         Command::Introspect(args) => args.json,
+        Command::Ripple(args) => args.json,
         Command::Perform(_) => true,
         Command::Version { json } => *json,
         Command::Explain(_)
@@ -352,6 +356,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
                 .map_err(|error| error.to_string()),
         ),
         Command::Osi(args) => osi_cmd::execute(&args),
+        Command::Ripple(args) => ripple::execute_ripple(&args),
         Command::SourceDigest { dir } => {
             legacy_to_output(source_digest(&dir).map(|document| (document, true)))
         }

@@ -1485,7 +1485,7 @@ success = "Report diagnostics, grades, dependency changes, profile facts, and pa
 forbid = "Treating a warning, unsupported law, or local analysis as executable authority"
 profiles = ["native"]
 layers = ["checker", "source", "simulation"]
-entries = ["cli check", "cli dashboard", "cli explain", "cli profile", "cli pack diff"]
+entries = ["cli check", "cli dashboard", "cli explain", "cli profile", "cli pack diff", "cli ripple"]
 
 [features.local-catalog]
 role = "Local operator inspecting a development cell or its capabilities"
@@ -1743,7 +1743,7 @@ success = "Return admission diagnostics, grades, coverage, and analysis bound to
 forbid = "Treating structural analysis or an unproved grade as execution authority"
 profiles = ["browser"]
 layers = ["source", "checker", "simulation"]
-entries = ["checker checkArtifactSet", "checker featureReachability", "checker lawHonesty", "checker ruleGrades", "checker gradesSidecar", "checker analyzeRedTeam", "checker analyzeCardinality", "checker analyzeObligations", "checker rippleEffects"]
+entries = ["checker checkArtifactSet", "checker featureReachability", "checker lawHonesty", "checker ruleGrades", "checker gradesSidecar", "checker analyzeRedTeam", "checker analyzeCardinality", "checker analyzeObligations", "checker rippleEffects", "checker packRipple"]
 
 [features.browser-model]
 role = "Browser user evaluating an admitted Core program"
