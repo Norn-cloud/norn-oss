@@ -405,7 +405,7 @@ impl RuleContracts {
             found.extend(
                 links
                     .iter()
-                    .filter(|(link, _)| !self.sealed_links.contains(&(owner.clone(), link.clone())))
+                    .filter(|(link, _)| !self.is_sealed_link(owner, link))
                     .map(|(link, target)| (link.as_str(), target.as_str())),
             );
         }

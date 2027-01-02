@@ -432,6 +432,54 @@ fn unknown_action_keys(action: &Value) -> Vec<String> {
     keys
 }
 
+fn resolve_lineage_links(
+    ty: &str,
+    parents: &BTreeMap<String, String>,
+    out: &EntityLinks,
+    direct_series: &BTreeSet<String>,
+    sealed_links: &BTreeSet<(String, String)>,
+) -> (Vec<(String, String)>, bool) {
+    let mut lineage = Vec::new();
+    let mut cursor = Some(ty);
+    let mut visited = BTreeSet::new();
+    while let Some(name) = cursor {
+        if !visited.insert(name) {
+            break;
+        }
+        lineage.push(name);
+        cursor = parents.get(name).map(String::as_str);
+    }
+    let sealed_for_ty: BTreeSet<&str> = lineage
+        .iter()
+        .flat_map(|owner| {
+            sealed_links
+                .iter()
+                .filter(move |(sealed_owner, _)| sealed_owner.as_str() == *owner)
+                .map(|(_, link_id)| link_id.as_str())
+        })
+        .collect();
+    let mut seen_link_ids: BTreeSet<String> = BTreeSet::new();
+    let mut collected: Vec<(String, String)> = Vec::new();
+    let mut is_series = false;
+    for name in lineage {
+        if direct_series.contains(name) {
+            is_series = true;
+        }
+        if let Some(links) = out.get(name) {
+            for (link_id, target) in links {
+                if !sealed_for_ty.contains(link_id.as_str())
+                    && seen_link_ids.insert(link_id.clone())
+                {
+                    collected.push((link_id.clone(), target.clone()));
+                }
+            }
+        }
+    }
+    collected.sort();
+    collected.dedup();
+    (collected, is_series)
+}
+
 fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTreeSet<String>) {
     let mut out: EntityLinks = BTreeMap::new();
     let mut direct_series: BTreeSet<String> = BTreeSet::new();
@@ -494,30 +542,11 @@ fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTr
     let mut resolved_links: EntityLinks = BTreeMap::new();
     let mut series_types = BTreeSet::new();
     for ty in &all_types {
-        let mut cursor = Some(ty.as_str());
-        let mut visited = BTreeSet::new();
-        let mut seen_link_ids: BTreeSet<String> = BTreeSet::new();
-        let mut collected: Vec<(String, String)> = Vec::new();
-        while let Some(name) = cursor {
-            if !visited.insert(name) {
-                break;
-            }
-            if direct_series.contains(name) {
-                series_types.insert(ty.clone());
-            }
-            if let Some(links) = out.get(name) {
-                for (link_id, target) in links {
-                    if !sealed_links.contains(&(name.to_owned(), link_id.clone()))
-                        && seen_link_ids.insert(link_id.clone())
-                    {
-                        collected.push((link_id.clone(), target.clone()));
-                    }
-                }
-            }
-            cursor = parents.get(name).map(String::as_str);
+        let (collected, is_series) =
+            resolve_lineage_links(ty, &parents, &out, &direct_series, &sealed_links);
+        if is_series {
+            series_types.insert(ty.clone());
         }
-        collected.sort();
-        collected.dedup();
         resolved_links.insert(ty.clone(), collected);
     }
     for (ty, links) in out {

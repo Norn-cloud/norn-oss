@@ -704,6 +704,7 @@ where
             });
     }
     admitted_clauses.register_receipt_writes(&mut action_writes);
+    let link_sources = admitted_clauses.link_sources();
     agg_rev::check_catalog_consistency(catalog, policy)?;
     let kernel_effects = agg_rev::register_kernel_writes(
         catalog,
@@ -711,11 +712,11 @@ where
         labels,
         decl.reverses.as_ref(),
         &bound,
+        &link_sources,
         &mut action_writes,
     );
     let links = shape(raw, &bound, catalog, policy)?;
     let flow = (&action_writes, &links);
-    let link_sources = admitted_clauses.link_sources();
     let governed: Vec<_> = bound
         .iter()
         .filter(|row| {

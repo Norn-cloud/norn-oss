@@ -296,10 +296,25 @@ fn decimal_bounds_cover(prop: &Property, scale: u64, read_scale: u8, lo: &str, h
     min_ok && max_ok
 }
 
+fn declared_text_max_bytes(ty: Option<&CoreType>) -> Option<u32> {
+    let ty = ty?;
+    let inner = if let CoreType::Option { inner } = ty {
+        inner.as_ref()
+    } else {
+        ty
+    };
+    if let CoreType::Text { max_bytes } = inner {
+        Some(*max_bytes)
+    } else {
+        None
+    }
+}
+
 fn read_type_matches_property(
     read_ty: &CoreType,
     prop: &Property,
     prop_types: &BTreeMap<String, PropertyTypeDef>,
+    declared_v2_ty: Option<&CoreType>,
 ) -> bool {
     if prop.computed.is_some() {
         return false;
@@ -339,10 +354,14 @@ fn read_type_matches_property(
             unbounded_ok && unbounded_hi_ok
         }
         (PropertyType::Text { .. }, CoreType::Text { max_bytes }) => {
-            prop.constraints
-                .max_length
-                .is_some_and(|max_len| u64::from(*max_bytes) >= max_len.0.saturating_mul(4))
-                || (prop.constraints.max_length.is_none() && *max_bytes == u32::MAX)
+            if let Some(declared) = declared_text_max_bytes(declared_v2_ty) {
+                *max_bytes >= declared
+            } else {
+                prop.constraints
+                    .max_length
+                    .is_some_and(|max_len| u64::from(*max_bytes) >= max_len.0.saturating_mul(4))
+                    || (prop.constraints.max_length.is_none() && *max_bytes == u32::MAX)
+            }
         }
         (
             PropertyType::Decimal {
@@ -366,6 +385,12 @@ fn read_type_matches_property(
         ),
         (PropertyType::Enum { values }, CoreType::Enum { values: read_vals }) => {
             values.iter().all(|v| read_vals.contains(&v.value))
+        }
+        (PropertyType::Enum { values }, CoreType::Currency) => {
+            !values.is_empty()
+                && values
+                    .iter()
+                    .all(|v| norn_ir::ISO_4217.contains(&v.value.as_str()))
         }
         _ => false,
     }
@@ -412,6 +437,7 @@ fn validate_local_bool_program(
     child_type: &ObjectTypeName,
     objects: &BTreeMap<ObjectTypeName, ObjectTypeDef>,
     prop_types: &BTreeMap<String, PropertyTypeDef>,
+    v2_field_types: &BTreeMap<(ObjectTypeName, String), CoreType>,
     derived_fields: &BTreeSet<(ObjectTypeName, String)>,
 ) -> Result<BTreeSet<String>, String> {
     if !program.params.is_empty() {
@@ -456,8 +482,11 @@ fn validate_local_bool_program(
             ));
             return;
         }
+        let declared_v2_ty = ancestry(child_type, objects)
+            .into_iter()
+            .find_map(|def| v2_field_types.get(&(def.name.clone(), prop_name.clone())));
         if matches!(&binding.op, Op::Read { .. })
-            && !read_type_matches_property(&binding.ty, prop, prop_types)
+            && !read_type_matches_property(&binding.ty, prop, prop_types, declared_v2_ty)
         {
             first_err = Some(format!(
                 "derived aggregate predicate read type for `{prop_name}` does not match schema on {}",
@@ -545,6 +574,7 @@ struct CheckIndex<'a> {
     object_artifacts: BTreeMap<ObjectTypeName, &'a ArtifactEnvelope>,
     candidate_objects: BTreeSet<ObjectTypeName>,
     prop_types: BTreeMap<String, PropertyTypeDef>,
+    v2_field_types: BTreeMap<(ObjectTypeName, String), CoreType>,
     ledgers: BTreeMap<String, (ObjectTypeName, String)>,
     all_aggs: Vec<(&'a ArtifactEnvelope, usize, DerivedAggregate)>,
     all_revs: Vec<(&'a ArtifactEnvelope, ReversalSpec)>,
@@ -566,6 +596,7 @@ impl<'a> CheckIndex<'a> {
             object_artifacts: BTreeMap::new(),
             candidate_objects: BTreeSet::new(),
             prop_types: BTreeMap::new(),
+            v2_field_types: BTreeMap::new(),
             ledgers: BTreeMap::new(),
             all_aggs: Vec::new(),
             all_revs: Vec::new(),
@@ -620,6 +651,16 @@ impl<'a> CheckIndex<'a> {
             }
             self.object_artifacts.insert(obj_name.clone(), artifact);
             self.objects.insert(obj_name.clone(), def);
+            if let Some(props) = at(ext, "/object/properties").as_object() {
+                for (prop_id, prop_val) in props {
+                    if let Some(ty_val) = prop_val.get("type")
+                        && let Ok(core_ty) = serde_json::from_value::<CoreType>(ty_val.clone())
+                    {
+                        self.v2_field_types
+                            .insert((obj_name.clone(), prop_id.clone()), core_ty);
+                    }
+                }
+            }
             self.collect_entity_specs(artifact, ext, &obj_name, is_candidate, out);
         }
     }
@@ -717,6 +758,27 @@ impl<'a> CheckIndex<'a> {
                 .entry(agg.from.clone())
                 .or_default()
                 .insert(agg.parent.clone());
+        }
+        for (artifact, pos, agg) in &self.all_aggs {
+            let collides_ancestor = ancestry(&agg.parent, &self.objects)
+                .into_iter()
+                .skip(1)
+                .any(|anc| {
+                    self.derived_fields
+                        .contains(&(anc.name.clone(), agg.property.as_str().to_owned()))
+                });
+            if collides_ancestor {
+                out.push(diag(
+                    artifact,
+                    format!("{SLOT}/derivedAggregates/{pos}"),
+                    codes::CORE_ADMIT,
+                    format!(
+                        "derived aggregate on {}.{} collides with an ancestor derived aggregate",
+                        agg.parent.as_str(),
+                        agg.property.as_str()
+                    ),
+                ));
+            }
         }
         for (_, spec) in &self.all_revs {
             self.sealed_fields.insert((
@@ -1018,6 +1080,7 @@ impl<'a> CheckIndex<'a> {
             child_type,
             &self.objects,
             &self.prop_types,
+            &self.v2_field_types,
             &self.derived_fields,
         ) {
             Ok(props) => {
@@ -1327,13 +1390,18 @@ impl<'a> CheckIndex<'a> {
             ));
         }
         let ok_prev = find_link(&spec.event, chain.previous_link.as_str(), &self.objects)
-            .is_some_and(|(t, c)| t == &spec.event && c.to == Multiplicity::One && !c.required);
+            .is_some_and(|(t, c)| {
+                t == &spec.event
+                    && c.from == Multiplicity::Many
+                    && c.to == Multiplicity::One
+                    && !c.required
+            });
         if !ok_prev {
             out.push(diag(
                 report_artifact,
                 format!("{path}/chain/previousLink"),
                 codes::CORE_ADMIT,
-                "latest_first previousLink must be an optional self-link with to=one cardinality"
+                "latest_first previousLink must be an optional self-link with from=many, to=one cardinality"
                     .to_owned(),
             ));
         }
