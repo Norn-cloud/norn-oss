@@ -251,6 +251,7 @@ fn routes() -> Vec<(&'static str, String)> {
                 ("{viewId}", "sample.all"),
                 ("{goalId}", "sample.goal"),
                 ("{actionId}", "sample.from_scan"),
+                ("{connector}", "sample.mail"),
                 ("{id}", "c1"),
             ]
             .into_iter()

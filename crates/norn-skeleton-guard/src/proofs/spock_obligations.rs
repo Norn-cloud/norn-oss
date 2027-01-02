@@ -835,6 +835,7 @@ mod tests {
                 "spock:prove:approval",
                 "spock:prove:commitment",
                 "spock:prove:derived-aggregate",
+                "spock:prove:external-work",
                 "spock:prove:handoff",
                 "spock:prove:outbox",
                 "spock:prove:overlay",
@@ -901,6 +902,11 @@ mod tests {
                 "spock:prove:outbox",
                 "verification/kernel-v2/models/outbox.spock",
                 "outbox",
+            ),
+            (
+                "spock:prove:external-work",
+                "verification/kernel-v2/models/external-work.spock",
+                "external_work",
             ),
             (
                 "spock:prove:search-deletions",

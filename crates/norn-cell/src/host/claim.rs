@@ -119,6 +119,7 @@ impl<E, C: DeserializeOwned, I: DeserializeOwned, S: SqlEngine> SqliteCell<E, C,
             | OutboxState::ReconciliationRequired { .. }
             | OutboxState::CompensationPending { .. }
             | OutboxState::Compensated
+            | OutboxState::Withdrawn { .. }
             | OutboxState::Consumed { .. } => Err(not_pending(&command.id.0)),
         }
     }

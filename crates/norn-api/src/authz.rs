@@ -176,6 +176,15 @@ pub trait Authorizer: Send + Sync {
         false
     }
 
+    fn has_connector_duty(
+        &self,
+        _actor: &str,
+        _duty: norn_ir::access::ConnectorDuty,
+        _connector: &str,
+    ) -> bool {
+        false
+    }
+
     fn disclose_refusal_detail(&self, _request: &RefusalDetailRequest<'_>) -> bool {
         false
     }

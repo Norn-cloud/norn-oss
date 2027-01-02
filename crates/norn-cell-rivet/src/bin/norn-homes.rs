@@ -7,12 +7,12 @@ use anyhow::{Context as _, Result, bail};
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::config::parse_scope_pair;
 use norn_cell_rivet::fork_host::{
-    ForkHost as _, ForkRequest, HostSettings, Known, Rehomed, RivetForkHost, Swept,
+    FencedCells, ForkHost as _, ForkRequest, HostSettings, Known, Rehomed, RivetForkHost, Swept,
 };
 use norn_cell_rivet::home::written;
 use serde::Serialize;
 
-const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD | rehome OLD_DEPLOYMENT [ORG/ENV] [--apply]";
+const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD | rehome OLD_DEPLOYMENT [ORG/ENV] [--apply] | fence-work OPERATOR [ORG/ENV] [--apply]";
 const EVERY: Duration = Duration::from_secs(5);
 
 fn say(line: &str) -> Result<()> {
@@ -59,6 +59,25 @@ fn report_rehomed(told: &Rehomed) -> Result<()> {
     let matched = !told.planned.is_empty() || !told.moved.is_empty();
     if !matched && (told.standing.is_empty() || !told.elsewhere.is_empty()) {
         bail!("nothing here holds a certificate from that deployment")
+    }
+    Ok(())
+}
+
+fn report_fenced(told: &FencedCells) -> Result<()> {
+    for (what, names) in [
+        ("would fence", &told.planned),
+        ("fenced", &told.fenced),
+        ("failed", &told.failed),
+    ] {
+        for name in names {
+            say(&format!("{what}: {name}"))?;
+        }
+    }
+    if !told.failed.is_empty() {
+        bail!("{} cells failed", told.failed.len())
+    }
+    if told.planned.is_empty() && told.fenced.is_empty() {
+        bail!("there is no such cell")
     }
     Ok(())
 }
@@ -113,7 +132,7 @@ async fn main() -> Result<()> {
             };
             show(&settings.host()?.fork(&request).await?)
         }
-        ["rehome", from, rest @ ..] => {
+        [order @ ("rehome" | "fence-work"), who, rest @ ..] => {
             let (only, apply) = match rest {
                 [] => (None, false),
                 ["--apply"] => (None, true),
@@ -122,8 +141,13 @@ async fn main() -> Result<()> {
                 _ => bail!("{USAGE}"),
             };
             let host = settings.host()?;
-            say(&format!("from {from} to {}", host.place()))?;
-            report_rehomed(&host.rehome(from, only.as_ref(), apply).await?)
+            if *order == "rehome" {
+                say(&format!("from {who} to {}", host.place()))?;
+                report_rehomed(&host.rehome(who, only.as_ref(), apply).await?)
+            } else {
+                say(&format!("in {}", host.place()))?;
+                report_fenced(&host.fence_work(who, only.as_ref(), apply).await?)
+            }
         }
         ["discard", cell, world] => match settings.host()?.discard(&scope(cell)?, world).await? {
             Some(fork) => show(&fork),
