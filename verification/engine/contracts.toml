@@ -270,6 +270,7 @@ sources = [
     "crates/norn-kernel/src/commit/immutable.rs",
     "crates/norn-kernel/src/commit/mod.rs",
     "crates/norn-kernel/src/commit/ownership_guard.rs",
+    "crates/norn-kernel/src/commit/required_links.rs",
     "crates/norn-kernel/src/decision_commit.rs",
     "crates/norn-kernel/src/decision_commit/object_index.rs",
     "crates/norn-kernel/src/quantity.rs",

@@ -233,6 +233,15 @@
           ],
           "tests": "interface_links::",
           "source": "crates/norn-checker/tests/interface_links.rs"
+        },
+        "required_links": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "commit::required_link_tests::",
+          "source": "crates/norn-kernel/src/commit/required_link_tests.rs"
         }
       },
       "faults": {
@@ -2002,6 +2011,54 @@
               "path": "crates/norn-checker/src/entity_artifacts.rs",
               "before": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())",
               "after": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.message.as_str())"
+            }
+          ]
+        },
+        "required-link-unknown-counts-as-kept": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Changed None [\"x\"] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "let kept = view.has_link_target(source, link, removed);",
+              "after": "let kept = view.has_link_target(source, link, removed).map(|kept| kept.or(Some(true)));"
+            }
+          ]
+        },
+        "required-link-of-an-interface-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "AnInterface Created Some([]) [] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "let stated = own.chain(shared);",
+              "after": "let stated = own.chain(shared.take(0));"
+            }
+          ]
+        },
+        "required-link-counts-what-is-removed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Changed Some([\"x\"]) [\"x\"] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "Some(change) => &change.removed,",
+              "after": "Some(_) => &none,"
+            }
+          ]
+        },
+        "required-link-of-a-new-record-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Created Some([]) [] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "for held in created {",
+              "after": "for held in created.into_iter().take(0) {"
             }
           ]
         }

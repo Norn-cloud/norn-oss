@@ -10,6 +10,9 @@ pub(crate) mod ownership_core;
 mod ownership_guard;
 #[cfg(test)]
 mod ownership_tests;
+#[cfg(test)]
+mod required_link_tests;
+mod required_links;
 
 pub use canonical_key::{CanonicalKey, KeyScope};
 pub use change_rules::{ChangeRules, ChangeRulesUnavailable};
@@ -572,6 +575,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     if !commit.links.is_empty() || has_deletes {
         check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }
+    required_links::check(commit, model, view)?;
     check_object_invariants(commit, model, view)?;
     Ok(CommitVersions { written, linked })
 }
