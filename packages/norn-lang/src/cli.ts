@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs"
 import { createDefaultConvertHub } from "./convert.ts"
+import { diffNorn, formatDiffReport } from "./diff.ts"
 import { formatNorn } from "./fmt.ts"
 import { extractEnvelopeScope, hasLossyJsonNumber, semanticSetHashFromJson } from "./hash.ts"
 import { printIrToNorn } from "./print_ir.ts"
@@ -56,8 +57,17 @@ function parseFlags(
   const values = new Map<string, string>()
   const bools = new Set<string>()
   const positionals: string[] = []
+  let afterDoubleDash = false
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
+    if (afterDoubleDash) {
+      positionals.push(arg)
+      continue
+    }
+    if (arg === "--") {
+      afterDoubleDash = true
+      continue
+    }
     if (valueFlags.has(arg)) {
       const next = args[i + 1]
       if (next === undefined || next.length === 0 || next.startsWith("-")) {
@@ -84,14 +94,64 @@ function parseFlags(
 
 async function main(argv: readonly string[]): Promise<number> {
   const [cmd, target, ...rest] = argv
-  if (cmd === undefined || target === undefined || cmd === "--help" || cmd === "-h") {
+  if (cmd === undefined || cmd === "--help" || cmd === "-h") {
     process.stderr.write(
-      "usage: norn-lang <fmt|hash|compile|check|test|print|convert> <file> [--from DSL] [--to DSL] [--org ORG] [--env ENV] [--check] [--write] [--no-verify] [--out FILE] [--client-out FILE]\n",
+      "usage: norn-lang <fmt|hash|compile|check|test|print|convert|diff> <file> [after] [--from DSL] [--to DSL] [--org ORG] [--env ENV] [--check] [--write] [--no-verify] [--json] [--fail-on-widening] [--fail-on-breaking] [--out FILE] [--client-out FILE]\n",
     )
     return cmd === "--help" || cmd === "-h" ? 0 : 2
   }
 
   try {
+    if (cmd === "diff") {
+      const flagRes = parseFlags(
+        argv.slice(1),
+        new Set(),
+        new Set(["--json", "--fail-on-widening", "--fail-on-breaking", "--help", "-h"]),
+      )
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 1
+      }
+      if (flagRes.parsed.bools.has("--help") || flagRes.parsed.bools.has("-h")) {
+        process.stderr.write(
+          "usage: norn-lang diff <before.norn> <after.norn> [--json] [--fail-on-widening] [--fail-on-breaking]\n",
+        )
+        return 0
+      }
+      const beforePath = flagRes.parsed.positionals[0]
+      const afterPath = flagRes.parsed.positionals[1]
+      if (
+        beforePath === undefined ||
+        afterPath === undefined ||
+        flagRes.parsed.positionals.length !== 2
+      ) {
+        process.stderr.write(
+          "usage: norn-lang diff <before.norn> <after.norn> [--json] [--fail-on-widening] [--fail-on-breaking]\n",
+        )
+        return 1
+      }
+      const beforeSource = readBoundedTextFile(beforePath, MAX_SOURCE_BYTES)
+      const afterSource = readBoundedTextFile(afterPath, MAX_SOURCE_BYTES)
+      const report = diffNorn(beforeSource, afterSource, {
+        beforeFile: beforePath,
+        afterFile: afterPath,
+      })
+      if (flagRes.parsed.bools.has("--json")) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+      } else {
+        process.stdout.write(formatDiffReport(report))
+      }
+      const failWidening = flagRes.parsed.bools.has("--fail-on-widening") && report.hasWidening
+      const failBreaking = flagRes.parsed.bools.has("--fail-on-breaking") && report.hasBreaking
+      return failWidening || failBreaking ? 2 : 0
+    }
+
+    if (target === undefined) {
+      process.stderr.write(
+        "usage: norn-lang <fmt|hash|compile|check|test|print|convert|diff> <file> [after] [--from DSL] [--to DSL] [--org ORG] [--env ENV] [--check] [--write] [--no-verify] [--json] [--fail-on-widening] [--fail-on-breaking] [--out FILE] [--client-out FILE]\n",
+      )
+      return 2
+    }
     if (cmd === "fmt") {
       const flagRes = parseFlags(rest, new Set(), new Set(["--check", "--write"]))
       if (!flagRes.ok) {

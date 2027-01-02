@@ -1,5 +1,6 @@
 export * from "./ast.ts"
 export * from "./convert.ts"
+export * from "./diff.ts"
 export * from "./emit_ts.ts"
 export * from "./fmt.ts"
 export * from "./hash.ts"

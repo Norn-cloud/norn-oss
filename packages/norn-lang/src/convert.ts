@@ -16,6 +16,40 @@ import { NornLangError, type Span } from "./span.ts"
 import { validateConfinedTsSource } from "./visual_bridge.ts"
 
 const ZERO_SPAN: Span = { file: "<convert>", start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1 }
+const WINDOWS_RESERVED_STEM_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i
+const MAX_VIRTUAL_STEM_LEN = 64
+
+function sanitizeVirtualNornFile(raw?: string): string {
+  if (raw === undefined) return "convert.norn"
+  const segments = raw.split(/[\\/]+/).filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
+  const base = segments.length > 0 ? segments[segments.length - 1]! : ""
+  const withoutExt = base.replace(/\.norn$/i, "")
+  let stem = withoutExt
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[._\s]+|[._\s]+$/g, "")
+  if (stem.length > MAX_VIRTUAL_STEM_LEN) {
+    stem = stem.slice(0, MAX_VIRTUAL_STEM_LEN).replace(/[._\s]+$/g, "")
+  }
+  const head = stem.split(".")[0] ?? ""
+  if (stem.length === 0) {
+    stem = "convert"
+  } else if (WINDOWS_RESERVED_STEM_RE.test(head)) {
+    stem = `norn_${stem}`
+  }
+  return `${stem}.norn`
+}
+
+function remapErrorFile(err: unknown, fromFile: string, toFile: string): never {
+  if (err instanceof NornLangError && fromFile !== toFile) {
+    throw new NornLangError(
+      err.diagnostics.map((d) =>
+        d.span.file === fromFile ? { ...d, span: { ...d.span, file: toFile } } : d,
+      ),
+    )
+  }
+  throw err
+}
 
 export interface ConvertOptions extends RunOptions {
   readonly confineImports?: boolean
@@ -144,16 +178,22 @@ export const nornAdapter: DslAdapter = {
   id: "norn",
   extensions: [".norn"],
   async toIr(source, options) {
-    const file = options.file ?? "<convert>.norn"
-    const compiled = await compileNorn(source, { ...options, file })
-    return {
-      artifacts: compiled.artifacts,
-      rawJson: compiled.rawArtifactsJson,
+    const safeFile = sanitizeVirtualNornFile(options.file)
+    const displayFile =
+      options.file !== undefined && options.file.trim().length > 0 ? options.file : safeFile
+    try {
+      const compiled = await compileNorn(source, { ...options, file: safeFile })
+      return {
+        artifacts: compiled.artifacts,
+        rawJson: compiled.rawArtifactsJson,
+      }
+    } catch (err) {
+      remapErrorFile(err, safeFile, displayFile)
     }
   },
   async fromIr(artifacts, rawJson, options) {
     assertLosslessForJsPrinting(rawJson, "norn")
-    const file = options.file ?? "<convert>.norn"
+    const file = sanitizeVirtualNornFile(options.file)
     return formatNorn(printIrToNorn(artifacts), file)
   },
 }
@@ -190,7 +230,7 @@ export const tsAdapter: DslAdapter = {
   },
   async fromIr(artifacts, rawJson, options) {
     assertLosslessForJsPrinting(rawJson, "ts")
-    const file = options.file ?? "<convert>.norn"
+    const file = sanitizeVirtualNornFile(options.file)
     const norn = formatNorn(printIrToNorn(artifacts), file)
     const ast = parseNorn(norn, file)
     return emitTs(ast).code
