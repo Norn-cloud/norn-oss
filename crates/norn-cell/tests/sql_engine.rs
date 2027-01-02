@@ -209,6 +209,40 @@ fn the_write_counter_rises_with_every_change_and_with_nothing_else(tc: TestCase)
     }
 }
 
+#[hegel::test(cases(200))]
+fn a_statement_outside_a_transaction_gives_changed_records_a_new_version(tc: TestCase) {
+    let engine = NativeEngine::open_in_memory().expect("open");
+    engine
+        .execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+        .expect("schema");
+    for _ in 0..tc.draw(gs::integers().min_value(1).max_value(12_u8)) {
+        let writes = tc.draw(gs::booleans());
+        let from = if writes {
+            WRITES.to_vec()
+        } else {
+            READS.to_vec()
+        };
+        let sql = tc.draw(gs::sampled_from(from));
+        let id = tc.draw(gs::integers().min_value(0).max_value(3_i64));
+        let given = usize::from(sql.contains("?1"));
+        let version = || engine.read_cache_revision().expect("version");
+        let (before, counted) = (contents(&engine), version());
+        assert!(counted.is_some());
+        let ended = if tc.draw(gs::booleans()) {
+            engine.query(sql, &vec![SqlValue::Integer(id); given])
+        } else {
+            engine.query_ref(sql, &vec![SqlValueRef::Integer(id); given])
+        };
+        assert!(ended.is_ok(), "{sql}: {ended:?}");
+        if before != contents(&engine) {
+            assert_ne!(counted, version(), "{sql}");
+        }
+        if !writes {
+            assert_eq!(counted, version(), "{sql}");
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum By {
     Query,

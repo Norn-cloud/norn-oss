@@ -63,14 +63,13 @@ impl Stamp {
 }
 
 impl Classes {
-    fn kept(row: &ClassifiedRecord<'_>) -> (Arc<Self>, usize) {
-        let kept = Self {
+    fn kept(row: &ClassifiedRecord<'_>) -> Arc<Self> {
+        Arc::new(Self {
             record: row.record.clone(),
             held: row.held,
             markings: row.markings.clone(),
             occurrence: row.occurrence.clone(),
-        };
-        (Arc::new(kept), class_bytes(row))
+        })
     }
 
     fn of<'r>(&self, record: &'r ObjectRecord) -> Option<ClassifiedRecord<'r>> {
@@ -210,7 +209,7 @@ struct PageRows {
 }
 
 impl PageRows {
-    fn of(page: &Page, rows: &[ObjectRecord]) -> Self {
+    fn of(page: &Page, rows: &[ObjectRecord]) -> Option<Self> {
         let key = page.after.as_ref().map_or(0, String::len);
         let key = key.saturating_add(page.object_type.len());
         let bytes = rows
@@ -218,10 +217,11 @@ impl PageRows {
             .fold(key.saturating_add(ENTRY_BYTES), |sum, row| {
                 sum.saturating_add(record_bytes(row))
             });
-        Self {
+        let records = rows.len().max(1);
+        (records <= SHARED_RECORDS && bytes <= SHARED_BYTES).then(|| Self {
             rows: rows.into(),
-            size: (rows.len().max(1), bytes),
-        }
+            size: (records, bytes),
+        })
     }
 }
 
@@ -283,10 +283,11 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             return Ok(rows.to_vec());
         }
         let rows = read()?;
-        let kept = PageRows::of(&page, &rows);
-        self.keep(world, (shared, stamp), |shared, dropped| {
-            shared.keep_page(page, kept, dropped);
-        })?;
+        if let Some(kept) = PageRows::of(&page, &rows) {
+            self.keep(world, (shared, stamp), |shared, dropped| {
+                shared.keep_page(page, kept, dropped);
+            })?;
+        }
         Ok(rows)
     }
 
@@ -322,12 +323,23 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         if fresh.len() != missing.len() {
             return Err(CellError::OutOfRange("classified records"));
         }
-        let kept: Vec<_> = fresh.iter().map(Classes::kept).collect();
-        self.keep(world, (shared, stamp), |shared, dropped| {
-            for class in kept {
-                shared.keep_class(class, dropped);
-            }
-        })?;
+        let mut left = (SHARED_RECORDS, SHARED_BYTES);
+        let kept: Vec<_> = fresh
+            .iter()
+            .filter_map(|row| {
+                let records = left.0.checked_sub(1)?;
+                let bytes = class_bytes(row);
+                left = (records, left.1.checked_sub(bytes)?);
+                Some((Classes::kept(row), bytes))
+            })
+            .collect();
+        if !kept.is_empty() {
+            self.keep(world, (shared, stamp), |shared, dropped| {
+                for class in kept {
+                    shared.keep_class(class, dropped);
+                }
+            })?;
+        }
         let mut fresh = fresh.into_iter();
         known
             .into_iter()

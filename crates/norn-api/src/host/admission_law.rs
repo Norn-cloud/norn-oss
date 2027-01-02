@@ -21,7 +21,7 @@ use crate::signed_in::SignedIn;
 const WORKER: &str = "yard.Worker";
 const NOW_MS: u64 = 1_781_568_000_000;
 const DAY_MS: u64 = 86_400_000;
-const PEOPLE: [&str; 2] = ["user:ada", "user:ben"];
+const PEOPLE: [&str; 2] = ["user:reader-1", "user:reader-2"];
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
