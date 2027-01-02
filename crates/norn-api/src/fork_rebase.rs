@@ -22,6 +22,8 @@ use crate::{
 
 #[doc = "`pub const REBASE_PATH: &str`"]
 pub const REBASE_PATH: &str = "/v1/cell/definitions:rebase";
+#[doc = "`pub const SOURCE_PATH: &str`"]
+pub const SOURCE_PATH: &str = "/_norn/rebase-source";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -135,8 +137,23 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(pin.world.clone())
     }
 
-    #[doc = "`pub fn rebase_source(&self) -> Result<RebaseSource, Refusal>`\n\n# Errors\n\n`Result<RebaseSource, Refusal>`"]
-    pub fn rebase_source(&self) -> Result<RebaseSource, Refusal> {
+    #[doc = "`pub fn tell_rebase_source(&self, request: &HttpRequest, actor: Option<&LocalActor>, (question, answer): (&ForkQuestion, ForkAnswer)) -> HttpResponse`"]
+    pub fn tell_rebase_source(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+        (question, answer): (&ForkQuestion, ForkAnswer),
+    ) -> HttpResponse {
+        let told = self
+            .entered(request, actor, (question, answer), || {
+                self.may_rebase(&crate::definition_changes::scope_of(request), actor)?;
+                self.rebase_source()
+            })
+            .and_then(|told| told);
+        crate::runtime::encode_json_result(told)
+    }
+
+    fn rebase_source(&self) -> Result<RebaseSource, Refusal> {
         let cell = self.host().cell()?;
         let store = cell.owner();
         let set = store

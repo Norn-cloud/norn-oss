@@ -26,15 +26,25 @@ const TEN_YEARS_MS: u64 = 315_576_000_000;
 struct Kept {
     now: u64,
     target: Option<u64>,
+    open: bool,
     limit: u64,
+}
+
+const fn starts(now: u64) -> Kept {
+    Kept {
+        now,
+        target: None,
+        open: false,
+        limit: now.saturating_add(TEN_YEARS_MS),
+    }
 }
 
 fn write<E: SqlEngine>(engine: &E, kept: Kept) -> Result<(), CellError> {
     keep(engine, (CLOCK, &kept), (None, Decision::Pending))
 }
 
-fn forget_tried<E: SqlEngine>(engine: &E, open: Option<u64>, to: u64) -> Result<(), CellError> {
-    if !tries_again(open, to) {
+fn forget_tried<E: SqlEngine>(engine: &E, last: Option<u64>, to: u64) -> Result<(), CellError> {
+    if !tries_again(last, to) {
         return Ok(());
     }
     engine.execute(
@@ -72,9 +82,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
 
 impl<E: SqlEngine> HostStore<E> {
     fn kept_clock(&self) -> Result<Kept, CellError> {
-        let kept: Kept = read_kept(&self.conn, CLOCK)?.ok_or(CellError::WorldPerformForbidden)?;
+        if self.fork.is_none() {
+            return Err(CellError::WorldPerformForbidden);
+        }
+        let stored = self.read().clock_floor()?;
+        let kept = read_kept(&self.conn, CLOCK)?.unwrap_or_else(|| starts(stored));
         Ok(Kept {
-            now: reached(kept.now, self.read().clock_floor()?),
+            now: reached(kept.now, stored),
             ..kept
         })
     }
@@ -92,23 +106,14 @@ impl<E: SqlEngine> HostStore<E> {
             return Ok(stored);
         }
         let now = reached(wall, stored);
-        self.write_tx(|| {
-            write(
-                &self.conn,
-                Kept {
-                    now,
-                    target: None,
-                    limit: now.saturating_add(TEN_YEARS_MS),
-                },
-            )
-        })?;
+        self.write_tx(|| write(&self.conn, starts(now)))?;
         Ok(now)
     }
 
     #[doc = "`pub fn clock(&self) -> Result<(u64, bool), CellError>`\n\n# Errors\n\n`Result<(u64, bool), CellError>`"]
     pub fn clock(&self) -> Result<(u64, bool), CellError> {
         let kept = self.kept_clock()?;
-        Ok((kept.now, kept.target.is_none()))
+        Ok((kept.now, !kept.open))
     }
 
     #[doc = "`pub fn aim_clock(&self, to: u64) -> Result<u64, CellError>`\n\n# Errors\n\n`Result<u64, CellError>`"]
@@ -117,15 +122,22 @@ impl<E: SqlEngine> HostStore<E> {
         self.write_tx(|| {
             let kept = self.kept_clock()?;
             let refused = |code| Err(CellError::ComputeRefused(code));
-            let target = match aim(kept.now, kept.target, kept.limit, to) {
-                Aim::Toward => Some(to),
-                Aim::Stop => None,
+            let open = kept.target.filter(|_target| kept.open);
+            match aim(kept.now, open, kept.limit, to) {
+                Aim::Toward => {}
                 Aim::Back => return refused(CLOCK_BACK),
                 Aim::Open => return refused(CLOCK_OPEN),
                 Aim::TooFar => return refused(CLOCK_LIMIT),
-            };
+            }
             forget_tried(&self.conn, kept.target, to)?;
-            write(&self.conn, Kept { target, ..kept })?;
+            write(
+                &self.conn,
+                Kept {
+                    target: Some(to),
+                    open: true,
+                    ..kept
+                },
+            )?;
             Ok(kept.now)
         })
     }
@@ -165,16 +177,15 @@ impl<E: SqlEngine> HostStore<E> {
             let kept = self.kept_clock()?;
             let target = kept.target.unwrap_or(kept.now);
             let waiting = self.read().untried_timer(kept.now, (0, target))?;
-            if waiting.is_some() && kept.target.is_some() {
+            if waiting.is_some() {
                 return Err(CellError::ComputeRefused(CLOCK_OPEN));
             }
             let now = reached(kept.now, target);
-            forget_tried(&self.conn, None, now)?;
             write(
                 &self.conn,
                 Kept {
                     now,
-                    target: None,
+                    open: false,
                     ..kept
                 },
             )?;

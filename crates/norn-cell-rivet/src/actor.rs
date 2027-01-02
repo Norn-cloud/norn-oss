@@ -28,7 +28,7 @@ use crate::alarm::{
 use crate::config::parse_scope_pair;
 use crate::cover::{Ready, ready};
 use crate::fork_entry::{FORK_ACCESS, ForkEntry, Received, receive};
-use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, SOURCE_PATH, decides};
+use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, decides};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
 use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
@@ -466,15 +466,6 @@ impl CellActor {
                     .await
                     .unwrap_or_else(|error| {
                         unavailable_rivet(&format!("the fork cannot settle: {error:#}"))
-                    })
-                    .into();
-            }
-            Standing::Preview if req.uri().path() == SOURCE_PATH => {
-                return self
-                    .tell_source(ctx)
-                    .await
-                    .unwrap_or_else(|error| {
-                        unavailable_rivet(&format!("the fork cannot be read: {error:#}"))
                     })
                     .into();
             }

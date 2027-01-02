@@ -5,12 +5,14 @@ use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use norn_api::fork_access::{ForkAnswer, ForkQuestion};
-use norn_api::fork_rebase::REBASE_PATH;
+use norn_api::fork_rebase::{REBASE_PATH, SOURCE_PATH};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, HttpResponse};
 use rivetkit::client::GetOptions;
+use rivetkit::client::handle::ActorHandle;
 use rivetkit::{Ctx, Request, Response};
+use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 
 use crate::actor::{
@@ -223,16 +225,13 @@ impl CellActor {
                 .map_err(gone)?
                 .map_err(refused)?;
             match from {
-                Some(from) => self.seek_source(ctx, from).await.map_err(|_error| {
-                    Box::new(unavailable_response(
-                        "the other fork cannot be reached right now",
-                    ))
-                })?,
+                Some(from) => self.seek_source(ctx, &scope, &request, from).await?,
                 None => None,
             }
         } else {
             None
         };
+        let tells = request.method == "POST" && request.path == SOURCE_PATH;
         let announced = norn_api::route_table::installing(&request.method, &request.path)
             .map(|_installs| self.cell.announce());
         self.cell
@@ -246,6 +245,9 @@ impl CellActor {
                             (&question, answer),
                             source.as_ref(),
                         ),
+                        Ok(runtime) if tells => {
+                            runtime.tell_rebase_source(&request, Some(&person), (&question, answer))
+                        }
                         Ok(runtime) => {
                             runtime.dispatch_in_fork(&request, Some(&person), &question, answer)
                         }
@@ -269,22 +271,38 @@ async fn ask_main(
     let main = client
         .get(CELL_ACTOR, vec![cell_key(scope)], GetOptions::default())
         .map_err(|_error| unanswered())?;
+    let sent = (FORK_ACCESS, serde_json::json!(question).to_string());
+    ask_as(
+        &main,
+        scope,
+        request,
+        (Some(ctx.actor_id()), sent),
+        &unanswered,
+    )
+    .await
+}
+
+pub(crate) async fn ask_as<T: DeserializeOwned>(
+    cell: &ActorHandle,
+    scope: &CellScope,
+    request: &HttpRequest,
+    (fork, (path, body)): (Option<&str>, (&str, String)),
+    unanswered: &(impl Fn() -> Box<HttpResponse> + Sync),
+) -> Result<T, Box<HttpResponse>> {
     let mut headers = signed_in(&request.headers);
     headers.insert("content-type", HeaderValue::from_static("application/json"));
-    for (name, value) in [
-        (CELL_HEADER, crate::router::cell_name(scope)),
-        (FORK_HEADER, ctx.actor_id().to_owned()),
-    ] {
+    let named = Some((CELL_HEADER, crate::router::cell_name(scope)));
+    let asking = fork.map(|fork| (FORK_HEADER, fork.to_owned()));
+    for (name, value) in named.into_iter().chain(asking) {
         let value = HeaderValue::from_str(&value).map_err(|_error| unanswered())?;
         headers.insert(HeaderName::from_static(name), value);
     }
-    let body = serde_json::json!(question).to_string();
     let path = format!(
-        "{FORK_ACCESS}?orgId={}&environmentId={}",
+        "{path}?orgId={}&environmentId={}",
         scope.org_id, scope.environment_id
     );
     let asked = async {
-        let response = main
+        let response = cell
             .fetch(&path, Method::POST, headers, Some(body.into()))
             .await
             .ok()?;

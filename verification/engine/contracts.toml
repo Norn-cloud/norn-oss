@@ -421,7 +421,7 @@ units = [
     "spock:prove:tallies",
     "spock:traces",
 ]
-gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, and recovery correspondence"
+gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the order and one-time choice of timers in a fork beyond its bounded model, the stored set of authors a rebase carries, and recovery correspondence"
 
 [layers.durable.callers]
 "crates/norn-cell/src/fork_clock_core.rs#aim" = ["crates/norn-cell/src/fork_clock.rs::HostStore::aim_clock"]

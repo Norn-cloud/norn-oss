@@ -219,7 +219,8 @@ fn asks(request: &HttpRequest) -> Result<(ForkOperation, Asks), Refusal> {
                 "v1",
                 "cell",
                 "definitions:plan" | "definitions:apply" | "definitions:rebase" | "clock:advance",
-            ],
+            ]
+            | ["_norn", "rebase-source"],
         ) => Ok((ForkOperation::Define, Asks::Definitions)),
         ("POST", ["v2", "actions", action, ..]) if segments.len() <= 4 => {
             let action_id = decoded(action)?;
@@ -379,7 +380,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let (mut operation, asks) = asks(request)?;
         still_open(
             self.host().cell()?.owner(),
-            operation != ForkOperation::Read,
+            operation != ForkOperation::Read && request.path != crate::fork_rebase::SOURCE_PATH,
         )?;
         let mut needs_every = operation == ForkOperation::Define;
         if let ForkOperation::Act {

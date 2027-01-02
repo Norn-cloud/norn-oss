@@ -1,4 +1,5 @@
 const LOSE_AUTHORS: Bool;
+const LOSE_EARLIER_AUTHORS: Bool;
 const FORGET_RESULT: Bool;
 const OLDER_BASE: Bool;
 const OVERWRITE_MAIN: Bool;
@@ -13,6 +14,7 @@ struct State {
     new_touched: Bool,
     old_held: Bool,
     installs: Int,
+    later_moves: Int,
     answered: Int,
     authors_kept: Bool,
     wrong: Bool,
@@ -29,6 +31,7 @@ impl State {
             new_touched: false,
             old_held: false,
             installs: 0,
+            later_moves: 0,
             answered: 0,
             authors_kept: true,
             wrong: false,
@@ -97,6 +100,15 @@ impl State {
         }
     }
 
+    action move_on_to_a_later_fork(self) -> State {
+        require self.installs == 1 && self.later_moves < 2;
+        Self {
+            ..self,
+            later_moves: self.later_moves + 1,
+            authors_kept: self.authors_kept && !LOSE_EARLIER_AUTHORS,
+        }
+    }
+
     action answer_again(self) -> State {
         require self.installs > 0 && self.answered < 2;
         Self {
@@ -121,6 +133,7 @@ impl State {
             self.make_fork_before_the_old_one(),
             self.change_new_fork(),
             self.rebase(),
+            self.move_on_to_a_later_fork(),
             self.answer_again(),
             self.author_approves(),
         }
@@ -149,6 +162,7 @@ impl State {
 
 model fork_rebase {
     const LOSE_AUTHORS = false;
+    const LOSE_EARLIER_AUTHORS = false;
     const FORGET_RESULT = false;
     const OLDER_BASE = false;
     const OVERWRITE_MAIN = false;
@@ -173,6 +187,12 @@ model rebase_paths {
 model authors_lost {
     ..fork_rebase;
     const LOSE_AUTHORS = true;
+    expect = invariant(State::no_author_approves_their_own);
+}
+
+model earlier_authors_lost {
+    ..fork_rebase;
+    const LOSE_EARLIER_AUTHORS = true;
     expect = invariant(State::no_author_approves_their_own);
 }
 

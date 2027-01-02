@@ -4,7 +4,7 @@ use norn_api::cell_definitions::APPLY_PATH;
 use norn_api::definition_changes::{
     ABORT_PATH, DefinitionsOperation, ForkDecision, FrozenFork, PROPOSE_PATH,
 };
-use norn_api::fork_rebase::RebaseSource;
+use norn_api::fork_rebase::{RebaseSource, SOURCE_PATH};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::signed_in::SignedIn;
@@ -19,13 +19,12 @@ use crate::actor::{
     CELL_ACTOR, CellActor, cell_key, collect_body, host_answer, now_ms, runtime_on_slot,
     unavailable_response,
 };
-use crate::fork_entry::PATIENCE;
+use crate::fork_entry::{PATIENCE, ask_as};
 use crate::fork_registry::ForkAnswer;
 use crate::home::{MainExecution, is_world, place_of_key};
 
 pub(crate) const DECISION_PATH: &str = "/_norn/decision";
 pub(crate) const SETTLE_PATH: &str = "/_norn/settle";
-pub(crate) const SOURCE_PATH: &str = "/_norn/rebase-source";
 const QUESTION_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,9 +162,39 @@ impl CellActor {
     pub(crate) async fn seek_source(
         &self,
         ctx: &Ctx<Self>,
+        scope: &CellScope,
+        request: &HttpRequest,
         from: String,
-    ) -> Result<Option<RebaseSource>> {
-        let (scope, world) = Self::home_scope(ctx)?;
+    ) -> Result<Option<RebaseSource>, Box<HttpResponse>> {
+        let unreached = || {
+            Box::new(unavailable_response(
+                "the other fork cannot be reached right now",
+            ))
+        };
+        let found = self
+            .source_actor(ctx, scope, from)
+            .await
+            .map_err(|_error| unreached())?;
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let source = ctx
+            .client()
+            .and_then(|client| client.get_for_id(CELL_ACTOR, &found, GetOptions::default()))
+            .map_err(|_error| unreached())?;
+        let sent = (SOURCE_PATH, "{}".to_owned());
+        ask_as(&source, scope, request, (None, sent), &unreached)
+            .await
+            .map(Some)
+    }
+
+    async fn source_actor(
+        &self,
+        ctx: &Ctx<Self>,
+        scope: &CellScope,
+        from: String,
+    ) -> Result<Option<String>> {
+        let (_scope, world) = Self::home_scope(ctx)?;
         let sought = Sought {
             world: world.context("main takes no definitions from a fork this way")?,
             fork_actor_id: ctx.actor_id().to_owned(),
@@ -173,7 +202,7 @@ impl CellActor {
         };
         let main = ctx
             .client()?
-            .get(CELL_ACTOR, vec![cell_key(&scope)], GetOptions::default())?;
+            .get(CELL_ACTOR, vec![cell_key(scope)], GetOptions::default())?;
         ask(&main, SOURCE_PATH, &sought).await
     }
 
@@ -196,26 +225,7 @@ impl CellActor {
         } else {
             None
         };
-        let source: Option<RebaseSource> = match from {
-            Some(fork) => {
-                let fork = ctx
-                    .client()?
-                    .get_for_id(CELL_ACTOR, &fork, GetOptions::default())?;
-                Some(ask(&fork, SOURCE_PATH, &()).await?)
-            }
-            None => None,
-        };
-        host_answer(Some(&source))
-    }
-
-    pub(crate) async fn tell_source(&self, ctx: &Ctx<Self>) -> Result<Response> {
-        let (scope, _world) = Self::home_scope(ctx)?;
-        let source = self
-            .cell
-            .call(move |slot| runtime_on_slot(slot, scope, now_ms())?.rebase_source())
-            .await?
-            .map_err(|refusal| anyhow::anyhow!(refusal.code))?;
-        host_answer(Some(&source))
+        host_answer(Some(&from))
     }
 
     async fn settle_there(&self, ctx: &Ctx<Self>, fork: &str) -> Result<Option<FrozenFork>> {

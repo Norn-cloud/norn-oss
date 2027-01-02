@@ -293,8 +293,9 @@ write may set the next one. Repeat the same request until the answer says
 `"done": true`. Without `toMs` the request only reads the clock.
 
 - Nothing leaves the fork: no message is sent and no alarm is set.
-- A timer that posts to a quantity ledger, or that the fork's own rules refuse,
-  is counted under `notRun` and tried once for each target time.
+- A timer that posts to a quantity ledger, or that is refused, is counted under
+  `notRun` and tried once for each target time. Asking for the same time again
+  does not try it again.
 - Time never goes back. To stop early, send the fork's present time. The furthest
   time is ten years after the start. To go back, make a new fork.
 - You need the right to change definitions in main and full read access, as for
@@ -311,6 +312,9 @@ step. It copies no records.
 - The new fork must start at the same point of main or a later one, and its
   definitions must not have been changed yet. Each fork can do this once.
 - Asking again returns the same answer, even after the old fork is discarded.
+  While the new fork is proposed to main, it is refused until main has decided.
+- You need the right to change definitions and full read access in main, in the
+  old fork and in the new one.
 - If the new definitions loosen a law, the answer names it. Send it again with
   `approvedLawChanges`, as for `definitions:apply`.
 - Everyone who changed the definitions in the old fork still counts as their

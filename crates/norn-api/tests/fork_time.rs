@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use norn_api::fork_rebase::RebaseSource;
+use norn_api::fork_rebase::{RebaseSource, SOURCE_PATH};
 use norn_api::runtime::DEFAULT_LOCAL_CLOCK_MS;
 use serde_json::{Value, json};
 
@@ -99,6 +99,7 @@ fn reaches(timed: Timed) -> Result<(), Failure> {
     let steps = [
         (10, 0, 0),
         (69, if runs { 3 } else { 0 }, usize::from(!runs)),
+        (69, 0, 0),
     ];
     for (seconds, ran, not_run) in steps {
         let (status, told) = to(owner, &fork, seconds);
@@ -121,12 +122,80 @@ fn reaches(timed: Timed) -> Result<(), Failure> {
     assert_eq!((status, held), (200, Some(now)), "{told}");
     let (status, told) = through(&main, &fork, "member+clerk", &order);
     assert_eq!(status, if runs { 403 } else { 200 }, "{told}");
+    if runs {
+        let answers = ["o2", "nobody"].map(|id| {
+            let look = asked(
+                "GET",
+                &format!("/v1/objects/bench.Order/{id}"),
+                "",
+                &Value::Null,
+            );
+            let save = json!({"ids": {"order": id}, "input": {"note": "n"}, "idempotencyKey": "n"});
+            let save = asked("POST", "/v2/actions/bench.open", "", &save);
+            [look, save].map(|request| through(&main, &fork, "member+clerk", &request))
+        });
+        assert_eq!(answers[0], answers[1], "a taken name can be told apart");
+        assert!(
+            answers[0].iter().all(|answer| answer.0 == 403),
+            "{answers:?}"
+        );
+    }
     let again = json!({"ids": {"order": "o2"}, "input": {}, "idempotencyKey": "k2"});
     let again = asked("POST", "/v2/actions/bench.wait", "", &again);
     let (status, told) = through(&main, &fork, "member+clerk", &again);
     assert_eq!(status, if runs { 403 } else { 200 }, "{told}");
     let (status, told) = to(owner, &main, 10);
     assert_ne!(status, 200, "{told}");
+    Ok(())
+}
+
+const WAITING: u64 = 65;
+
+#[test]
+fn a_long_advance_goes_on_after_a_restart_and_tries_each_timer_once() -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("main.sqlite");
+    let copied = directory.path().join("fork.sqlite");
+    let mut documents = fixture()?;
+    documents[4]["payload"]["rules"][0]["allOf"][0]["role"]["anyOf"] = json!(["member"]);
+    let rows = (0..WAITING).map(|n| {
+        let values = [("note", "n".into()), ("status", "open".into())];
+        put_row("bench.Order", &format!("w{n}"), values)
+    });
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let rows = writes(demo_scope().key(), time, rows.collect());
+    filled(&stored, &documents, &rows)?;
+    forked_as(&stored, &copied, WORLD)?;
+    let (main, fork) = (opened(&stored, &[])?, opened(&copied, &[])?);
+    for n in 0..WAITING {
+        let order = format!("w{n}");
+        let wait = json!({"ids": {"order": order}, "input": {}, "idempotencyKey": order});
+        let wait = asked("POST", "/v2/actions/bench.wait", "", &wait);
+        let (status, told) = through(&main, &fork, "member+clerk", &wait);
+        assert_eq!(status, 200, "{told}");
+    }
+    let start = fork.clock_ms();
+    let ask = |cell: &Cell, body: &Value| {
+        let request = asked("POST", "/v1/cell/clock:advance", "", body);
+        through(&main, cell, "admin+clerk+auditor", &request).1
+    };
+    let to = |seconds: u64| json!({"toMs": start.saturating_add(seconds.saturating_mul(SECOND))});
+    let counted = |told: &Value| (told["done"].clone(), told["notRun"].clone());
+    let first = ask(&fork, &to(20));
+    assert_eq!(counted(&first), (json!(false), json!(64)), "{first}");
+    assert_eq!(ask(&fork, &json!({}))["done"], false);
+    drop(fork);
+    let fork = opened(&copied, &[])?;
+    assert_eq!(fork.clock_ms(), start.saturating_add(20 * SECOND));
+    assert_eq!(ask(&fork, &json!({}))["done"], false);
+    for left in [1, 0, 0] {
+        let next = ask(&fork, &to(20));
+        assert_eq!(counted(&next), (json!(true), json!(left)), "{next}");
+    }
+    let later = ask(&fork, &to(21));
+    assert_eq!(counted(&later), (json!(false), json!(64)), "{later}");
+    assert_eq!(ask(&fork, &to(22))["done"], false);
+    assert_eq!(ask(&fork, &to(21))["code"], "fork.clock_open");
     Ok(())
 }
 
@@ -142,6 +211,17 @@ fn rebase(
         let _sought = fork.fork_to_rebase(&request, Some(person), question, answer.clone())?;
         Ok(fork.rebase_in_fork(&request, Some(person), (question, answer), source))
     })
+}
+
+fn told_by(main: &Cell, fork: &Cell, role: &str) -> Result<RebaseSource, Failure> {
+    let request = asked("POST", SOURCE_PATH, "", &json!({}));
+    let (status, told) = entered(main, fork, role, &request, |person, question, answer| {
+        Ok(fork.tell_rebase_source(&request, Some(person), (question, answer)))
+    });
+    if status != 200 {
+        return Err(format!("{status}: {told}").into());
+    }
+    Ok(serde_json::from_value(told)?)
 }
 
 #[test]
@@ -173,12 +253,20 @@ fn a_new_fork_takes_over_tested_definitions_with_their_authors() -> Result<(), F
     drop(main);
     forked_as(&stored, &second, LATER)?;
     let (main, new) = (opened(&stored, &[])?, opened(&second, &[])?);
-    let source = old.rebase_source().map_err(|error| format!("{error:?}"))?;
+    for role in ["visitor", "member+clerk", "admin"] {
+        let told = told_by(&main, &old, role);
+        assert!(told.is_err_and(|told| told.to_string().starts_with("403")));
+    }
+    let source = told_by(&main, &old, owner)?;
     let other = "owner+clerk+auditor";
     let given = (WORLD, Some(&source));
     assert_eq!(rebase(&main, &new, "member+clerk", given).0, 403);
-    assert_eq!(rebase(&main, &new, other, (LATER, None)).0, 409);
-    let backwards = new.rebase_source().map_err(|error| format!("{error:?}"))?;
+    let backwards = told_by(&main, &new, owner)?;
+    let (status, told) = rebase(&main, &new, other, (LATER, Some(&backwards)));
+    assert!(
+        status == 409 && told.to_string().contains("fork.not_rebased"),
+        "{told}"
+    );
     let (status, told) = rebase(&main, &old, owner, (LATER, Some(&backwards)));
     assert_eq!((status, &told["code"]), (409, &json!("fork.not_rebased")));
     let (status, done) = rebase(&main, &new, other, given);
@@ -189,7 +277,7 @@ fn a_new_fork_takes_over_tested_definitions_with_their_authors() -> Result<(), F
         (status, &told["code"]),
         (409, &json!("fork.rebased_from_another"))
     );
-    let moved = new.rebase_source().map_err(|error| format!("{error:?}"))?;
+    let moved = told_by(&main, &new, owner)?;
     let authors = |source: &RebaseSource| source.fork.authors.clone();
     assert_eq!(moved.canonical_set, source.canonical_set);
     assert!(authors(&source).is_subset(&authors(&moved)));

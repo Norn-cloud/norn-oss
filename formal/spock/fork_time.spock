@@ -2,6 +2,7 @@ const BATCH: Bool;
 const MEMORY_ONLY: Bool;
 const STOP_AT_REFUSED: Bool;
 const RETRY_REFUSED: Bool;
+const FORGET_WHEN_DONE: Bool;
 const WATCHED_SOURCES: Bool;
 const FOLLOW_WALL: Bool;
 const SEND_OUT: Bool;
@@ -28,6 +29,7 @@ struct State {
     closed: Bool,
     moved_unasked: Bool,
     restarts: Int,
+    repeats: Int,
 }
 
 impl State {
@@ -48,6 +50,7 @@ impl State {
             closed: false,
             moved_unasked: false,
             restarts: 0,
+            repeats: 0,
         }
     }
 
@@ -142,6 +145,17 @@ impl State {
         }
     }
 
+    action ask_the_same_again(self) -> State {
+        require self.closed && self.target == 0 && self.repeats < 2;
+        Self {
+            ..self,
+            target: self.now,
+            first: if FORGET_WHEN_DONE && self.first == Tried { Waiting } else { self.first },
+            repeats: self.repeats + 1,
+            closed: false,
+        }
+    }
+
     action restart(self) -> State {
         require self.restarts < 1;
         Self {
@@ -170,6 +184,7 @@ impl State {
             self.run_child(),
             self.run_second(),
             self.finish(),
+            self.ask_the_same_again(),
             self.restart(),
             self.wall_clock_moves(),
         }
@@ -213,6 +228,7 @@ model fork_time {
     const MEMORY_ONLY = false;
     const STOP_AT_REFUSED = false;
     const RETRY_REFUSED = false;
+    const FORGET_WHEN_DONE = false;
     const WATCHED_SOURCES = false;
     const FOLLOW_WALL = false;
     const SEND_OUT = false;
@@ -263,6 +279,13 @@ model stops_at_a_refused_timer {
 model tries_a_refused_timer_again {
     ..fork_time;
     const RETRY_REFUSED = true;
+    expect = invariant(State::a_refused_timer_is_tried_once);
+}
+
+model forgets_when_done {
+    ..fork_time;
+    const FORGET_WHEN_DONE = true;
+    invariants = [State::a_refused_timer_is_tried_once];
     expect = invariant(State::a_refused_timer_is_tried_once);
 }
 

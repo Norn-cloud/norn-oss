@@ -7,7 +7,6 @@ use vstd::prelude::*;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Aim {
     Toward,
-    Stop,
     Back,
     Open,
     TooFar,
@@ -19,7 +18,7 @@ verus! {
         if to < now {
             Aim::Back
         } else if to == now {
-            Aim::Stop
+            Aim::Toward
         } else if open matches Some(target) && to < target {
             Aim::Open
         } else if to > limit {
@@ -76,11 +75,30 @@ verus! {
         assert(dues.push(next).drop_last() =~= dues);
     }
 
+    pub(crate) closed spec fn tried_after(asked: Seq<(u64, Set<int>)>) -> (Option<u64>, Set<int>)
+        decreases asked.len()
+    {
+        if asked.len() == 0 {
+            (None, Set::empty())
+        } else {
+            let (last, tried) = tried_after(asked.drop_last());
+            let (to, refused) = asked.last();
+            (Some(to), if last != Some(to) { refused } else { tried.union(refused) })
+        }
+    }
+
+    proof fn asking_again_never_forgets_a_tried_timer(asked: Seq<(u64, Set<int>)>, again: Set<int>)
+        requires asked.len() > 0,
+        ensures tried_after(asked).1.subset_of(tried_after(asked.push((asked.last().0, again))).1),
+    {
+        assert(asked.push((asked.last().0, again)).drop_last() =~= asked);
+    }
+
     proof fn only_a_target_within_the_limit_is_taken(now: u64, open: Option<u64>, limit: u64, to: u64)
         ensures
-            aim_spec(now, open, limit, to) is Toward ==> now < to <= limit,
-            aim_spec(now, open, limit, to) is Toward && open is Some ==> open->0 <= to,
-            aim_spec(now, open, limit, now) is Stop,
+            aim_spec(now, open, limit, to) is Toward ==> to == now || now < to <= limit,
+            aim_spec(now, open, limit, to) is Toward && open is Some ==> to == now || open->0 <= to,
+            aim_spec(now, open, limit, now) is Toward,
     {}
 }
 
@@ -90,7 +108,7 @@ pub(crate) const fn aim(now: u64, open: Option<u64>, limit: u64, to: u64) -> Aim
         return Aim::Back;
     }
     if to == now {
-        return Aim::Stop;
+        return Aim::Toward;
     }
     match open {
         Some(target) if to < target => Aim::Open,
@@ -115,10 +133,10 @@ pub(crate) const fn reached(now: u64, due: u64) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == (open != Some(to)),
+    r == (last != Some(to)),
 ))]
-pub(crate) const fn tries_again(open: Option<u64>, to: u64) -> bool {
-    match open {
+pub(crate) const fn tries_again(last: Option<u64>, to: u64) -> bool {
+    match last {
         Some(target) => target != to,
         None => true,
     }

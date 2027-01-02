@@ -60,6 +60,7 @@ type Retained = Result<Arc<RetainedActions>, Refusal>;
 
 enum Firing {
     Delivered,
+    Refused,
     Held { first: bool, refusal: Refusal },
     PostsToLedger,
 }
@@ -461,7 +462,7 @@ fn fire<E: SqlEngine>(
     let refusal = match decode_due_timer(pending)
         .and_then(|due| deliver(host, cell, (&due, retained), (effective, head), Turn::Live))
     {
-        Ok(Firing::Delivered) => {
+        Ok(Firing::Delivered | Firing::Refused) => {
             work.timers = work.timers.saturating_add(1);
             work.committed = true;
             return Ok(());
@@ -569,7 +570,7 @@ pub(crate) fn run_until<E: SqlEngine>(
             }
             Ok(Firing::Held { .. }) => NotRun::NotPermitted,
             Ok(Firing::PostsToLedger) => NotRun::PostsToLedger,
-            Err(_kept_from_the_caller) => NotRun::Refused,
+            Ok(Firing::Refused) | Err(_) => NotRun::Refused,
         };
         cell.owner()
             .pass_timer(&pending, at)
@@ -857,7 +858,7 @@ fn dispatch<E: SqlEngine>(
     retained.check_installed(cell)?;
     retained.check_authority(host)?;
     let orphaned = |cell: &mut ActionCell<E>| {
-        consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Delivered)
+        consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Refused)
     };
     let Some(source) = retained.actions.get(delivery.source) else {
         return orphaned(cell);
@@ -874,7 +875,7 @@ fn dispatch<E: SqlEngine>(
     }
     if review_mapped(action) {
         return consume_terminal_timer(cell, retained, delivery, due, "timer.review_target")
-            .map(|()| Firing::Delivered);
+            .map(|()| Firing::Refused);
     }
     let Some(contract) = v2_contract(action) else {
         return orphaned(cell);
@@ -904,12 +905,13 @@ fn dispatch<E: SqlEngine>(
             (action, &contract, &kernel_call),
         )
     };
-    let Err(unfired) = fired else {
-        return Ok(Firing::Delivered);
+    let unfired = match fired {
+        Ok(fired) => return Ok(fired),
+        Err(unfired) => unfired,
     };
     if bound_record_is_gone(cell, action, &contract, delivery)? {
         return consume_terminal_timer(cell, retained, delivery, due, "timer.instance_missing")
-            .map(|()| Firing::Delivered);
+            .map(|()| Firing::Refused);
     }
     let first = match unfired {
         Unfired::Unavailable(refusal) => return Err(*refusal),
@@ -1110,7 +1112,7 @@ fn commit_timer_delivery<E: SqlEngine>(
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
     retained: &RetainedActions,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
-) -> Result<(), Unfired> {
+) -> Result<Firing, Unfired> {
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
@@ -1132,11 +1134,11 @@ fn commit_timer_delivery<E: SqlEngine>(
         {
             return cell
                 .commit_timer_refusal(due, head, delivery.action, code)
-                .map(|_receipt| ())
+                .map(|_receipt| Firing::Refused)
                 .map_err(|error| Refusal::from_commit_host_error(&error).into());
         }
         match commit_action(cell, &catalog, kernel_call, &authority) {
-            Ok(ActionOutcome::Committed { .. }) => Ok(()),
+            Ok(ActionOutcome::Committed { .. }) => Ok(Firing::Delivered),
             Ok(ActionOutcome::Replayed { .. }) => {
                 Err(Refusal::host("timer call key already committed").into())
             }
@@ -1145,7 +1147,7 @@ fn commit_timer_delivery<E: SqlEngine>(
                 refusal,
             }) if is_terminal_timer_refusal(&refusal) => cell
                 .commit_timer_refusal(due, head, delivery.action, &refusal.code)
-                .map(|_receipt| ())
+                .map(|_receipt| Firing::Refused)
                 .map_err(|error| Refusal::from_commit_host_error(&error).into()),
             Err(ActionRefusal::Decision(
                 refusal @ (DecisionRefusal::ImmutableObject { .. }
@@ -1153,7 +1155,7 @@ fn commit_timer_delivery<E: SqlEngine>(
                 | DecisionRefusal::CreateOnlyField { .. }),
             )) => cell
                 .commit_timer_refusal(due, head, delivery.action, refusal.code())
-                .map(|_receipt| ())
+                .map(|_receipt| Firing::Refused)
                 .map_err(|error| Refusal::from_commit_host_error(&error).into()),
             Err(error) => Err(unfired(error)),
         }

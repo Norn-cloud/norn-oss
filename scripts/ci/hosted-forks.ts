@@ -100,6 +100,7 @@ const refused = (message: string) => new ScriptError({ message })
 const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
   Effect.mapError(decoded, cause => refused(String(cause)))
 const world = () => randomBytes(16).toString("hex")
+const codeOf = (answer: Answer) => Schema.is(Refusal)(answer.body) ? answer.body.code : ""
 const MAIN = "org_demo\\/dev"
 const keyOf = (fork: string) => `${MAIN}/fork/${fork}`
 const median = (values: readonly number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0
@@ -561,6 +562,10 @@ function rebases(d: Desk, old: string): Effect.Effect<void, AppError> {
     const change = { artifacts, expectedVersion: baseVersion }
     const tested = yield* d.within(old, `${DEFINITIONS}apply`, change, false, "operator-2")
     yield* d.ok("operator-2 changes definitions in a fork", tested.status === 200, tested)
+    const only = yield* d.within(old, "/v2/actions/bench.open", {
+      ids: { order: "old-only" }, input: { note: "old" }, idempotencyKey: "open-old-only",
+    })
+    yield* d.ok("the old fork has a record of its own", only.status === 200, only)
     const moved = yield* d.act("open", "o3", { note: "o3" })
     yield* d.ok("main moves on", moved.status === 200, moved)
 
@@ -568,17 +573,19 @@ function rebases(d: Desk, old: string): Effect.Effect<void, AppError> {
     yield* d.toldFork("fork", CELL, next, "operator-1")
     const ask = { from: old }
     const itself = yield* d.within(next, `${DEFINITIONS}rebase`, { from: next })
-    yield* d.ok("a fork takes nothing from itself", itself.status >= 400, itself)
+    yield* d.ok("a fork takes nothing from itself", codeOf(itself) === "fork.not_rebased", itself)
     const taken = yield* d.within(next, `${DEFINITIONS}rebase`, ask)
     yield* d.ok("a newer fork takes over the tested definitions", taken.status === 200, taken)
     const fresh = yield* d.within(next, "/v1/objects/bench.Order/o3")
     yield* d.ok("the newer fork has main's newer record", fresh.status === 200, fresh)
+    const stayed = yield* d.within(next, "/v1/objects/bench.Order/old-only")
+    yield* d.ok("the old fork's own record stays behind", stayed.status === 404, stayed)
     yield* d.toldFork("discard", CELL, old)
     const again = yield* d.within(next, `${DEFINITIONS}rebase`, ask)
     yield* d.ok("asking again after the old fork is gone returns the same answer",
       JSON.stringify(again) === JSON.stringify(taken), { taken, again })
     const another = yield* d.within(next, `${DEFINITIONS}rebase`, { from: world() })
-    yield* d.ok("a fork takes definitions over once", another.status === 409, another)
+    yield* d.ok("a fork takes definitions over once", codeOf(another) === "fork.rebased_from_another", another)
 
     const asked = yield* d.main(`${DEFINITIONS}propose`, { operation: "rebased-1", world: next })
     yield* d.ok("the newer fork's definitions are proposed to main", asked.status === 200, asked)
