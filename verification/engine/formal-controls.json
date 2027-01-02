@@ -5292,7 +5292,7 @@
         "scores are exact integers and depend only on the disclosed corpus and the row",
         "the word list of an index holds every word of every document the caller may read",
         "one record with one text has one vector or one refusal, whatever else the endpoint is asked, and how close it is depends only on that vector and the query",
-          "a query for related records carries no filters"
+        "a query for related records carries no filters"
       ],
       "open_steps": [
         "prove bound dominance for floating-point term scores and block summaries",
