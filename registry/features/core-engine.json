@@ -214,6 +214,7 @@
       "sourcePaths": [
         "crates/norn-checker/src/law_honesty.rs",
         "crates/norn-checker/src/v2_ext/law_flow.rs",
+        "crates/norn-kernel/src/action_commit/v2_far_laws.rs",
         "crates/norn-kernel/src/action_commit/v2_write_laws.rs"
       ],
       "invariants": [

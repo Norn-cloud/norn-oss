@@ -34,22 +34,26 @@ mod connector_binding;
 pub(crate) mod count;
 pub use count::validate_count_contract;
 pub mod coverage;
+pub mod created_links;
 mod created_records;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 mod fuel;
 mod goal;
+pub(crate) mod interface_links;
 pub mod interfaces;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
 mod law_gaps;
 pub use law_gaps::{DEFAULT_LAW_GAPS_LIMIT, LAW_GAPS_FORMAT, law_gaps, law_gaps_with_context};
 pub mod link_fields;
+pub mod list_laws;
 pub mod made_links;
 mod obligations;
 mod presentation;
 mod prose;
+pub mod standing_laws;
 pub mod value_flows;
 pub(crate) use obligations::laws;
 mod view;
@@ -74,7 +78,7 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId, SliceKey};
+use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, LinkId, MarkingId, SliceKey};
 use serde_json::Value;
 
 use crate::carried_markings::{CarriedMarkings, MarkingContracts};
@@ -101,6 +105,14 @@ pub mod codes {
         DEFINITION_UNREADABLE,
         IFC_FLOW,
         MARKING_UNKNOWN,
+    ];
+    pub const LINK_NOT_SET: &str = "v2.action.link_not_set";
+    pub const LAW_NOT_APPLIED: &str = "law.validation.not_applied";
+    pub const INTERFACE_NOT_MET: [&str; 4] = [
+        crate::interfaces::codes::DISJOINT_VIOLATION,
+        crate::object_types::codes::INTERFACE_LINK_TARGET_MISMATCH,
+        crate::object_types::codes::INTERFACE_LINK_WIDENS_CARDINALITY,
+        crate::object_types::codes::MISSING_INTERFACE_LINK,
     ];
     pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
@@ -490,9 +502,10 @@ struct World {
     undeclared: BTreeMap<String, Vec<(String, MarkingId)>>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
-    linked_reads: Vec<(String, String, Option<String>)>,
+    linked_reads: Vec<LinkedRead>,
     added: BTreeMap<String, AddedRules>,
     rules: RuleContracts,
+    types: law_flow::TypesByKind,
     judged: JudgedFields,
     forms: BTreeMap<String, BTreeMap<String, CoreType>>,
     compared: BTreeSet<String>,
@@ -592,22 +605,35 @@ fn forms_of(object: &Value) -> impl Iterator<Item = (String, CoreType)> {
     })
 }
 
+type LinkedRead = (String, String, Option<BTreeSet<ObjectTypeName>>);
+
+fn link_target_of(
+    objects: &BTreeMap<String, Value>,
+    rules: &RuleContracts,
+    from: &ObjectTypeName,
+    link: &LinkId,
+) -> Option<ObjectTypeName> {
+    let links = at(objects.get(from.as_str())?, "/links");
+    let stated = at(member(links, link.as_str()), "/target").as_str();
+    let target = stated.or_else(|| rules.link_target(from, link.as_str()))?;
+    Some(ObjectTypeName(target.to_owned()))
+}
+
 fn linked_reads_of(
     governed: &BTreeMap<String, Vec<GovernedLaw>>,
-    rules: &RuleContracts,
-) -> Vec<(String, String, Option<String>)> {
-    let target = |from: &str, link: &str| {
-        let from = ObjectTypeName(from.to_owned());
-        rules.link_target(&from, link).map(str::to_owned)
-    };
+    types: &law_flow::TypesByKind,
+    target: law_flow::Target<'_>,
+) -> Vec<LinkedRead> {
     let mut linked_reads = Vec::new();
     for (owner, laws) in governed {
+        let owner = ObjectTypeName(owner.clone());
         for law in laws.iter().filter_map(|law| law.decoded.as_ref()) {
-            for (path, end) in law_flow::linked_reads(&law.payload.program, owner, &target) {
+            let reads = law_flow::linked_reads(&law.payload.program, &owner, types, target);
+            for (path, reached) in reads {
                 linked_reads.push((
                     law.payload.rule_id.clone(),
                     path.property.as_str().to_owned(),
-                    end,
+                    reached.and_then(|mut stages| stages.pop()),
                 ));
             }
         }
@@ -713,7 +739,10 @@ impl World {
         let rules = RuleContracts::readable(declared.iter().map(|(artifact, _)| *artifact));
         let judged = JudgedFields::of_artifacts(declared.iter().map(|(artifact, _)| *artifact));
         let added = add_inherited(&rules, objects.keys(), &mut governed);
-        let linked_reads = linked_reads_of(&governed, &rules);
+        let types = rules.types_by_kind();
+        let linked_reads = linked_reads_of(&governed, &types, &|from, link| {
+            link_target_of(&objects, &rules, from, link)
+        });
         let catalog = LabelCatalog::new(markings.values());
         let every = catalog.label(markings.keys()).unwrap_or_default();
         let DeclaredMarkings {
@@ -726,8 +755,8 @@ impl World {
             .keys()
             .map(|name| (name.clone(), contracts.carried_by(name)))
             .collect();
-        let compared = compared_types(declared, &contracts, objects.keys());
         Self {
+            compared: compared_types(declared, &contracts, objects.keys()),
             catalog,
             every,
             objects,
@@ -739,10 +768,10 @@ impl World {
             governed,
             linked_reads,
             added,
+            types,
             rules,
             judged,
             forms,
-            compared,
             policies,
             declassifies,
         }
@@ -784,7 +813,7 @@ impl World {
                     let label = law
                         .reads_written(path, binding, writes)
                         .map_or_else(
-                            || self.read(&law.slice_aliases, path),
+                            || self.law_read(&law.slice_aliases, path),
                             |write| {
                                 let row = self.row(object_type).ok()?;
                                 if created.contains(binding) && matches!(op, Op::Read { .. }) {
@@ -836,11 +865,13 @@ impl World {
         if changed.is_empty() {
             return found;
         }
-        for (rule_id, property, end) in &self.linked_reads {
+        for (rule_id, property, ends) in &self.linked_reads {
             for (object_type, _) in changed.iter().filter(|(object_type, name)| {
-                *name == property.as_str() && end.as_ref().is_none_or(|end| end == object_type)
+                let is_end = |end: &ObjectTypeName| end.as_str() == *object_type;
+                *name == property.as_str()
+                    && ends.as_ref().is_none_or(|ends| ends.iter().any(is_end))
             }) {
-                let label = end
+                let label = ends
                     .as_ref()
                     .and_then(|_| self.sink(object_type, property).ok())
                     .unwrap_or_else(|| self.every.clone());
@@ -986,6 +1017,7 @@ impl World {
                 format!("{action_id}: invalid decision capability"),
             );
         }
+        created_links::check(self, site, action_id, action);
         if let Some(raw) = action.get("decisionBasis")
             && let Err(unfit) = self.decision_basis(action, raw)
         {
@@ -1374,24 +1406,69 @@ impl World {
         })
     }
 
+    fn link_target(&self, from: &ObjectTypeName, link: &LinkId) -> Option<ObjectTypeName> {
+        link_target_of(&self.objects, &self.rules, from, link)
+    }
+
+    fn stages(
+        &self,
+        start: &ObjectTypeName,
+        path: &ReadPath,
+        types: &law_flow::TypesByKind,
+    ) -> Option<law_flow::Stages> {
+        law_flow::stages(start, &path.hops, types, &|from, link| {
+            self.link_target(from, link)
+        })
+    }
+
     fn read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
-        let mut object_type = aliases.get(&path.alias)?.clone();
-        let mut label = self.row(&object_type).ok()?;
-        for hop in &path.hops {
-            let links = at(self.objects.get(&object_type)?, "/links");
-            object_type = at(member(links, hop.as_str()), "/target")
-                .as_str()?
-                .to_owned();
-            label = self.catalog.join(&label, &self.row(&object_type).ok()?);
+        self.read_over(aliases, path, &law_flow::TypesByKind::new())
+    }
+
+    fn law_read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
+        self.read_over(aliases, path, &self.types)
+    }
+
+    fn read_over(
+        &self,
+        aliases: &BTreeMap<String, String>,
+        path: &ReadPath,
+        types: &law_flow::TypesByKind,
+    ) -> Option<LabelSet> {
+        let start = ObjectTypeName(aliases.get(&path.alias)?.clone());
+        let stages = self.stages(&start, path, types)?;
+        let mut label = self.row(start.as_str()).ok()?;
+        for reached in stages.iter().flatten() {
+            label = self.catalog.join(&label, &self.row(reached.as_str()).ok()?);
         }
-        let own = self.sink(&object_type, path.property.as_str()).ok()?;
-        Some(self.catalog.join(&label, &own))
+        let alone = BTreeSet::from([start]);
+        for end in stages.last().unwrap_or(&alone) {
+            let own = self.sink(end.as_str(), path.property.as_str()).ok()?;
+            label = self.catalog.join(&label, &own);
+        }
+        Some(label)
     }
 
     fn schema(
         &self,
         core: &CoreProgram,
         aliases: &BTreeMap<String, String>,
+    ) -> BTreeMap<ReadPath, LabelSet> {
+        self.labels_of(core, |path| self.read(aliases, path))
+    }
+
+    fn law_schema(
+        &self,
+        core: &CoreProgram,
+        aliases: &BTreeMap<String, String>,
+    ) -> BTreeMap<ReadPath, LabelSet> {
+        self.labels_of(core, |path| self.law_read(aliases, path))
+    }
+
+    fn labels_of(
+        &self,
+        core: &CoreProgram,
+        read: impl Fn(&ReadPath) -> Option<LabelSet>,
     ) -> BTreeMap<ReadPath, LabelSet> {
         let mut paths = BTreeSet::new();
         core.each_op(&mut |op| {
@@ -1402,9 +1479,7 @@ impl World {
         paths
             .into_iter()
             .map(|path| {
-                let label = self
-                    .read(aliases, &path)
-                    .unwrap_or_else(|| self.every.clone());
+                let label = read(&path).unwrap_or_else(|| self.every.clone());
                 (path, label)
             })
             .collect()

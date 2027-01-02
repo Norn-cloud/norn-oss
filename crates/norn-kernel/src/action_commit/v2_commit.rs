@@ -501,7 +501,9 @@ fn law_refusal(law: &str, admission: LawAdmission) -> Refusal {
         ..Refusal::new(
             code,
             RefusalCategory::Precondition,
-            format!("the write law {law} does not admit the commit"),
+            format!(
+                "the write law {law} does not admit the commit. A record that already breaks it has to be corrected in one save"
+            ),
         )
     }
 }

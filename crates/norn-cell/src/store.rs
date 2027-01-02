@@ -1221,8 +1221,9 @@ impl<E: SqlEngine> HostStore<E> {
             ..CommitBatch::default()
         };
         let deferred_law_check = false;
-        #[cfg(test)]
-        let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
+        #[cfg(any(test, feature = "fault-injection"))]
+        let deferred_law_check =
+            deferred_law_check || crate::earlier_install::earlier_install_checks();
         let install = DefinitionInstallContext {
             candidate_model: &store.model,
             input,
@@ -1968,8 +1969,9 @@ impl<E: SqlEngine> HostStore<E> {
         };
         let candidate_model = self.readmitted(candidate_model, input)?;
         let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
-        #[cfg(test)]
-        let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
+        #[cfg(any(test, feature = "fault-injection"))]
+        let deferred_law_check =
+            deferred_law_check || crate::earlier_install::earlier_install_checks();
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,

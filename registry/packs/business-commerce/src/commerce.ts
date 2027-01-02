@@ -71,7 +71,6 @@ export const Asset = Norn.type({
   identity: [{ name: "primary", properties: ["id"] }, { name: "product_serial_lot", properties: ["product_id", "serial_or_lot"] }],
   dependencies: [PartyPin, FacilityPin],
   links: [
-    { id: "holds", target: "core.Hold", cardinality: { to: "many", from: "one" } },
     { id: "owner", target: "directory.Party", cardinality: required },
     { id: "custodian", target: "directory.Party", cardinality: required },
     { id: "product", target: Product, cardinality: required },

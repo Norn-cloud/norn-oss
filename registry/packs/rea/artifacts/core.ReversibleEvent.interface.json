@@ -40,7 +40,326 @@
           }
         }
       ],
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "no_reversal_of_reversal",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "no_reversal_of_reversal",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "core.ReversibleEvent",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "exists",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "reverses"
+                        ],
+                        "property": "action"
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 10,
+                    "op": {
+                      "kind": "if",
+                      "cond": 0,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 1,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "is_reversal"
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 2,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 3,
+                            "op": {
+                              "fun": "eq",
+                              "kind": "bin",
+                              "lhs": 1,
+                              "rhs": 2
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 8,
+                            "op": {
+                              "cond": 3,
+                              "kind": "if",
+                              "otherwise": {
+                                "lets": [
+                                  {
+                                    "id": 7,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 7
+                              },
+                              "then": {
+                                "lets": [
+                                  {
+                                    "id": 11,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "hops": [
+                                          "reverses"
+                                        ],
+                                        "property": "is_reversal"
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "option",
+                                      "inner": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "id": 4,
+                                    "op": {
+                                      "kind": "unwrap",
+                                      "value": 11
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  },
+                                  {
+                                    "id": 5,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  },
+                                  {
+                                    "id": 6,
+                                    "op": {
+                                      "fun": "eq",
+                                      "kind": "bin",
+                                      "lhs": 4,
+                                      "rhs": 5
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 6
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 8
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 9,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 9
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 10
+              }
+            }
+          },
+          "message": "A linked reversal must carry `is_reversal == true` and may only reverse an original event (`self.reverses.is_reversal == false`)."
+        },
+        {
+          "id": "reversal_flag_requires_link",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "reversal_flag_requires_link",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "core.ReversibleEvent",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "is_reversal"
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "bool",
+                        "value": true
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "kind": "if",
+                      "cond": 2,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "exists",
+                              "path": {
+                                "alias": "self",
+                                "hops": [
+                                  "reverses"
+                                ],
+                                "property": "action"
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 3
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 4
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 5
+              }
+            }
+          },
+          "message": "Setting `is_reversal == true` requires an explicit `reverses` link to the posted original event."
+        }
+      ]
     }
   },
   "provenance": {

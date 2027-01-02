@@ -1,6 +1,6 @@
 use crate::explain_support::{LawHonestyEntry, lookup_diagnostic_advice};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const RECEIPT_PREFIX_LEN: usize = 12;
 const WITNESS_PREVIEW_LEN: usize = 160;
@@ -490,11 +490,22 @@ fn law_honesty_summary(entries: &[LawHonestyEntry]) -> Value {
         let slot = by_proof.entry(entry.proof.as_str()).or_default();
         *slot = slot.saturating_add(1);
     }
-    json!({
+    let not_applied: BTreeSet<&str> = entries
+        .iter()
+        .filter(|entry| entry.enforcement == "declared-only")
+        .map(|entry| entry.law_id.as_str())
+        .collect();
+    let mut summary = json!({
         "total": entries.len(),
         "byEnforcement": by_enforcement,
         "byProof": by_proof,
-    })
+    });
+    if !not_applied.is_empty()
+        && let Some(fields) = summary.as_object_mut()
+    {
+        fields.insert("notApplied".to_owned(), json!(not_applied));
+    }
+    summary
 }
 
 fn feature_summary(report: &Value) -> Option<Value> {
@@ -899,6 +910,15 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
                 counts_line(summary.get("byProof"))
             )
         });
+        let not_applied = summary.get("notApplied").and_then(Value::as_array);
+        let names: Vec<&str> = not_applied
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !names.is_empty() {
+            lines.push(format!("  no save applies: {}", names.join(", ")));
+        }
     }
     if let Some(summary) = &summaries.review.grades {
         let mut line = crate::check_grades::summary_line(summary);

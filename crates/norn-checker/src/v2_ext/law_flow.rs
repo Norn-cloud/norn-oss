@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
+use norn_ir::LinkId;
+use norn_ir::entity_v2::object::ObjectTypeName;
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::LabelSet;
@@ -292,22 +294,46 @@ impl Bindings {
     }
 }
 
+pub type TypesByKind = BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>;
+pub type Stages = Vec<BTreeSet<ObjectTypeName>>;
+pub type Target<'a> = &'a dyn Fn(&ObjectTypeName, &LinkId) -> Option<ObjectTypeName>;
+
+#[must_use]
+pub fn stages(
+    start: &ObjectTypeName,
+    hops: &[LinkId],
+    types: &TypesByKind,
+    target: Target<'_>,
+) -> Option<Stages> {
+    let mut at = BTreeSet::from([start.clone()]);
+    let mut found = Stages::with_capacity(hops.len());
+    for hop in hops {
+        let named = at.iter().map(|from| target(from, hop));
+        let named = named.collect::<Option<BTreeSet<_>>>()?.into_iter();
+        at = named
+            .flat_map(|kind| {
+                let known = types.get(&kind).cloned();
+                known.unwrap_or_else(|| BTreeSet::from([kind]))
+            })
+            .collect();
+        found.push(at.clone());
+    }
+    Some(found)
+}
+
 #[must_use]
 pub fn linked_reads(
     program: &CoreProgram,
-    owner: &str,
-    target: &dyn Fn(&str, &str) -> Option<String>,
-) -> Vec<(ReadPath, Option<String>)> {
+    owner: &ObjectTypeName,
+    types: &TypesByKind,
+    target: Target<'_>,
+) -> Vec<(ReadPath, Option<Stages>)> {
     let linked = program.read_paths().into_iter();
     linked
         .filter(|path| !path.hops.is_empty())
         .map(|path| {
-            let start = Some(owner.to_owned());
-            let end = path
-                .hops
-                .iter()
-                .fold(start, |at, hop| target(&at?, hop.as_str()));
-            (path, end)
+            let reached = stages(owner, &path.hops, types, target);
+            (path, reached)
         })
         .collect()
 }
@@ -316,6 +342,11 @@ pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
     let sources: BTreeSet<_> = array(at(action, "/linkWrites"))
         .iter()
         .filter_map(|write| at(write, "/alias").as_str())
+        .chain(
+            array(at(action, "/ownedRows"))
+                .iter()
+                .filter_map(|rows| at(rows, "/binding").as_str()),
+        )
         .collect();
     let bindings = array(at(action, "/contract/bindings"))
         .iter()

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::entity_v2::object::ObjectTypeName;
 use norn_ir::v2::closure::Watermark;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value;
@@ -95,32 +96,34 @@ pub(super) fn check(
             let aliases: BTreeMap<_, _> = rule
                 .slice
                 .iter()
-                .map(|s| (s.name.as_str(), s.object_type.as_str()))
+                .map(|s| {
+                    (
+                        s.name.as_str(),
+                        ObjectTypeName(s.object_type.as_str().to_owned()),
+                    )
+                })
                 .collect();
-            let mut types: BTreeSet<_> = aliases.values().copied().collect();
+            let mut types: BTreeSet<_> = aliases.values().cloned().collect();
             rule.program.each_op(&mut |op| {
                 let (super::Op::Read { path } | super::Op::Exists { path }) = op else {
                     return;
                 };
-                let Some(mut ty) = aliases.get(path.alias.as_str()).copied() else {
+                let Some(start) = aliases.get(path.alias.as_str()) else {
                     return;
                 };
-                for hop in &path.hops {
-                    let Some(target) = world
-                        .objects
-                        .get(ty)
-                        .and_then(|o| o.get("links"))
-                        .and_then(|links| links.get(hop.as_str()))
-                        .and_then(|link| link.get("target"))
-                        .and_then(Value::as_str)
-                    else {
+                for hops in 1..=path.hops.len() {
+                    let mut path = path.clone();
+                    path.hops.truncate(hops);
+                    let Some(stages) = world.stages(start, &path, &world.types) else {
                         break;
                     };
-                    types.insert(target);
-                    ty = target;
+                    types.extend(stages.into_iter().flatten());
                 }
             });
-            for ty in types.into_iter().filter(|ty| open_types.contains(ty)) {
+            for ty in types.iter().map(ObjectTypeName::as_str) {
+                if !open_types.contains(ty) {
+                    continue;
+                }
                 Site {
                     artifact: &artifact.artifact_id,
                     out,

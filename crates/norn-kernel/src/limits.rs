@@ -15,6 +15,9 @@ pub use norn_ir::limit_profile::{
     ResourceLimitProfile, SliceLimits, TurnBudget, ValueBoundViolation, ValueLimits,
 };
 
+pub const MAX_LIST_EDGES: usize = 10_000;
+pub const MAX_LIST_KEY_BYTES: u64 = 1_048_576;
+
 pub const ENGINE_STAMP_FORMAT: &str = "norn.cell.engine/1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

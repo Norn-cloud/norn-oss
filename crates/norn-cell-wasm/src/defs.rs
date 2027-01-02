@@ -353,6 +353,10 @@ struct NoOverlapWire {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChangeRulesWire {
     object_types: BTreeSet<ObjectTypeName>,
+    #[serde(default)]
+    listed_types: BTreeSet<ObjectTypeName>,
+    #[serde(default)]
+    needs_link: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -442,6 +446,8 @@ pub struct Definitions {
     pub(crate) unsupported_law_types: BTreeSet<ObjectTypeName>,
     pub(crate) has_global_unsupported_law: bool,
     change_ruled: BTreeSet<ObjectTypeName>,
+    listed: BTreeSet<ObjectTypeName>,
+    needs_link: BTreeSet<String>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
     declassify_grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
@@ -495,6 +501,17 @@ impl Definitions {
     }
 
     fn changes_ruled_record(&self, action: &ActionDef) -> bool {
+        let bindings = &action.contract.bindings;
+        let mut named = bindings.iter().map(|binding| &binding.object_type);
+        let mut written = action.writes.iter().map(|write| &write.object_type);
+        if named.any(|held| self.listed.contains(held))
+            || written.any(|held| self.listed.contains(held))
+        {
+            return true;
+        }
+        if self.needs_link.contains(&action.contract.action_id) {
+            return true;
+        }
         action.writes.iter().any(|write| {
             let binding = action
                 .contract
@@ -621,6 +638,8 @@ impl Definitions {
             unsupported_law_types: BTreeSet::new(),
             has_global_unsupported_law: false,
             change_ruled: BTreeSet::new(),
+            listed: BTreeSet::new(),
+            needs_link: BTreeSet::new(),
             catalog,
             declassify: BTreeMap::new(),
             declassify_grants: wire.declassify.grants,
@@ -657,7 +676,11 @@ impl Definitions {
                 DefinitionWire::NoOverlap(no_overlap) => {
                     defs.unsupported_law_types.insert(no_overlap.object_type);
                 }
-                DefinitionWire::ChangeRules(ruled) => defs.change_ruled.extend(ruled.object_types),
+                DefinitionWire::ChangeRules(ruled) => {
+                    defs.change_ruled.extend(ruled.object_types);
+                    defs.listed.extend(ruled.listed_types);
+                    defs.needs_link.extend(ruled.needs_link);
+                }
                 DefinitionWire::Other => {}
             }
         }

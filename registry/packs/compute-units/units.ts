@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-import { Agent, Resource, EconomicEvent, Hold, Commitment } from "../rea/rea.ts"
+import { Agent, HoldableResource, Resource, EconomicEvent, Hold, Commitment } from "../rea/rea.ts"
 
 export const ComputeUnitDefinition = Norn.type({
   name: "units.compute.UnitDefinition",
@@ -197,7 +197,7 @@ export const TokenPool = Norn.type({
   dependencies: [{ artifactId: "units.compute.UnitDefinition.entity", version: "0.1.0", kind: "entity" }],
   description:
     "Conserved stock of metered AI tokens (implements core.Resource, ISO 15944-4 REA). Semi-additive across pools at one instant, never summed across time.",
-  implements: [Resource],
+  implements: [HoldableResource],
   properties: Schema.Struct({
     id: Schema.String,
     resource_code: Norn.ref<Schema.String>("core.code"),
@@ -470,7 +470,7 @@ export const QuotaHold = Norn.type({
     status: "open",
   },
   links: [
-    { id: "resource", description: "Compute resource or token pool locked by this hold.", target: TokenPool, cardinality: { to: "one", from: "many", required: true } },
+    { id: "resource", description: "Compute resource or token pool locked by this hold.", target: TokenPool, inverse: "holds", cardinality: { to: "one", from: "many", required: true } },
     { id: "holder", description: "Agent or workload holding the quota reservation.", target: ComputeAgent, cardinality: { to: "one", from: "many", required: true } },
     { id: "secures", description: "Optional capacity commitment secured by this hold.", target: "core.Commitment", cardinality: { to: "one", from: "many" } },
   ],

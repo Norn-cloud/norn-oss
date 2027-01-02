@@ -63,6 +63,41 @@ impl<'a> TypeCatalog<'a> {
         )
     }
 
+    pub(crate) fn interface_holders(
+        &self,
+        interface: &InterfaceName,
+    ) -> Result<&[ObjectTypeName], InterfaceName> {
+        let holders = self
+            .work
+            .interface_holders
+            .get_or_init(|| self.derive_interface_holders())
+            .as_ref()
+            .map_err(Clone::clone)?;
+        holders
+            .get(interface.as_str())
+            .map(Vec::as_slice)
+            .ok_or_else(|| interface.clone())
+    }
+
+    fn derive_interface_holders(
+        &self,
+    ) -> Result<BTreeMap<String, Vec<ObjectTypeName>>, InterfaceName> {
+        let mut holders = BTreeMap::<String, Vec<ObjectTypeName>>::new();
+        for def in self.types.values() {
+            let above = match &def.extends {
+                Some(parent) => self.required_interfaces(parent)?,
+                None => Vec::new(),
+            };
+            for interface in self.required_interfaces(&def.name)? {
+                if !above.iter().any(|held| held.name == interface.name) {
+                    let held = holders.entry(interface.name.as_str().to_owned());
+                    held.or_default().push(def.name.clone());
+                }
+            }
+        }
+        Ok(holders)
+    }
+
     pub(crate) fn restricts_consumption(&self, object_type: &ObjectTypeName) -> bool {
         let lookup = |name: &InterfaceName| self.interfaces.get(name.as_str()).copied();
         self.ancestry(object_type).into_iter().any(|def| {
