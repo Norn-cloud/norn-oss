@@ -22,8 +22,8 @@ pub const ADVANCE_PATH: &str = "/v1/cell/clock:advance";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[doc = "`pub struct ClockAdvance`"]
 pub struct ClockAdvance {
-    #[doc = "`pub to_ms: u64`"]
-    pub to_ms: u64,
+    #[doc = "`pub to_ms: Option<u64>`"]
+    pub to_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -108,7 +108,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         let moved = with_actor(Some(actor), || {
             self.with_definitions(|host, _clock| {
                 let preview = PreviewExecution::admit(host, &actor.user_id)?;
-                crate::actions::timers::run_until(&preview, asked.to_ms)
+                match asked.to_ms {
+                    Some(to) => crate::actions::timers::run_until(&preview, to),
+                    None => crate::actions::timers::standing(&preview),
+                }
             })
         });
         self.follow_store()?;
@@ -142,7 +145,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 }
 
-#[utoipa::path(post, path = "/v1/cell/clock:advance", operation_id = "advance_fork_clock", params(ScopeQuery), request_body = ClockAdvance, responses((status = 200, description = "The fork's time now. Repeat the same request until done is true.", body = ClockAdvanced), (status = 400, description = "The request was refused as invalid.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: this cell is not a fork, or the fork's time cannot move there.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (retryable): the main cell cannot confirm access right now.", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell/clock:advance", operation_id = "advance_fork_clock", params(ScopeQuery), request_body = ClockAdvance, responses((status = 200, description = "The fork's time now. Repeat the same request until done is true. Without toMs nothing moves.", body = ClockAdvanced), (status = 400, description = "The request was refused as invalid.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: this cell is not a fork, or the fork's time cannot move there.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (retryable): the main cell cannot confirm access right now.", body = Refusal)))]
 pub(crate) fn advance_route<E: SqlEngine>(
     runtime: &CellRuntime<E>,
     scope: &ScopeQuery,

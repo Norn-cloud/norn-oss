@@ -1,0 +1,207 @@
+const LOSE_AUTHORS: Bool;
+const FORGET_RESULT: Bool;
+const OLDER_BASE: Bool;
+const OVERWRITE_MAIN: Bool;
+const TOUCHED: Bool;
+const OLD_FREEZES: Bool;
+
+struct State {
+    main_version: Int,
+    old_base: Int,
+    new_base: Int,
+    main_changed_same: Bool,
+    new_touched: Bool,
+    old_held: Bool,
+    installs: Int,
+    answered: Int,
+    authors_kept: Bool,
+    wrong: Bool,
+    approved_by_author: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            main_version: 1,
+            old_base: 1,
+            new_base: 0,
+            main_changed_same: false,
+            new_touched: false,
+            old_held: false,
+            installs: 0,
+            answered: 0,
+            authors_kept: true,
+            wrong: false,
+            approved_by_author: false,
+        }
+    }
+
+    action main_changes(self) -> State {
+        require self.main_version < 3 && self.new_base == 0;
+        Self {
+            ..self,
+            main_version: self.main_version + 1,
+        }
+    }
+
+    action main_changes_the_same(self) -> State {
+        require self.main_version < 3 && self.new_base == 0;
+        Self {
+            ..self,
+            main_version: self.main_version + 1,
+            main_changed_same: true,
+        }
+    }
+
+    action make_new_fork(self) -> State {
+        require self.new_base == 0;
+        Self {
+            ..self,
+            new_base: self.main_version,
+        }
+    }
+
+    action make_fork_before_the_old_one(self) -> State {
+        require OLDER_BASE && self.new_base == 0;
+        Self {
+            ..self,
+            new_base: 1,
+            old_base: 2,
+        }
+    }
+
+    action change_new_fork(self) -> State {
+        require self.new_base > 0 && self.installs == 0 && !self.new_touched;
+        Self {
+            ..self,
+            new_touched: true,
+        }
+    }
+
+    action rebase(self) -> State {
+        require self.new_base > 0 && self.installs < 2;
+        require self.installs == 0 || FORGET_RESULT;
+        require !self.new_touched || TOUCHED;
+        require self.old_base <= self.new_base || OLDER_BASE;
+        require !self.main_changed_same || OVERWRITE_MAIN;
+        Self {
+            ..self,
+            installs: self.installs + 1,
+            authors_kept: !LOSE_AUTHORS,
+            old_held: self.old_held || OLD_FREEZES,
+            wrong:
+                self.wrong
+                || self.new_touched
+                || self.old_base > self.new_base
+                || self.main_changed_same,
+        }
+    }
+
+    action answer_again(self) -> State {
+        require self.installs > 0 && self.answered < 2;
+        Self {
+            ..self,
+            answered: self.answered + 1,
+        }
+    }
+
+    action author_approves(self) -> State {
+        require self.installs > 0 && !self.authors_kept && !self.approved_by_author;
+        Self {
+            ..self,
+            approved_by_author: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.main_changes(),
+            self.main_changes_the_same(),
+            self.make_new_fork(),
+            self.make_fork_before_the_old_one(),
+            self.change_new_fork(),
+            self.rebase(),
+            self.answer_again(),
+            self.author_approves(),
+        }
+    }
+
+    fn moves_once(self) -> Bool {
+        self.installs <= 1
+    }
+
+    fn only_onto_an_untouched_newer_main(self) -> Bool {
+        !self.wrong
+    }
+
+    fn no_author_approves_their_own(self) -> Bool {
+        !self.approved_by_author
+    }
+
+    fn the_old_fork_stays_open(self) -> Bool {
+        !self.old_held
+    }
+
+    fn moves() -> Temporal {
+        possibly(fn(s: State) { s.installs == 1 && s.main_version == 3 })
+    }
+}
+
+model fork_rebase {
+    const LOSE_AUTHORS = false;
+    const FORGET_RESULT = false;
+    const OLDER_BASE = false;
+    const OVERWRITE_MAIN = false;
+    const TOUCHED = false;
+    const OLD_FREEZES = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::moves_once,
+        State::only_onto_an_untouched_newer_main,
+        State::no_author_approves_their_own,
+        State::the_old_fork_stays_open,
+    ];
+    deadlock = false;
+}
+
+model rebase_paths {
+    ..fork_rebase;
+    properties = [State::moves];
+}
+
+model authors_lost {
+    ..fork_rebase;
+    const LOSE_AUTHORS = true;
+    expect = invariant(State::no_author_approves_their_own);
+}
+
+model result_not_stored {
+    ..fork_rebase;
+    const FORGET_RESULT = true;
+    expect = invariant(State::moves_once);
+}
+
+model older_base {
+    ..fork_rebase;
+    const OLDER_BASE = true;
+    expect = invariant(State::only_onto_an_untouched_newer_main);
+}
+
+model main_overwritten {
+    ..fork_rebase;
+    const OVERWRITE_MAIN = true;
+    expect = invariant(State::only_onto_an_untouched_newer_main);
+}
+
+model fork_already_changed {
+    ..fork_rebase;
+    const TOUCHED = true;
+    expect = invariant(State::only_onto_an_untouched_newer_main);
+}
+
+model old_fork_held {
+    ..fork_rebase;
+    const OLD_FREEZES = true;
+    expect = invariant(State::the_old_fork_stays_open);
+}

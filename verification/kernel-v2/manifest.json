@@ -186,7 +186,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "b4381e77b124c0df50394671fe7be71bccb05838d7be3dab3975b2559e460f9a",
+      "crates/norn-cell-rivet/src/actor.rs": "8c6422926ab80187f48c1a07b95c55bf42c023a5d878fd0abf1f16b69b7b951b",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -199,19 +199,19 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "ab7f537f230947949ff8210a5c9a446c9a0498444319e65c47aa66ba900c6290",
-      "formal/spock/validate_traces.mjs": "388ffcb86567b5905eee59ba0fa7c690fc1071778777969e3468ca4778044ee6"
+      "formal/spock/validate_traces.mjs": "d4c57cd8ee4a3bf1579f97839e52e2beca98f85c13934ad776c09d3e20ab5f26"
     }
   },
   "timerRetryCorrespondence": {
     "scope": "Three unheld action timers start due at zero. run_due selects two by eligible time and timer ID, with one extra row to detect overflow. Overflow wakes immediately, otherwise the earliest pending time wins. A failed action backs off from 5 to 60 seconds. A removed declaration consumes the timer with a refusal. Successful expiry consumes the timer with the action outcome.",
     "sha256": {
       "crates/norn-kernel/src/timer_schedule.rs": "b3ac5eda831487f0c3577463f71998e9cc15e239afbfaa2c554a407aed8bac2a",
-      "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
+      "crates/norn-cell/src/due_retry.rs": "e8b5b4c0e30daaca5ecf5bd2c37f25fa4434b8f94780913eb871527cce5d2511",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "7a88e1c672bdb016cfdbb650209285ceac8d3fb90c4de082edd8c8377edd423c",
       "crates/norn-cell-rivet/src/alarm.rs": "56503ab24137e9cab92e4eda4943fce5695b5a9f2a2fd32b6699bf1d62857b94",
-      "crates/norn-api/src/actions/timers.rs": "c43f929068ca62ca541d42860ce0826074a97f2d0037d8833b10e59d19ae36b6",
-      "crates/norn-cell/src/host/helpers.rs": "c3b05d16b3e61ced273292b546aa7ff0c2e8bf7b67256eb54bc71b6a2b803e49",
+      "crates/norn-api/src/actions/timers.rs": "eb500406a1c5dcd59a3ec499c30732fb88dfa16691338cac694c780f308b4c74",
+      "crates/norn-cell/src/host/helpers.rs": "57a2d41c0d1e740c4daa7054b136f2d026ea7dc331a157dd58be00784380f2be",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0",
       "formal/spock/timer_guard.spock": "4311ca7e06e16cebfe06d0aad6106aef0b0396816f85ccd6fca1a979178cb75f"
     },

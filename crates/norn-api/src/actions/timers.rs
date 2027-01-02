@@ -510,6 +510,20 @@ fn timed_action(pending: &norn_cell::PendingTimer) -> &str {
         .unwrap_or("unknown")
 }
 
+pub(crate) fn standing<E: SqlEngine>(preview: &PreviewExecution<'_, E>) -> Result<Moved, Refusal> {
+    let cell = preview.host().cell()?;
+    let told = |error: &norn_cell::CellError| crate::fork_clock::told(error);
+    let (now, done) = cell.owner().clock().map_err(|error| told(&error))?;
+    let next = cell.owner().next_timer_after(now);
+    Ok(Moved {
+        now,
+        done,
+        ran: 0,
+        passed: Vec::new(),
+        next: next.map_err(|error| told(&error))?,
+    })
+}
+
 pub(crate) fn run_until<E: SqlEngine>(
     preview: &PreviewExecution<'_, E>,
     to: u64,

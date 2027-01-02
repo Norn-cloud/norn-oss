@@ -90,6 +90,10 @@ fn reaches(timed: Timed) -> Result<(), Failure> {
         assert_eq!(status, 403, "{role}: {told}");
     }
     assert_eq!(through(&main, &fork, "member+clerk", &order).0, 200);
+    let look = asked("POST", "/v1/cell/clock:advance", "", &json!({}));
+    let (status, told) = through(&main, &fork, "admin+clerk+auditor", &look);
+    let found = (status, &told["nowMs"], &told["done"]);
+    assert_eq!(found, (200, &json!(start), &json!(true)), "{told}");
     let owner = "admin+clerk+auditor";
     let runs = timed == Timed::Runs;
     let steps = [

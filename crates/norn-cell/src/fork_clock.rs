@@ -33,7 +33,10 @@ fn write<E: SqlEngine>(engine: &E, kept: Kept) -> Result<(), CellError> {
     keep(engine, (CLOCK, &kept), (None, Decision::Pending))
 }
 
-fn forget_tried<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
+fn forget_tried<E: SqlEngine>(engine: &E, open: Option<u64>, to: u64) -> Result<(), CellError> {
+    if !tries_again(open, to) {
+        return Ok(());
+    }
     engine.execute(
         &format!(r#"DELETE FROM "{META}" WHERE "key" GLOB ?1"#),
         params![format!("{TRIED}*")],
@@ -41,10 +44,13 @@ fn forget_tried<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn untried_timer(&self, from: u64, until: u64) -> Result<Option<PendingTimer>, CellError> {
+    fn untried_timer(
+        &self,
+        now: u64,
+        (from, until): (u64, u64),
+    ) -> Result<Option<(PendingTimer, u64)>, CellError> {
         self.check_live()?;
-        self.conn
-            .query_optional(
+        let next = self.conn.query_optional(
                 &format!(
                     r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "{TIMER}" AS t INDEXED BY "_norn_timer/due" JOIN "{ACTION_TIMER}" AS a ON a."timer_id"=t."timer_id" AND a."incarnation"=t."commit_seq" WHERE t."due">=?1 AND t."due"<=?2 AND NOT EXISTS (SELECT 1 FROM "{META}" AS m WHERE m."key"=?3||t."commit_seq"||'/'||t."timer_id") ORDER BY t."due",t."timer_id" LIMIT 1"#
                 ),
@@ -56,7 +62,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     TRIED
                 ],
                 crate::due_retry::pending_timer,
-            )
+            )?;
+        Ok(next.map(|next| {
+            let at = reached(now, next.timer.due);
+            (next, at)
+        }))
     }
 }
 
@@ -95,6 +105,12 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(now)
     }
 
+    #[doc = "`pub fn clock(&self) -> Result<(u64, bool), CellError>`\n\n# Errors\n\n`Result<(u64, bool), CellError>`"]
+    pub fn clock(&self) -> Result<(u64, bool), CellError> {
+        let kept = self.kept_clock()?;
+        Ok((kept.now, kept.target.is_none()))
+    }
+
     #[doc = "`pub fn aim_clock(&self, to: u64) -> Result<u64, CellError>`\n\n# Errors\n\n`Result<u64, CellError>`"]
     pub fn aim_clock(&self, to: u64) -> Result<u64, CellError> {
         self.match_action_timers()?;
@@ -108,9 +124,7 @@ impl<E: SqlEngine> HostStore<E> {
                 Aim::Open => return refused(CLOCK_OPEN),
                 Aim::TooFar => return refused(CLOCK_LIMIT),
             };
-            if tries_again(kept.target, to) {
-                forget_tried(&self.conn)?;
-            }
+            forget_tried(&self.conn, kept.target, to)?;
             write(&self.conn, Kept { target, ..kept })?;
             Ok(kept.now)
         })
@@ -119,18 +133,14 @@ impl<E: SqlEngine> HostStore<E> {
     #[doc = "`pub fn next_untried_timer(&self, until: u64) -> Result<Option<(PendingTimer, u64)>, CellError>`\n\n# Errors\n\n`Result<Option<(PendingTimer, u64)>, CellError>`"]
     pub fn next_untried_timer(&self, until: u64) -> Result<Option<(PendingTimer, u64)>, CellError> {
         let now = self.kept_clock()?.now;
-        Ok(self.read().untried_timer(0, until)?.map(|next| {
-            let at = reached(now, next.timer.due);
-            (next, at)
-        }))
+        self.read().untried_timer(now, (0, until))
     }
 
     #[doc = "`pub fn next_timer_after(&self, now: u64) -> Result<Option<u64>, CellError>`\n\n# Errors\n\n`Result<Option<u64>, CellError>`"]
     pub fn next_timer_after(&self, now: u64) -> Result<Option<u64>, CellError> {
-        Ok(self
-            .read()
-            .untried_timer(now.saturating_add(1), u64::MAX)?
-            .map(|next| next.timer.due))
+        let later = (now.saturating_add(1), u64::MAX);
+        let next = self.read().untried_timer(now, later)?;
+        Ok(next.map(|(_, at)| at))
     }
 
     #[doc = "`pub fn pass_timer(&self, tried: &PendingTimer, at: u64) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
@@ -154,11 +164,12 @@ impl<E: SqlEngine> HostStore<E> {
         self.write_tx(|| {
             let kept = self.kept_clock()?;
             let target = kept.target.unwrap_or(kept.now);
-            if self.read().untried_timer(0, target)?.is_some() && kept.target.is_some() {
+            let waiting = self.read().untried_timer(kept.now, (0, target))?;
+            if waiting.is_some() && kept.target.is_some() {
                 return Err(CellError::ComputeRefused(CLOCK_OPEN));
             }
             let now = reached(kept.now, target);
-            forget_tried(&self.conn)?;
+            forget_tried(&self.conn, None, now)?;
             write(
                 &self.conn,
                 Kept {
