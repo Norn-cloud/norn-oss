@@ -300,9 +300,12 @@ const erasesMany = (d: Desk, told: Told) => Effect.gen(function* () {
 })
 
 const allStand = (d: Desk, word: string) =>
-  until(`everyone to be ${word}`, Effect.map(
+  until(`everyone to be ${word}`, Effect.flatMap(
     Effect.forEach(CROWD, id => stands(d, id), { concurrency: 8 }),
-    all => all.every(one => one.state === word),
+    all => {
+      const other = all.find(one => one.state !== word)
+      return other ? Effect.fail(refused(JSON.stringify(other))) : Effect.succeed(true)
+    },
   ), 90).pipe(Effect.andThen(d.ok(`all ${CROWD.length} others are ${word} too`, true)))
 
 function asksToErase(d: Desk, told: Told): Effect.Effect<void, AppError> {
@@ -403,6 +406,7 @@ function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effe
     const ended: Ended = { bao, before, told }
     yield* wakes(8)
     const first = yield* ends(d, ended, "destroyed")
+    yield* allStand(d, "destroyed")
     yield* wakes(10)
     yield* ends(d, ended, "erased")
     yield* allStand(d, "erased")

@@ -241,7 +241,7 @@ fn erases_after(days: u64) -> Result<(), Failure> {
     );
     assert_eq!(
         (status, part(&told, "/code")),
-        (403, &json!("personal.not_here")),
+        (403, &json!("fork.not_permitted")),
         "{told}"
     );
 
