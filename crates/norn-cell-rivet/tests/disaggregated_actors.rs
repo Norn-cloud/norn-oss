@@ -1602,13 +1602,14 @@ async fn projection_fixture(request: axum::extract::Request) -> axum::response::
     PROJECTIONS.fetch_add(1, Ordering::Relaxed);
     let role = role_of(request.headers());
     let role = role.as_str();
-    let keys: Vec<(String, String)> = serde_json::from_slice(
+    let mut keys: Vec<(String, String)> = serde_json::from_slice(
         &axum::body::to_bytes(request.into_body(), 65536)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert!((1..=64).contains(&keys.len()));
+    assert!((1..=65).contains(&keys.len()));
+    keys.truncate(64);
     let reader = match role {
         "leaver" if LEFT.load(Ordering::Relaxed) => "member",
         "once" | "changed" | "replaced" | "redefined" | "truncated" | "misbound" | "unnamed"

@@ -547,7 +547,7 @@ impl CellActor {
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
-        let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
+        let limit = crate::access::most_body_bytes(&method, &raw_path);
         let reserve = req.body().len().max(1).min(limit);
         let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
             return overloaded_response("runner ingress byte budget saturated").into();

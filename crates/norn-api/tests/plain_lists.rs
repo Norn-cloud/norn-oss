@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use hegel::generators as gs;
 use norn_api::object_query::ObjectQueryParams;
-use norn_api::object_routes::QueryBounds;
+use norn_api::object_routes::{QueryBounds, SCAN_BATCH};
 use norn_api::policy::LocalActor;
 use norn_api::privacy::disclosure::noting_marked_records;
-use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks};
+use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_api::scope::ScopeQuery;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, StoreOptions};
@@ -22,6 +22,7 @@ use crate::kept_reports::{
 use crate::opened_reports::ITEM;
 
 const PAGES: usize = 64;
+const NAMED: usize = SCAN_BATCH + 40;
 const PLAIN: [&str; 4] = ["grade", "label", "note", "state"];
 const TOO_LARGE: &str = "object.scan_bound_exceeded";
 const SEEN: Item = Item {
@@ -82,6 +83,7 @@ struct Paging {
     window: NonZeroUsize,
     set_aside: usize,
     turns: Vec<bool>,
+    picks: Vec<usize>,
 }
 
 fn scan() -> QueryBounds {
@@ -209,6 +211,49 @@ impl Shelf {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn named_records_tell_what_single_reads_tell(&self, picks: &[usize]) -> Result<(), Failure> {
+        let scope: ScopeQuery =
+            serde_json::from_value(json!({"orgId": "org_demo", "environmentId": "dev"}))?;
+        let ids = (2..12).map(id_at).chain([String::from("base")]);
+        let keys = ids
+            .flat_map(|id| [ITEM, TOOL, "shelf.Unknown"].map(|kind| (kind.to_owned(), id.clone())))
+            .collect::<Vec<_>>();
+        let keys = picks
+            .iter()
+            .filter_map(|pick| keys.get(pick.checked_rem(keys.len())?))
+            .chain(keys.iter().cycle().take(NAMED))
+            .collect::<Vec<_>>();
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            query: "orgId=org_demo&environmentId=dev".to_owned(),
+            body: serde_json::to_string(&keys)?,
+            ..HttpRequest::default()
+        };
+        for role in ROLES {
+            let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]).attested();
+            let (told, noted) =
+                noting_marked_records(|| self.runtime.project_batch(&request, Some(&actor)));
+            let told = told.map_err(|refusal| refusal.explanation)?;
+            let told: Value = serde_json::from_str(&told.body)?;
+            let (single, each_noted) = noting_marked_records(|| {
+                let read = |(kind, id): &&(String, String)| match self.runtime.get_object(
+                    &scope,
+                    Some(&actor),
+                    kind,
+                    id,
+                ) {
+                    Ok(row) => serde_json::to_value(&*row).map_err(Failure::from),
+                    Err(refusal) if matches!(refusal.status, 403 | 404) => Ok(Value::Null),
+                    Err(refusal) => Err(refusal.code.into()),
+                };
+                keys.iter().map(read).collect::<Result<Vec<_>, _>>()
+            });
+            assert_eq!(told.pointer("/1"), Some(&Value::Array(single?)), "{role}");
+            assert_eq!(noted, each_noted, "{role}");
         }
         Ok(())
     }
@@ -476,6 +521,7 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
     store(&path, &items, tools)?;
     let shelf = Shelf::open(&path)?;
     shelf.same_as_the_scan(tools, paging)?;
+    shelf.named_records_tell_what_single_reads_tell(&paging.picks)?;
     fill(&shelf.runtime)?;
     shelf.same_as_the_scan(tools, paging)?;
     shelf.same_as_the_scan(tools, &narrow(paging))?;
@@ -555,6 +601,7 @@ fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
         window: NonZeroUsize::MIN.saturating_add(tc.draw(crate::ints(0_usize, 4))),
         set_aside: tc.draw(crate::ints(0_usize, 9)),
         turns: tc.draw(gs::vecs(gs::booleans()).min_size(1).max_size(4)),
+        picks: tc.draw(gs::vecs(crate::ints(0_usize, 32)).max_size(24)),
     };
     let checked = check(&items, tools, &paging).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{tools:?} {paging:?} {items:?}");
@@ -592,6 +639,7 @@ fn a_value_no_longer_declared_is_listed_last(tc: hegel::TestCase) {
         window: NonZeroUsize::MIN,
         set_aside: 0,
         turns: vec![true, false],
+        picks: Vec::new(),
     };
     let checked = || -> Result<(), Failure> {
         let directory = tempfile::tempdir()?;

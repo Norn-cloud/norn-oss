@@ -10,7 +10,7 @@ use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
 use norn_api::runtime::{
     CellRuntime, DEFAULT_LOCAL_CLOCK_MS, DISCLOSURE_AUTHORITY_HEADER, HttpRequest, HttpResponse,
-    LocalCellPacks,
+    LocalCellPacks, MAX_PROJECTION_KEYS,
 };
 use norn_api::scope::CellScope;
 use norn_cell::engine::{
@@ -401,7 +401,8 @@ fn search_batch_matches_governed_reads_and_rejects_invalid_requests() -> Test {
         403
     );
     assert_eq!(project(&verified, DEMO_QUERY, "[]").status, 400);
-    let many = serde_json::to_string([("treasury.Vault", "v1"); 65].as_slice())?;
+    let many = vec![("treasury.Vault", "v1"); MAX_PROJECTION_KEYS.saturating_add(1)];
+    let many = serde_json::to_string(&many)?;
     assert_eq!(project(&verified, DEMO_QUERY, &many).status, 400);
     Ok(())
 }

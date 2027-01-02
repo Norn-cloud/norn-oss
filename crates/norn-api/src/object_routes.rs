@@ -5,10 +5,12 @@ pub mod activity;
 mod best_page;
 mod indexed_grid;
 pub mod lineage;
+mod named_rows;
 mod plain_page;
 mod snapshot;
 
 use best_page::BestPage;
+pub(crate) use named_rows::get_named_rows;
 pub(crate) use snapshot::{StoreState, Version, locked, locked_store, version_of};
 
 use crate::{
