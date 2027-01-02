@@ -387,3 +387,116 @@ fn a_resubmitted_call_has_the_same_input_and_any_ids_it_recorded() -> TestResult
     });
     Ok(())
 }
+
+fn pick_with_clearance(pack: &SharedV2Pack, clearance: &[&str], qty: i64) -> Preflight {
+    let principal = Principal {
+        subject: "sam".to_owned(),
+        kind: "user".to_owned(),
+        roles: vec!["picker".to_owned()],
+        clearance: clearance
+            .iter()
+            .map(|id| norn_ir::MarkingId((*id).to_owned()))
+            .collect(),
+    };
+    let snapshot = Snapshot {
+        principal: principal.clone(),
+        rows: vec![Row {
+            object_type: ObjectTypeName("stock.Bin".to_owned()),
+            key: "b1".to_owned(),
+            version: 1,
+            values: Some(BTreeMap::from([
+                ("on_hand".to_owned(), 10_i64.into()),
+                ("reserved".to_owned(), 0_i64.into()),
+                ("blocked".to_owned(), false.into()),
+            ])),
+            markings: ["", "on_hand", "reserved", "blocked"]
+                .map(|property| (property.to_owned(), BTreeSet::new()))
+                .into(),
+        }],
+        consumed: BTreeSet::new(),
+        now_ms: 10,
+        scope_key: String::new(),
+        version: 0,
+        unpredictable: false,
+    };
+    let ctx = Ctx {
+        defs: &pack.defs,
+        host: &snapshot.host(),
+        principal: &principal,
+        consumed: &snapshot.consumed,
+        now_ms: 10,
+        authz: &Allow,
+        withheld: &|_| false,
+    };
+    decide(
+        &ctx,
+        &ActionMsg {
+            action_id: "stock.pick".to_owned(),
+            ids: BTreeMap::from([("bin".to_owned(), "b1".to_owned())]),
+            input: BTreeMap::from([("qty".to_owned(), qty.into())]),
+            idempotency_key: format!("pick-marked-{qty}"),
+        },
+    )
+    .preflight
+}
+
+#[test]
+fn the_browser_pack_carries_object_and_interface_markings() -> TestResult {
+    const SETS: [&[&str]; 4] = [
+        &[],
+        &["stock.place_secret"],
+        &["stock.bin_secret"],
+        &["stock.place_secret", "stock.bin_secret"],
+    ];
+    let mut docs = documents(false)?;
+    for doc in &mut docs {
+        if doc.pointer("/payload/interface/name") == Some(&json!("inventory.Place")) {
+            doc.pointer_mut("/payload/interface")
+                .and_then(Value::as_object_mut)
+                .ok_or("place")?
+                .insert("markings".to_owned(), json!(["stock.place_secret"]));
+        }
+        if doc.pointer("/payload/objectType/name") == Some(&json!("stock.Bin")) {
+            doc.pointer_mut("/payload")
+                .and_then(Value::as_object_mut)
+                .ok_or("bin payload")?
+                .insert(
+                    "markings".to_owned(),
+                    json!([
+                        { "id": "stock.place_secret", "label": "stock.place_secret", "severity": "low", "category": "privacy", "mask": { "kind": "redacted" } },
+                        { "id": "stock.bin_secret", "label": "stock.bin_secret", "severity": "low", "category": "privacy", "mask": { "kind": "redacted" } }
+                    ]),
+                );
+            doc.pointer_mut("/payload/objectType")
+                .and_then(Value::as_object_mut)
+                .ok_or("bin objectType")?
+                .insert("markings".to_owned(), json!(["stock.bin_secret"]));
+        }
+    }
+    let served = pack(&docs)?;
+    norn_testkit::finite::check_oracle(0_usize..SETS.len(), |idx| -> TestResult {
+        let held = *SETS.get(idx).ok_or("set")?;
+        let preflight = pick_with_clearance(&served, held, 2);
+        let cleared = held.contains(&"stock.place_secret") && held.contains(&"stock.bin_secret");
+        assert_eq!(preflight.can_run, cleared, "{held:?}");
+        if !cleared {
+            assert_eq!(
+                preflight.refusal.as_ref().map(|r| r.code.as_str()),
+                Some("ifc.uncleared")
+            );
+        }
+        Ok(())
+    })?;
+    let mut broken = docs;
+    if let Some(doc) = broken
+        .iter_mut()
+        .find(|doc| doc.pointer("/payload/objectType/name") == Some(&json!("stock.Bin")))
+    {
+        doc.pointer_mut("/payload")
+            .and_then(Value::as_object_mut)
+            .ok_or("broken payload")?
+            .insert("objectType".to_owned(), json!(42));
+    }
+    assert!(pack(&broken).is_err());
+    Ok(())
+}

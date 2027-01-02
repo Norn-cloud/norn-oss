@@ -132,19 +132,22 @@ fn visible(defs: &Definitions, row: &Row, clearance: &LabelSet) -> Option<QueryR
         .values
         .as_ref()
         .filter(|_| row_is_cleared(defs, row, clearance))?;
+    let declared_by_field: Vec<Vec<MarkingId>> = values
+        .keys()
+        .map(|name| defs.field_markings(&row.object_type, name))
+        .collect();
     let fields: Vec<_> = values
         .iter()
-        .map(|(name, value)| {
-            let property = (row.object_type.clone(), name.clone());
-            let declared = defs.properties.get(&property).into_iter().flatten();
-            RowField {
-                key: name,
-                value,
-                markings: row.markings.get(name).map(|marked| {
-                    let marked = marked.iter().map(String::as_str);
-                    marked.chain(declared.map(MarkingId::as_str)).collect()
-                }),
-            }
+        .zip(&declared_by_field)
+        .map(|((name, value), declared)| RowField {
+            key: name,
+            value,
+            markings: row.markings.get(name).map(|marked| {
+                let marked = marked.iter().map(String::as_str);
+                marked
+                    .chain(declared.iter().map(MarkingId::as_str))
+                    .collect()
+            }),
         })
         .collect();
     let permits = |id: &&str| {
@@ -155,8 +158,7 @@ fn visible(defs: &Definitions, row: &Row, clearance: &LabelSet) -> Option<QueryR
         .into_iter()
         .map(|(name, value)| {
             let shown = defs
-                .types
-                .get(&(row.object_type.clone(), name.clone()))
+                .field_type(&row.object_type, name)
                 .map_or_else(|| value.clone(), |ty| wire_typed(ty, value));
             (name.clone(), shown)
         })
@@ -170,13 +172,15 @@ fn visible(defs: &Definitions, row: &Row, clearance: &LabelSet) -> Option<QueryR
 }
 
 fn row_is_cleared(defs: &Definitions, row: &Row, clearance: &LabelSet) -> bool {
-    row.markings.get("").is_some_and(|marked| {
-        markings_flow(
-            &defs.catalog,
-            marked.iter().cloned().map(MarkingId),
-            clearance,
-        )
-    })
+    let declared = defs.object_markings(&row.object_type);
+    markings_flow(&defs.catalog, declared, clearance)
+        && row.markings.get("").is_some_and(|marked| {
+            markings_flow(
+                &defs.catalog,
+                marked.iter().cloned().map(MarkingId),
+                clearance,
+            )
+        })
 }
 
 pub(crate) fn apply_overlay(
@@ -189,12 +193,20 @@ pub(crate) fn apply_overlay(
         return;
     };
     for patch in patches {
+        let declared_object = defs.object_markings(&patch.object_type);
+        if !markings_flow(&defs.catalog, declared_object.clone(), &clearance_label) {
+            continue;
+        }
         let fact_key = FactKey {
             object_type: patch.object_type.clone(),
             key: patch.key.clone(),
         };
         let patch_type = patch.object_type.clone();
         let patch_key = patch.key;
+        let object_marks: BTreeSet<String> = declared_object
+            .into_iter()
+            .map(|marking| marking.0)
+            .collect();
         let Some(row) = host.entry_mut_cow(
             fact_key,
             |existing| row_is_cleared(defs, existing, &clearance_label),
@@ -203,7 +215,7 @@ pub(crate) fn apply_overlay(
                 key: patch_key,
                 version: 1,
                 values: None,
-                markings: BTreeMap::from([(String::new(), BTreeSet::new())]),
+                markings: BTreeMap::from([(String::new(), object_marks)]),
             },
         ) else {
             continue;
@@ -212,8 +224,16 @@ pub(crate) fn apply_overlay(
             if name.is_empty() {
                 continue;
             }
+            let declared_ids = defs.field_markings(&patch.object_type, &name);
+            if !markings_flow(
+                &defs.catalog,
+                declared_ids.iter().cloned(),
+                &clearance_label,
+            ) {
+                continue;
+            }
             let had_value = row.values.as_ref().is_some_and(|v| v.contains_key(&name));
-            if let Some(existing_markings) = row.markings.get(&name) {
+            if let Some(existing_markings) = row.markings.get_mut(&name) {
                 if !markings_flow(
                     &defs.catalog,
                     existing_markings.iter().cloned().map(MarkingId),
@@ -221,21 +241,13 @@ pub(crate) fn apply_overlay(
                 ) {
                     continue;
                 }
+                existing_markings.extend(declared_ids.into_iter().map(|marking| marking.0));
             } else {
-                let key = (patch.object_type.clone(), name.clone());
-                if had_value || !defs.types.contains_key(&key) {
+                if had_value || defs.field_type(&patch.object_type, &name).is_none() {
                     continue;
                 }
-                let declared = defs.properties.get(&key).map_or_else(BTreeSet::new, |ids| {
-                    ids.iter().map(|marking| marking.0.clone()).collect()
-                });
-                if !markings_flow(
-                    &defs.catalog,
-                    declared.iter().cloned().map(MarkingId),
-                    &clearance_label,
-                ) {
-                    continue;
-                }
+                let declared: BTreeSet<String> =
+                    declared_ids.into_iter().map(|marking| marking.0).collect();
                 row.markings.insert(name.clone(), declared);
             }
             row.values

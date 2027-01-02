@@ -16,7 +16,9 @@ use norn_cell_wasm::{
     ActionMsg, CapabilityToken, Decision, Definitions, Grant, Policies, Principal, REFUSAL_FORMAT,
     RefusalV2, Snapshot,
 };
+use norn_checker::carried_markings::MarkingContracts;
 use norn_ir::access::{AccessIr, PolicyRoot};
+use norn_ir::marking_wire::EntityMarkings;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ArtifactEnvelope, InterfaceName, ObjectTypeName, RuntimeObject};
 use norn_kernel::action_commit::v2_exec::V2Policy;
@@ -493,6 +495,106 @@ fn change_ruled_types<'a>(
     Ok(named)
 }
 
+fn merge_marking_list(target: &mut serde_json::Map<String, Value>, extra: &[Value]) {
+    if extra.is_empty() {
+        return;
+    }
+    let entry = target
+        .entry("markings".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Value::Array(existing) = entry {
+        for item in extra {
+            if !existing.contains(item) {
+                existing.push(item.clone());
+            }
+        }
+    }
+}
+
+fn merge_object_type_markings(payload: &Value, object: &mut Value) {
+    let (Some(object_type), Some(dst)) = (payload.get("objectType"), object.as_object_mut()) else {
+        return;
+    };
+    if let Some(marks) = object_type.get("markings").and_then(Value::as_array) {
+        merge_marking_list(dst, marks);
+    }
+    let Some(src_props) = object_type.get("properties").and_then(Value::as_array) else {
+        return;
+    };
+    let Some(dst_props) = dst.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for prop in src_props {
+        let (Some(id), Some(marks)) = (
+            prop.get("id").and_then(Value::as_str),
+            prop.get("markings").and_then(Value::as_array),
+        ) else {
+            continue;
+        };
+        if let Some(field) = dst_props.get_mut(id).and_then(Value::as_object_mut) {
+            merge_marking_list(field, marks);
+        }
+    }
+}
+
+fn carried_markings_for_envelopes(envelopes: &[Value]) -> Result<MarkingContracts, String> {
+    let mut payloads = Vec::new();
+    for envelope in envelopes {
+        if envelope.get("kind").and_then(Value::as_str) != Some("entity") {
+            continue;
+        }
+        let Some(payload) = envelope.get("payload") else {
+            continue;
+        };
+        let artifact_id = envelope
+            .get("artifactId")
+            .and_then(Value::as_str)
+            .unwrap_or("entity");
+        let parsed = serde_json::from_value::<EntityMarkings>(payload.clone())
+            .map_err(|error| format!("{artifact_id}: {error}"))?;
+        payloads.push(parsed);
+    }
+    Ok(MarkingContracts::of_payloads(payloads))
+}
+
+fn merge_carried_markings(contracts: &MarkingContracts, payload: &Value, object: &mut Value) {
+    merge_object_type_markings(payload, object);
+    let Some(dst) = object.as_object_mut() else {
+        return;
+    };
+    let Some(name) = dst.get("name").and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    let carried = contracts.carried_by(&name);
+    let whole: Vec<Value> = carried
+        .whole
+        .iter()
+        .map(|marking| Value::String(marking.0.clone()))
+        .collect();
+    merge_marking_list(dst, &whole);
+    if carried.properties.is_empty() {
+        return;
+    }
+    let props = dst
+        .entry("properties".to_owned())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(dst_props) = props.as_object_mut() else {
+        return;
+    };
+    for (prop, markings) in &carried.properties {
+        let extra: Vec<Value> = markings
+            .iter()
+            .map(|marking| Value::String(marking.0.clone()))
+            .collect();
+        let entry = dst_props
+            .entry(prop.clone())
+            .or_insert_with(|| json!({ "markings": [] }));
+        if let Some(field) = entry.as_object_mut() {
+            merge_marking_list(field, &extra);
+        }
+    }
+}
+
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
@@ -515,12 +617,16 @@ impl SharedV2Pack {
             .filter_map(|envelope| envelope.pointer("/payload/interface/name")?.as_str())
             .map(|name| InterfaceName(name.to_owned()))
             .collect();
+        let carried_markings = carried_markings_for_envelopes(envelopes)?;
         for envelope in envelopes {
             let Some(payload) = envelope.get("payload") else {
                 continue;
             };
             if let Some(catalog) = payload.get("markings").and_then(Value::as_array) {
                 markings.extend(catalog.iter().cloned());
+            }
+            if let Some(interface) = payload.get("interface") {
+                definitions.push(json!({ "kind": "interface", "payload": interface }));
             }
             let is_policy = envelope.get("kind").and_then(Value::as_str) == Some("policy");
             let Some(extension) = payload.get("extensions").and_then(|extensions| {
@@ -553,6 +659,7 @@ impl SharedV2Pack {
                         interfaces.contains(name)
                     }));
                 }
+                merge_carried_markings(&carried_markings, payload, &mut object);
                 definitions.push(json!({ "kind": "object", "payload": object }));
             }
             if let Some(action) = extension.get("action") {

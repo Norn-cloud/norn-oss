@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::decide::Principal;
 
+const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Row {
@@ -128,14 +130,25 @@ impl Snapshot {
                 continue;
             };
             markings.retain(|name, _| name.is_empty() || prop_names.contains(&name.as_str()));
-            if !markings
-                .get("")
-                .is_some_and(|occurrence| occurrence.is_subset(&clearance))
-            {
+            if !markings.get("").is_some_and(|occurrence| {
+                !occurrence.contains(UNKNOWN_LINEAGE) && occurrence.is_subset(&clearance)
+            }) {
                 continue;
             }
-            unpredictable |= key.object_type.as_str() == ACTION_CALL_TYPE
-                && prop_names.iter().any(|name| !markings.contains_key(*name));
+            let missing_lineage: Vec<&str> = prop_names
+                .iter()
+                .copied()
+                .filter(|name| !markings.contains_key(*name))
+                .collect();
+            if key.object_type.as_str() == ACTION_CALL_TYPE {
+                unpredictable |= !missing_lineage.is_empty();
+            } else if !missing_lineage.is_empty() {
+                let mut unknown = markings.get("").cloned().unwrap_or_default();
+                unknown.insert(UNKNOWN_LINEAGE.to_owned());
+                for name in missing_lineage {
+                    markings.insert(name.to_owned(), unknown.clone());
+                }
+            }
             let values = state
                 .values
                 .map(|values| cleared(values, &markings, &clearance));
@@ -267,9 +280,9 @@ fn cleared(
     values
         .into_iter()
         .filter(|(property, _)| {
-            markings
-                .get(property)
-                .is_some_and(|marked| marked.is_subset(clearance))
+            markings.get(property).is_some_and(|marked| {
+                !marked.contains(UNKNOWN_LINEAGE) && marked.is_subset(clearance)
+            })
         })
         .collect()
 }

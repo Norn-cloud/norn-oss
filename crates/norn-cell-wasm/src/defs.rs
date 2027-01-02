@@ -9,7 +9,7 @@ use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::ValueId;
-use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
+use norn_ir::v2::label::{IfcSummary, IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, MarkingIr, ObjectTypeName, SliceDeclaration, SliceKey};
 use norn_kernel::RefusalCategory;
@@ -19,6 +19,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use crate::authz::AuthzKeys;
 
 pub use norn_core::fuel::V2_RULE_FUEL as FUEL_BUDGET;
+const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
 
 pub const CHANGE_RULES: &str = "changeRules";
 
@@ -47,6 +48,7 @@ struct Authoring {
 
 enum DefinitionWire {
     Object(ObjectWire),
+    Interface(InterfaceWire),
     Refusal(RefusalDef),
     Action(Box<ActionDef>),
     Law(Box<RulePayloadV3>),
@@ -60,6 +62,7 @@ impl DefinitionWire {
     fn from_kind_str<E: de::Error>(kind: &str, raw: &str) -> Result<Self, E> {
         match kind {
             "object" => serde_json::from_str(raw).map(Self::Object),
+            "interface" => serde_json::from_str(raw).map(Self::Interface),
             "refusal" => serde_json::from_str(raw).map(Self::Refusal),
             "action" => serde_json::from_str(raw).map(|a| Self::Action(Box::new(a))),
             "law" => serde_json::from_str(raw).map(|l| Self::Law(Box::new(l))),
@@ -99,6 +102,9 @@ impl<'de> Deserialize<'de> for DefinitionWire {
                             match kind.as_deref() {
                                 Some("object") => {
                                     decoded = Some(DefinitionWire::Object(map.next_value()?));
+                                }
+                                Some("interface") => {
+                                    decoded = Some(DefinitionWire::Interface(map.next_value()?));
                                 }
                                 Some("refusal") => {
                                     decoded = Some(DefinitionWire::Refusal(map.next_value()?));
@@ -327,11 +333,41 @@ struct ObjectWire {
     extends: Option<ObjectTypeName>,
     #[serde(default)]
     implements: BTreeSet<String>,
+    #[serde(default)]
+    markings: Vec<MarkingId>,
+    #[serde(default)]
     properties: BTreeMap<String, PropertyWire>,
     #[serde(default)]
     invariants: Vec<RulePayloadV3>,
     #[serde(default, rename = "ownedRows")]
     owned_rows: BTreeMap<String, OwnedRowWire>,
+}
+
+#[derive(Deserialize)]
+struct InterfaceWire {
+    name: String,
+    #[serde(default)]
+    extends: Vec<String>,
+    #[serde(default)]
+    implements: BTreeSet<String>,
+    #[serde(default)]
+    markings: Vec<MarkingId>,
+    #[serde(default)]
+    properties: Option<InterfacePropertiesWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum InterfacePropertiesWire {
+    Map(BTreeMap<String, PropertyWire>),
+    List(Vec<InterfacePropertyWire>),
+}
+
+#[derive(Deserialize)]
+struct InterfacePropertyWire {
+    id: String,
+    #[serde(default)]
+    markings: Vec<MarkingId>,
 }
 
 #[derive(Deserialize)]
@@ -435,6 +471,10 @@ pub struct Definitions {
     pub(crate) non_blank: BTreeSet<(ObjectTypeName, String)>,
     pub(crate) object_parents: BTreeMap<ObjectTypeName, Option<ObjectTypeName>>,
     object_interfaces: BTreeMap<ObjectTypeName, BTreeSet<String>>,
+    object_markings: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
+    interface_parents: BTreeMap<String, BTreeSet<String>>,
+    interface_markings: BTreeMap<String, Vec<MarkingId>>,
+    interface_properties: BTreeMap<(String, String), Vec<MarkingId>>,
     owned_child_types: BTreeSet<ObjectTypeName>,
     pub(crate) core_references:
         BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
@@ -615,6 +655,10 @@ impl Definitions {
             non_blank: BTreeSet::new(),
             object_parents: BTreeMap::new(),
             object_interfaces: BTreeMap::new(),
+            object_markings: BTreeMap::new(),
+            interface_parents: BTreeMap::new(),
+            interface_markings: BTreeMap::new(),
+            interface_properties: BTreeMap::new(),
             owned_child_types: BTreeSet::new(),
             core_references: BTreeMap::new(),
             laws: BTreeMap::new(),
@@ -634,6 +678,7 @@ impl Definitions {
         for definition in wire.authoring.definitions {
             match definition {
                 DefinitionWire::Object(object) => defs.register_object(object, &mut raw_laws),
+                DefinitionWire::Interface(interface) => defs.register_interface(interface),
                 DefinitionWire::Refusal(refusal) => {
                     if defs
                         .refusals
@@ -691,6 +736,12 @@ impl Definitions {
             .insert(object.name.clone(), object.extends);
         self.object_interfaces
             .insert(object.name.clone(), object.implements);
+        if !object.markings.is_empty() {
+            self.object_markings
+                .entry(object.name.clone())
+                .or_default()
+                .extend(object.markings);
+        }
         for row in object.owned_rows.into_values() {
             self.owned_child_types.insert(row.child_type);
         }
@@ -710,6 +761,44 @@ impl Definitions {
         }
         for invariant in object.invariants {
             raw_laws.push((invariant, Some(object.name.clone())));
+        }
+    }
+
+    fn register_interface(&mut self, interface: InterfaceWire) {
+        let parents = self
+            .interface_parents
+            .entry(interface.name.clone())
+            .or_default();
+        parents.extend(interface.extends);
+        parents.extend(interface.implements);
+        if !interface.markings.is_empty() {
+            self.interface_markings
+                .entry(interface.name.clone())
+                .or_default()
+                .extend(interface.markings);
+        }
+        match interface.properties {
+            Some(InterfacePropertiesWire::Map(fields)) => {
+                for (name, prop) in fields {
+                    if !prop.markings.is_empty() {
+                        self.interface_properties
+                            .entry((interface.name.clone(), name))
+                            .or_default()
+                            .extend(prop.markings);
+                    }
+                }
+            }
+            Some(InterfacePropertiesWire::List(fields)) => {
+                for prop in fields {
+                    if !prop.markings.is_empty() {
+                        self.interface_properties
+                            .entry((interface.name.clone(), prop.id))
+                            .or_default()
+                            .extend(prop.markings);
+                    }
+                }
+            }
+            None => {}
         }
     }
 
@@ -790,12 +879,129 @@ impl Definitions {
         .map_or_else(|| object_type.clone(), |key| key.object_type().clone())
     }
 
+    fn ancestor_objects(&self, object_type: &ObjectTypeName) -> Vec<ObjectTypeName> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut name = object_type;
+        for _ in 0..=self.object_parents.len() {
+            if !seen.insert(name.clone()) {
+                break;
+            }
+            out.push(name.clone());
+            let Some(Some(parent)) = self.object_parents.get(name) else {
+                break;
+            };
+            name = parent;
+        }
+        out
+    }
+
+    fn ancestor_interfaces(&self, objects: &[ObjectTypeName]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<String> = objects
+            .iter()
+            .filter_map(|name| self.object_interfaces.get(name))
+            .flatten()
+            .cloned()
+            .collect();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(parents) = self.interface_parents.get(&name) {
+                pending.extend(parents.iter().cloned());
+            }
+            out.push(name);
+        }
+        out
+    }
+
+    pub(crate) fn object_markings(&self, object_type: &ObjectTypeName) -> Vec<MarkingId> {
+        let objects = self.ancestor_objects(object_type);
+        let interfaces = self.ancestor_interfaces(&objects);
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for name in &objects {
+            if let Some(ids) = self.object_markings.get(name) {
+                for id in ids {
+                    if seen.insert(id.clone()) {
+                        out.push(id.clone());
+                    }
+                }
+            }
+        }
+        for name in &interfaces {
+            if let Some(ids) = self.interface_markings.get(name) {
+                for id in ids {
+                    if seen.insert(id.clone()) {
+                        out.push(id.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn field_markings(
+        &self,
+        object_type: &ObjectTypeName,
+        property: &str,
+    ) -> Vec<MarkingId> {
+        let objects = self.ancestor_objects(object_type);
+        let interfaces = self.ancestor_interfaces(&objects);
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut push_all = |ids: &[MarkingId]| {
+            for id in ids {
+                if seen.insert(id.clone()) {
+                    out.push(id.clone());
+                }
+            }
+        };
+        for name in &objects {
+            if let Some(ids) = self.object_markings.get(name) {
+                push_all(ids);
+            }
+            if let Some(ids) = self.properties.get(&(name.clone(), property.to_owned())) {
+                push_all(ids);
+            }
+        }
+        for name in &interfaces {
+            if let Some(ids) = self.interface_markings.get(name) {
+                push_all(ids);
+            }
+            if let Some(ids) = self
+                .interface_properties
+                .get(&(name.clone(), property.to_owned()))
+            {
+                push_all(ids);
+            }
+        }
+        out
+    }
+
+    fn unrevealable_label(ids: &[MarkingId]) -> LabelSet {
+        let overflow = if ids.is_empty() {
+            BTreeSet::from([MarkingId(UNKNOWN_LINEAGE.to_owned())])
+        } else {
+            ids.iter().cloned().collect()
+        };
+        LabelSet {
+            level: u8::MAX,
+            bits: 0,
+            overflow,
+            local_only: true,
+            integrity: IntegrityLevel::Trusted,
+        }
+    }
+
     #[must_use]
     pub fn field_label(&self, object_type: &ObjectTypeName, property: &str) -> LabelSet {
-        self.properties
-            .get(&(object_type.clone(), property.to_owned()))
-            .and_then(|ids| self.catalog.reading_label(ids).ok())
-            .unwrap_or_default()
+        let ids = self.field_markings(object_type, property);
+        self.catalog
+            .reading_label(&ids)
+            .unwrap_or_else(|_error| Self::unrevealable_label(&ids))
     }
 
     fn admit(&self, def: ActionDef, ledger: Option<&str>) -> Result<Action, DefsError> {
