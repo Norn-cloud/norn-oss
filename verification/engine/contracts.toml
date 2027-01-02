@@ -532,6 +532,7 @@ sources = [
     "crates/norn-cell/src/search/governed.rs",
     "crates/norn-cell/src/search/manifest.rs",
     "crates/norn-cell/src/search/ranking.rs",
+    "crates/norn-cell/src/search/related.rs",
     "crates/norn-cell/src/search/scoring.rs",
     "crates/norn-cell/src/search/segment_reader.rs",
     "crates/norn-cell/src/search/store.rs",
