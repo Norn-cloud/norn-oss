@@ -109,6 +109,12 @@ pub(super) fn transfers(
                 "a transfer cannot write a kernel-maintained derived or reversal property",
             ));
         }
+        if prop.snapshot.is_some() || prop.create_only {
+            return Err(transfer_error(
+                item,
+                "the ledger's balance property is not a mutable property",
+            ));
+        }
         let ty = prop.ty.clone();
         let mut side = |key: &str| -> Result<String, CompileError> {
             let side_node = record.require(key)?;
@@ -540,6 +546,16 @@ pub(super) fn receipt(
                     node,
                     format!(
                         "{name:?} on {} is maintained by the kernel and cannot be written by acceptReceipt",
+                        binding.object_type.0
+                    ),
+                ));
+            }
+            if prop.snapshot.is_some() || (prop.create_only && binding.mode != BindingMode::Produce)
+            {
+                return Err(effect_error(
+                    node,
+                    format!(
+                        "{name:?} is not writable after create on {}",
                         binding.object_type.0
                     ),
                 ));

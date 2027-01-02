@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::envelope::EXTENSION_KEY;
 use super::model::{
     InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl,
-    PropertyContract, PropertyDecl,
+    PropertyContract, PropertyDecl, ThroughDecl,
 };
 
 #[cfg(test)]
@@ -36,6 +36,8 @@ pub struct BaseObjectSchema {
     pub consumption: ConsumptionMode,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDecl>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub through: BTreeMap<String, ThroughDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,6 +66,7 @@ impl BaseObjectSchema {
             implements: self.implements.clone(),
             consumption: self.consumption,
             properties: self.properties.clone(),
+            through: self.through.clone(),
             links: self.links.clone(),
             lifecycle: self.lifecycle.clone(),
             markings: self.markings.clone(),
@@ -224,6 +227,13 @@ fn parse_base_object(
                 field.contract = resolved.contract;
                 field.contract.non_blank |= prev_non_blank;
                 extend_markings(&mut field.markings, resolved.markings);
+                if property
+                    .get("immutableAfterCreate")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    field.create_only = true;
+                }
             }
         }
         mark_sealed_members(&mut schema, &derived_aggregates, reversal.as_ref());
@@ -259,6 +269,7 @@ fn parse_base_object(
         implements,
         consumption,
         properties,
+        through: BTreeMap::new(),
         links,
         markings,
         lifecycle,
@@ -328,6 +339,10 @@ fn parse_v2_extension_object(
         .map(MarkingId)
         .collect();
     let properties = parse_v2_properties(v2, catalog)?;
+    let through = match v2.get("through") {
+        Some(raw) => serde_json::from_value::<BTreeMap<String, ThroughDecl>>(raw.clone()).ok()?,
+        None => BTreeMap::new(),
+    };
     let mut links = BTreeMap::new();
     if let Some(map) = v2.get("links").and_then(Value::as_object) {
         for (id, link) in map {
@@ -390,6 +405,7 @@ fn parse_v2_extension_object(
         implements,
         consumption,
         properties,
+        through,
         links,
         markings,
         lifecycle,
@@ -432,6 +448,10 @@ fn parse_v2_properties(
         } else {
             PropertyContract::default()
         };
+        let snapshot = match prop.get("snapshot") {
+            Some(raw) => Some(serde_json::from_value(raw.clone()).ok()?),
+            None => None,
+        };
         if prop.get("nonBlank").and_then(Value::as_bool) == Some(true) {
             contract.non_blank = true;
         }
@@ -443,6 +463,11 @@ fn parse_v2_properties(
                 markings,
                 prose: prop.get("prose").and_then(Value::as_bool).unwrap_or(false),
                 sealed_kernel: false,
+                create_only: prop
+                    .get("createOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                snapshot,
             },
         );
     }
@@ -479,6 +504,11 @@ fn parse_entity_properties(
                 markings,
                 prose: false,
                 sealed_kernel: false,
+                create_only: prop
+                    .get("immutableAfterCreate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                snapshot: None,
             },
         );
     }
@@ -909,9 +939,15 @@ fn resolve_one(
             }
             extend_markings(&mut inherited.markings, prop.markings);
             inherited.sealed_kernel |= prop.sealed_kernel;
+            if prop.create_only {
+                inherited.create_only = true;
+            }
         } else {
             schema.properties.insert(id, prop);
         }
+    }
+    for (id, through) in parent.through {
+        schema.through.entry(id).or_insert(through);
     }
     for (id, link) in parent.links {
         if let Some(existing) = schema.links.get_mut(&id) {

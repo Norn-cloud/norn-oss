@@ -116,6 +116,10 @@ export const T = {
     readonly where?: (row: ObjectView<From>) => Operand<boolean>
     readonly negateWhen?: (row: ObjectView<From>) => Operand<boolean>
   }): DerivedSpec<V, Unit> => mint<DerivedSpec<V, Unit>>(type("derivedSum", spec)),
+  through: <V = unknown>(hops: string | readonly [string, ...string[]], property: string): TypeSpec<V> =>
+    type("through", [hops, property]),
+  snapshot: <V = unknown>(hops: string | readonly [string, ...string[]], property: string): TypeSpec<V> =>
+    type("snapshot", [hops, property]),
 } as const
 
 export const E = {

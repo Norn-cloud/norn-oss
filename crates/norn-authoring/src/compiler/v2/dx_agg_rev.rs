@@ -143,6 +143,8 @@ pub(super) fn parse_derived_property(
             markings,
             prose: false,
             sealed_kernel: true,
+            create_only: false,
+            snapshot: None,
         };
         let pending = PendingAggregate {
             parent: parent.clone(),
@@ -189,6 +191,8 @@ pub(super) fn parse_derived_property(
         markings,
         prose: false,
         sealed_kernel: true,
+        create_only: false,
+        snapshot: None,
     };
     let pending = PendingAggregate {
         parent: parent.clone(),
@@ -241,6 +245,8 @@ fn ensure_sealed_bool(
                     markings: Vec::new(),
                     prose: false,
                     sealed_kernel: true,
+                    create_only: false,
+                    snapshot: None,
                 },
             );
         }
@@ -465,6 +471,8 @@ pub(super) fn apply_parent_chain(
             markings: pending.markings.clone(),
             prose: false,
             sealed_kernel: true,
+            create_only: false,
+            snapshot: None,
         },
     );
     Ok(())

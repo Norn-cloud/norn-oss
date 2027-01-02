@@ -479,6 +479,7 @@ impl<'a> Core<'a> {
         };
         let mut current = self.object(&start.0);
         let mut links = Vec::new();
+        let mut optional = false;
         for &hop in hops {
             if let Some(decl) = current {
                 let Some(link) = decl.link(hop) else {
@@ -488,27 +489,51 @@ impl<'a> Core<'a> {
                         at,
                     ));
                 };
+                if link.cardinality.to == norn_ir::Multiplicity::Many {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!(
+                            "{}.{hop} is a many link; cannot read a single property through it",
+                            decl.name.0
+                        ),
+                        at,
+                    ));
+                }
+                if !link.cardinality.required {
+                    optional = true;
+                }
                 current = self.object(&link.target.0);
             }
             links.push(LinkId(hop.to_owned()));
         }
-        let ty = match current {
-            Some(decl) => match decl.properties.get(*property) {
-                Some(prop) => prop.ty.clone(),
-                None => {
+        let mut leaf_property = PropertyId((*property).to_owned());
+        let mut ty = match current {
+            Some(decl) => {
+                if let Some(prop) = decl.properties.get(*property) {
+                    prop.ty.clone()
+                } else if let Some(through) = decl.through.get(*property) {
+                    links.extend(through.path.hops.iter().cloned());
+                    leaf_property = through.path.property.clone();
+                    through.ty.clone()
+                } else {
                     return Err(CompileError::new(
                         "NORN-V2-NAME",
                         format!("{} has no property {property:?}", decl.name.0),
                         at,
                     ));
                 }
-            },
+            }
             None => CoreType::JsonExt,
         };
+        if optional && !matches!(ty, CoreType::Option { .. } | CoreType::JsonExt) {
+            ty = CoreType::Option {
+                inner: Box::new(ty),
+            };
+        }
         let path = ReadPath {
             alias: alias.to_owned(),
             hops: links,
-            property: PropertyId((*property).to_owned()),
+            property: leaf_property,
         };
         Ok((path, ty))
     }

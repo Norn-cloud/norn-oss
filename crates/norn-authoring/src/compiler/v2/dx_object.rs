@@ -56,7 +56,11 @@ pub(super) fn inherit(
                     ),
                 ));
             }
-            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {}
+            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {
+                if inherited.create_only {
+                    own.create_only = true;
+                }
+            }
             Some(_) => {
                 return Err(extends_error(
                     at,
@@ -77,6 +81,18 @@ pub(super) fn inherit(
                 decl.properties.insert(id, inherited);
             }
         }
+    }
+    for (id, through) in parent.through {
+        if decl.properties.contains_key(&id) || decl.links.contains_key(&id) {
+            return Err(extends_error(
+                at,
+                format!(
+                    "{id:?} is an inherited T.through property; it cannot become a stored property or link"
+                ),
+            ));
+        }
+        decl.inherited.through.insert(id.clone());
+        decl.through.insert(id, through);
     }
     for (id, link) in parent.links {
         match decl.links.get(&id) {
@@ -340,13 +356,88 @@ pub(super) fn no_overlap(
     })
 }
 
-fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
+fn fits_core_decimal_at_scale(text: &str, target_scale: u8) -> bool {
+    const MAX_MANTISSA: i128 = 79_228_162_514_264_337_593_543_950_335;
+    if target_scale > 28 {
+        return false;
+    }
+    let text = text.trim();
+    let (negative, rest) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
+    let (whole, raw_frac) = rest.split_once('.').unwrap_or((rest, ""));
+    let frac = raw_frac.trim_end_matches('0');
+    let Ok(frac_len) = u8::try_from(frac.len()) else {
+        return false;
+    };
+    let Some(pad) = target_scale.checked_sub(frac_len) else {
+        return false;
+    };
+    let mut mag: i128 = 0;
+    for ch in whole.bytes().chain(frac.bytes()) {
+        if !ch.is_ascii_digit() {
+            return false;
+        }
+        let Some(digit) = ch.checked_sub(b'0') else {
+            return false;
+        };
+        let Some(next) = mag
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(i128::from(digit)))
+        else {
+            return false;
+        };
+        mag = next;
+    }
+    for _ in 0..pad {
+        let Some(next) = mag.checked_mul(10) else {
+            return false;
+        };
+        mag = next;
+    }
+    let Some(signed) = (if negative {
+        mag.checked_neg()
+    } else {
+        Some(mag)
+    }) else {
+        return false;
+    };
+    (-MAX_MANTISSA..=MAX_MANTISSA).contains(&signed)
+}
+
+fn decimal_narrows(own: &norn_ir::v2::ty::DecimalTy, wider: &norn_ir::v2::ty::DecimalTy) -> bool {
+    let own_rounding = norn_ir::Rounding::effective(own.rounding);
+    let scale_ok = own.scale == wider.scale
+        || (own.scale < wider.scale && own_rounding == norn_ir::Rounding::Refuse);
+    scale_ok
+        && own_rounding == norn_ir::Rounding::effective(wider.rounding)
+        && fits_core_decimal_at_scale(own.lo.as_str(), wider.scale)
+        && fits_core_decimal_at_scale(own.hi.as_str(), wider.scale)
+        && norn_ir::Decimal::parse(own.lo.as_str())
+            .ok()
+            .zip(norn_ir::Decimal::parse(wider.lo.as_str()).ok())
+            .is_some_and(|(o, w)| o >= w)
+        && norn_ir::Decimal::parse(own.hi.as_str())
+            .ok()
+            .zip(norn_ir::Decimal::parse(wider.hi.as_str()).ok())
+            .is_some_and(|(o, w)| o <= w)
+}
+
+pub(super) fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
     match (own, inherited) {
         (CoreType::Enum { values }, CoreType::Enum { values: wider }) => values.is_subset(wider),
         (CoreType::Int(own), CoreType::Int(wider)) => wider.lo <= own.lo && own.hi <= wider.hi,
+        (CoreType::Decimal(own), CoreType::Decimal(wider)) => decimal_narrows(own, wider),
+        (CoreType::Quantity(own), CoreType::Quantity(wider)) => {
+            own.unit == wider.unit && decimal_narrows(&own.amount, &wider.amount)
+        }
         (CoreType::Text { max_bytes }, CoreType::Text { max_bytes: wider }) => max_bytes <= wider,
+        (CoreType::Option { inner: own }, CoreType::Option { inner: wider }) => narrows(own, wider),
+        (own, CoreType::Option { inner: wider }) => narrows(own, wider),
         (own, wider) => own == wider,
     }
+}
+
+pub(super) fn property_compatible(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
+    narrows(&own.ty, &inherited.ty) && keeps(own, inherited)
 }
 
 fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
@@ -360,6 +451,7 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
             || own.contract.additivity == inherited.contract.additivity)
         && (!inherited.contract.non_blank || own.contract.non_blank)
         && inherited.prose == own.prose
+        && inherited.snapshot == own.snapshot
 }
 
 fn is_key_type(ty: &CoreType) -> bool {
