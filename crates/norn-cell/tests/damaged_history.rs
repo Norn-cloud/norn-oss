@@ -40,6 +40,8 @@ fn papers_unknown() -> Outcome<Model> {
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
         membership: None,
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
     };
     let markings = envelope(
         "desk.marks.entity",

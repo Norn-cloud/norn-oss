@@ -1,0 +1,173 @@
+const ALLOW_NON_LATEST: Bool;
+const ALLOW_DOUBLE_REV: Bool;
+const SKIP_REV_BUMP: Bool;
+const ALLOW_PAYLOAD_MUTATION: Bool;
+
+type EvState = | Absent | Live | Reversed
+
+struct Event { state: EvState, prev: Int, payload: Int, rev_count: Int }
+struct State { latest: Int, rev: Int, e1: Event, e2: Event, e3: Event }
+
+fn slot_of(s: State, id: Int) -> Event {
+    if id == 1 { s.e1 } else if id == 2 { s.e2 } else { s.e3 }
+}
+
+fn live_valid_prev(s: State, id: Int) -> Bool {
+    let e = slot_of(s, id);
+    if e.state != Live {
+        true
+    } else if e.prev == 0 {
+        true
+    } else {
+        e.prev < id && slot_of(s, e.prev).state == Live
+    }
+}
+
+fn highest_live(s: State) -> Int {
+    if s.e3.state == Live { 3 }
+    else if s.e2.state == Live { 2 }
+    else if s.e1.state == Live { 1 }
+    else { 0 }
+}
+
+impl State {
+    action init() -> State {
+        let e = Event { state: Absent, prev: 0, payload: 1, rev_count: 0 };
+        State { latest: 0, rev: 0, e1: e, e2: e, e3: e }
+    }
+
+    action push(self, id: 1..4) -> State {
+        require self.rev < 6;
+        let ok_order = (id == 1 && self.e1.state == Absent && self.e2.state == Absent && self.e3.state == Absent)
+            || (id == 2 && self.e1.state != Absent && self.e2.state == Absent && self.e3.state == Absent)
+            || (id == 3 && self.e2.state != Absent && self.e3.state == Absent);
+        require ok_order;
+        let next_e = Event { state: Live, prev: self.latest, payload: 1, rev_count: 0 };
+        let next_rev = if SKIP_REV_BUMP { self.rev } else { self.rev + 1 };
+        State {
+            latest: id,
+            rev: next_rev,
+            e1: if id == 1 { next_e } else { self.e1 },
+            e2: if id == 2 { next_e } else { self.e2 },
+            e3: if id == 3 { next_e } else { self.e3 },
+        }
+    }
+
+    action reverse_event(self, id: 1..4) -> State {
+        require self.rev < 6;
+        let target = slot_of(self, id);
+        let state_ok = target.state == Live || (ALLOW_DOUBLE_REV && target.state == Reversed);
+        let head_ok = id == self.latest || ALLOW_NON_LATEST || (ALLOW_DOUBLE_REV && target.state == Reversed);
+        require state_ok && head_ok;
+        let next_e = Event { ..target, state: Reversed, rev_count: target.rev_count + 1 };
+        let next_latest = if id == self.latest { target.prev } else { self.latest };
+        let next_rev = if SKIP_REV_BUMP { self.rev } else { self.rev + 1 };
+        State {
+            latest: next_latest,
+            rev: next_rev,
+            e1: if id == 1 { next_e } else { self.e1 },
+            e2: if id == 2 { next_e } else { self.e2 },
+            e3: if id == 3 { next_e } else { self.e3 },
+        }
+    }
+
+    action edit_payload(self, id: 1..4) -> State {
+        let target = slot_of(self, id);
+        let allowed = target.state == Live || (ALLOW_PAYLOAD_MUTATION && target.state == Reversed);
+        require allowed && target.payload < 2;
+        let next_e = Event { ..target, payload: target.payload + 1 };
+        State {
+            ..self,
+            e1: if id == 1 { next_e } else { self.e1 },
+            e2: if id == 2 { next_e } else { self.e2 },
+            e3: if id == 3 { next_e } else { self.e3 },
+        }
+    }
+
+    action idle(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            any id: 1..4 { self.push(id) },
+            any id: 1..4 { self.reverse_event(id) },
+            any id: 1..4 { self.edit_payload(id) },
+            self.idle(),
+        }
+    }
+
+    fn single_reversal(self) -> Bool {
+        self.e1.rev_count >= 0 && self.e1.rev_count <= 1 && ((self.e1.state == Reversed) == (self.e1.rev_count == 1))
+            && self.e2.rev_count >= 0 && self.e2.rev_count <= 1 && ((self.e2.state == Reversed) == (self.e2.rev_count == 1))
+            && self.e3.rev_count >= 0 && self.e3.rev_count <= 1 && ((self.e3.state == Reversed) == (self.e3.rev_count == 1))
+    }
+
+    fn stack_coherent(self) -> Bool {
+        let p2 = if self.e1.state == Live { 1 } else { 0 };
+        let p3 = if self.e2.state == Live { 2 } else if self.e1.state == Live { 1 } else { 0 };
+        self.latest == highest_live(self)
+            && live_valid_prev(self, 1)
+            && live_valid_prev(self, 2)
+            && live_valid_prev(self, 3)
+            && (self.e1.state == Live ==> self.e1.prev == 0)
+            && (self.e2.state == Live ==> self.e2.prev == p2)
+            && (self.e3.state == Live ==> self.e3.prev == p3)
+    }
+
+    fn revision_monotonic(self, n: State) -> Bool {
+        n.rev >= self.rev && (n.latest != self.latest ==> n.rev == self.rev + 1)
+    }
+
+    fn payload_frozen(self, n: State) -> Bool {
+        (self.e1.state == Reversed ==> (n.e1.state == Reversed && n.e1.payload == self.e1.payload))
+            && (self.e2.state == Reversed ==> (n.e2.state == Reversed && n.e2.payload == self.e2.payload))
+            && (self.e3.state == Reversed ==> (n.e3.state == Reversed && n.e3.payload == self.e3.payload))
+    }
+
+    fn can_push_two() -> Temporal { possibly(fn(s: State) { s.latest == 2 }) }
+    fn can_pop_to_prev() -> Temporal { possibly(fn(s: State) { s.e2.state == Reversed && s.latest == 1 }) }
+    fn can_pop_to_empty() -> Temporal { possibly(fn(s: State) { s.e1.state == Reversed && s.latest == 0 && s.rev >= 2 }) }
+}
+
+model reversal_chain {
+    const ALLOW_NON_LATEST = false;
+    const ALLOW_DOUBLE_REV = false;
+    const SKIP_REV_BUMP = false;
+    const ALLOW_PAYLOAD_MUTATION = false;
+    init = State::init;
+    next = State::next;
+    inductive = [State::single_reversal, State::stack_coherent];
+    invariants = [State::single_reversal, State::stack_coherent];
+    step_properties = [State::revision_monotonic, State::payload_frozen];
+    deadlock = false;
+}
+
+model reversal_chain_paths {
+    ..reversal_chain;
+    properties = [State::can_push_two, State::can_pop_to_prev, State::can_pop_to_empty];
+}
+
+model allow_non_latest_pop {
+    ..reversal_chain;
+    const ALLOW_NON_LATEST = true;
+    expect = invariant(State::stack_coherent);
+}
+
+model allow_double_rev {
+    ..reversal_chain;
+    const ALLOW_DOUBLE_REV = true;
+    expect = invariant(State::single_reversal);
+}
+
+model skip_rev_bump {
+    ..reversal_chain;
+    const SKIP_REV_BUMP = true;
+    expect = step_property(State::revision_monotonic);
+}
+
+model allow_payload_mutation {
+    ..reversal_chain;
+    const ALLOW_PAYLOAD_MUTATION = true;
+    expect = step_property(State::payload_frozen);
+}

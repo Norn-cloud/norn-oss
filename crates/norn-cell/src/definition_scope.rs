@@ -637,12 +637,19 @@ pub(crate) fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Resul
         .interfaces()
         .map(|d| (d.name.0.clone(), d.clone()))
         .collect();
+    let expected_aggs =
+        norn_kernel::action_commit::v2_exec::V2Policy::derived_aggregates_of(artifacts)
+            .map_err(CellError::DefinitionReceiptInvalid)?;
+    let expected_revs = norn_kernel::action_commit::v2_exec::V2Policy::reversals_of(artifacts)
+        .map_err(CellError::DefinitionReceiptInvalid)?;
     if modelled != objects
         || model_ifaces != interfaces
         || model
             .property_types()
             .iter()
             .any(|d| properties.get(d.name.as_str()) != Some(d))
+        || model.derived_aggregates() != expected_aggs.as_slice()
+        || model.reversals() != expected_revs.as_slice()
     {
         return Err(CellError::DefinitionReceiptInvalid(
             "the candidate model is not the projection of its checked definition set".to_owned(),

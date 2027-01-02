@@ -3423,16 +3423,16 @@
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "if !marks_node(marked, asked[at])",
-      "after": "if false && !marks_node(marked, asked[at])"
+      "before": "Some(node) if marks_node(marked, *node) => {}",
+      "after": "Some(_node) => {}"
     },
     {
       "name": "edge-skipped",
       "law": "information-flow",
       "module": "crates/norn-api/src/fork_access_core.rs",
       "function": "sources_are_whole",
-      "before": "if marks_node(marked, target) && !marks_node(marked, source)",
-      "after": "if marks_node(marked, source) && !marks_node(marked, target)"
+      "before": "!marks_node(marked, edge.0) || marks_node(marked, edge.1)",
+      "after": "!marks_node(marked, edge.1) || marks_node(marked, edge.0)"
     },
     {
       "name": "partial-source-accepted",
@@ -4291,6 +4291,86 @@
       "after": "if bytes.len() <= size {\n        return HeadRead::Need(size.saturating_add(1));"
     },
     {
+      "name": "agg-drop-before-subtraction",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/aggregate_core.rs",
+      "function": "net_delta",
+      "before": "if c.before_parent == parent_id {\n                delta = delta\n                    .checked_sub(c.before_value)\n                    .ok_or(AggregateViolation::Overflow { parent_id, agg_id })?;\n            }",
+      "after": "if c.before_parent == parent_id {\n                return Ok(delta);\n            }"
+    },
+    {
+      "name": "agg-allow-duplicate-parent-update",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/aggregate_core.rs",
+      "function": "check_aggregate_deltas",
+      "before": "Some(other) if other.parent_id == u.parent_id && other.agg_id == u.agg_id => {\n                    return Err(AggregateViolation::DuplicateParentUpdate { index: ui });\n                }",
+      "after": "Some(other) if other.parent_id == u.parent_id && other.agg_id == u.agg_id => {\n                    return Ok(());\n                }"
+    },
+    {
+      "name": "agg-ignore-delta-mismatch",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/aggregate_core.rs",
+      "function": "check_aggregate_deltas",
+      "before": "if u.after_value != expected {\n                return Err(AggregateViolation::DeltaMismatch {\n                    parent_id: u.parent_id,\n                    agg_id: u.agg_id,\n                });\n            }",
+      "after": "if u.after_value != expected {\n                return Ok(());\n            }"
+    },
+    {
+      "name": "agg-allow-negative-count",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/aggregate_core.rs",
+      "function": "check_aggregate_deltas",
+      "before": "if u.is_count && u.after_value < 0_i128 {\n                return Err(AggregateViolation::NegativeCount {\n                    parent_id: u.parent_id,\n                    agg_id: u.agg_id,\n                });\n            }\n        } else {\n            let expected =",
+      "after": "if u.is_count && u.after_value < 0_i128 {\n                return Ok(());\n            }\n        } else {\n            let expected ="
+    },
+    {
+      "name": "agg-skip-missing-parent-update",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/aggregate_core.rs",
+      "function": "check_aggregate_deltas",
+      "before": "if delta != 0_i128 {\n                return Err(AggregateViolation::MissingParentUpdate {\n                    parent_id: c.after_parent,\n                    agg_id: c.agg_id,\n                });\n            }",
+      "after": "if delta != 0_i128 {\n                return Ok(());\n            }"
+    },
+    {
+      "name": "rev-allow-double-reversal",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/reversal_core.rs",
+      "function": "check_reversal_transitions",
+      "before": "if op.target_before.reversed {\n                    return Err(ReversalViolation::DoubleReversal {\n                        target_id: op.after_reverses_target,\n                        spec_id: op.spec_id,\n                    });\n                }",
+      "after": "if op.target_before.reversed {\n                    return Ok(());\n                }"
+    },
+    {
+      "name": "rev-allow-reversing-reversal",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/reversal_core.rs",
+      "function": "check_reversal_transitions",
+      "before": "if op.target_before.is_reversal {\n                    return Err(ReversalViolation::ReversingAReversal {\n                        target_id: op.after_reverses_target,\n                        spec_id: op.spec_id,\n                    });\n                }",
+      "after": "if op.target_before.is_reversal {\n                    return Ok(());\n                }"
+    },
+    {
+      "name": "rev-allow-unreverse",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/reversal_core.rs",
+      "function": "check_reversal_transitions",
+      "before": "if op.before.reversed && !op.after.reversed {\n                return Err(ReversalViolation::Unreversed {\n                    event_id: op.event_id,\n                    spec_id: op.spec_id,\n                });\n            }",
+      "after": "if op.before.reversed && !op.after.reversed {\n                return Ok(());\n            }"
+    },
+    {
+      "name": "rev-allow-payload-mutation",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/reversal_core.rs",
+      "function": "check_reversal_transitions",
+      "before": "if (op.before.reversed || op.before.is_reversal || op.after.reversed)\n                && op.payload_changed\n            {\n                return Err(ReversalViolation::PayloadFrozen {\n                    event_id: op.event_id,\n                    spec_id: op.spec_id,\n                });\n            }",
+      "after": "if (op.before.reversed || op.before.is_reversal || op.after.reversed)\n                && op.payload_changed\n            {\n                return Ok(());\n            }"
+    },
+    {
+      "name": "rev-allow-non-head-pop",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/reversal_core.rs",
+      "function": "check_parent_chain",
+      "before": "let Some(next_head) = matched else {\n            return Err(ReversalViolation::NotLatestHead {\n                parent_id: p.parent_id,\n                spec_id: p.spec_id,\n            });\n        };",
+      "after": "let Some(next_head) = matched else {\n            return Ok(());\n        };"
+    },
+    {
       "name": "key-deleted-before-its-wait",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/subject_key_core.rs",
@@ -4359,7 +4439,7 @@
       "law": "information-flow",
       "module": "crates/norn-cell/src/binding_core.rs",
       "function": "bind",
-      "before": "        bytes.push((size >> 24_u32) as u8);\n",
+      "before": "        bytes.push(last_byte(size >> 24_u32));\n",
       "after": ""
     },
     {

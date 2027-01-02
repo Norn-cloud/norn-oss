@@ -5,6 +5,10 @@ import type { Compilation, NativeRequest } from "./studio-compile.ts"
 import { designFor, rolesOf, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
+import { approvalRule, waitingRelease, type ChangeRequest } from "./studio-approval.ts"
+import { forks, type PostCell } from "./studio-fork.ts"
+import { personalText } from "./studio-personal.ts"
+import { hash } from "./screen-admission.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
@@ -48,6 +52,8 @@ export type StudioHost = {
   editor: Editor
   store: StudioStore
   native: NativeRequest
+  request: ChangeRequest
+  post?: PostCell
   financePolicy: FinancePolicyReader
   current: () => Promise<boolean>
   test: TestSession
@@ -86,18 +92,35 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
+function releases(f: Form, {project,people,editor}: Context, {store,native,request,post,current,test}: StudioHost) {
+  const held = store.approvals.waiting()
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
   const {stamp,stale,saved} = f.panel
   const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
+    ...(held ? [entry("waiting","Waiting for approval",people.find(p => p.id === held.author)?.name ?? "Former member")] : []),
+    ...(!held && editor.publish && live.revision ? [entry("rule","Who approves","One person or two")] : []),
+    ...(post && editor.publish && live.revision ? [entry("forks","Forks","Try changes in a private copy")] : []),
     ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
     ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
       (people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
   ])
+  if (id === "waiting" && held) {
+    waitingRelease(f,held,{editor,people,approvals:store.approvals,request,current,digest:hash,publish:()=>store.publishApproved(request),
+      groups:(author,release)=>[...store.draftGroups(author,release.blueprint),...store.accessGroups(release.blueprint)]})
+    return
+  }
+  if (id === "rule") {
+    approvalRule(f,{editor,approvals:store.approvals,request,current})
+    return
+  }
+  if (id === "forks" && post) {
+    forks(f,(world,step,body)=>post(step,body,world))
+    return
+  }
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
     f.field("revision","Release number","")
@@ -154,7 +177,8 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
   if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
-    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
+    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact,request)
+    if (store.approvals.waiting()) return {readOnly:true,message:"Saved. Someone else who can publish must approve it.",item:"waiting"}
     return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
   })
   if (saved) {
@@ -213,7 +237,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (!selectedObject) tool("test","Test as")
   }
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
-  if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
+  if (project.domains?.length || project.objects.length || active.revision || saved || store.approvals.waiting()) tool("releases","Releases",active.revision)
+  const recordTypes = (active.blueprint.domains ?? []).flatMap(domain=>domain.objects.map(object=>domain.namespace+"."+object.name))
+  if (host.post && editor.assign && recordTypes.length) tool("personal","Personal text")
   const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {
     stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
@@ -227,6 +253,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
   else if (section === "releases") releases(f,ctx,host)
+  else if (section === "personal" && host.post) personalText(f,recordTypes,host.post)
   else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store)

@@ -670,6 +670,12 @@ fn kernel_snapshot(
         membership: norn_ir::MembershipRoot::declared_in(artifacts)
             .map_err(|(id, error)| invalid(&id)(&error))?
             .map(Box::new),
+        derived_aggregates: norn_kernel::action_commit::v2_exec::V2Policy::derived_aggregates_of(
+            artifacts,
+        )
+        .map_err(|e| invalid("derived_aggregates")(&e))?,
+        reversals: norn_kernel::action_commit::v2_exec::V2Policy::reversals_of(artifacts)
+            .map_err(|e| invalid("reversals")(&e))?,
     })
 }
 

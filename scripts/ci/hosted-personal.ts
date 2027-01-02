@@ -38,7 +38,7 @@ import {
 } from "./hosted-forks.ts"
 
 const BAO_SHA = "5c89a3f9548bcde54f33f2c55b7eb378814d100c63a7ce8f332ba9330f9ec04a"
-const FIXTURE = join(import.meta.dir, "../../crates/norn-cell-rivet/tests/fixtures/hosted_person.json")
+const FIXTURE = join(import.meta.dir, "../../crates/norn-api/tests/fixtures/hosted_person.json")
 const FAKETIME = "/usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1"
 const PEOPLE = "/v1/objects/care.Person"
 const DAY = 86_400_000
@@ -50,6 +50,7 @@ const POLICY = [
   `path "transit/decrypt/*" { capabilities = ["update"] }`,
 ].join("\n")
 
+const Artifacts = Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
 const Started = Schema.Struct({ keys_base64: Schema.Array(Schema.String), root_token: Schema.String })
 const Token = Schema.Struct({ auth: Schema.Struct({ client_token: Schema.String }) })
 const Keys = Schema.Struct({ data: Schema.Struct({ keys: Schema.Array(Schema.String) }) })
@@ -160,7 +161,8 @@ function opensMain(d: Desk): Effect.Effect<void, AppError> {
     yield* until("the runner", Effect.map(d.main("/readyz"), seen => seen.status !== 502))
     yield* d.main(PEOPLE)
     yield* until("the certificate", Effect.map(d.told("sweep"), told => told.includes("certified: org_demo")))
-    const artifacts = decodeJson(yield* readFileText(FIXTURE))
+    const artifacts = (yield* shaped(Schema.decodeUnknownEffect(Artifacts)(decodeJson(yield* readFileText(FIXTURE)))))
+      .filter(artifact => !String(artifact.artifactId).startsWith("core."))
     const plan = yield* d.main("/v1/cell/definitions:plan", { artifacts })
     yield* d.ok("a type with personal text can be planned", plan.status === 200, plan)
     const { baseVersion } = yield* shaped(Schema.decodeUnknownEffect(Plan)(plan.body))

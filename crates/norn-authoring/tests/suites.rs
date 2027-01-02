@@ -309,7 +309,7 @@ fn personal_text_is_declared_once_and_never_as_an_input() {
             Ok(_) | Err(_) => false,
         }
     };
-    let source = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_person.ts");
+    let source = include_str!("../../norn-api/tests/fixtures/hosted_person.ts");
     let client = match v2::compile_source("/app/personal.ts", source, &v2::Options::default()) {
         Ok(v2::Outcome::Ok(read)) => v2::envelopes(&read, &EnvelopeOptions::default())
             .ok()

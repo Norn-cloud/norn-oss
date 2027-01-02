@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_personal_property_named_anywhere_else_is_refused() {
-        let text = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_person.json");
+        let text = include_str!("../../norn-api/tests/fixtures/hosted_person.json");
         let artifacts: Vec<Value> = serde_json::from_str(text).unwrap();
         let read: Vec<ArtifactEnvelope> = serde_json::from_str(text).unwrap();
         assert_eq!(check(&read, &[]), Vec::new());

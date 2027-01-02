@@ -410,17 +410,44 @@ fn allowed<E: SqlEngine>(
         return Ok(admitted);
     };
     Ok(admitted
-        && crate::actions::v2::native::allows_in_fork(
+        && may_act(
             host,
             actor,
-            &norn_cell_wasm::ActionMsg {
-                action_id: action_id.clone(),
-                ids: ids.clone(),
-                input: input.clone(),
-                idempotency_key: String::new(),
-            },
+            (action_id, ids, input),
             &FactKey::new(object_type.clone(), key.clone()),
         )?)
+}
+
+type Asked<'a> = (&'a str, &'a BTreeMap<String, String>, &'a RuntimeObject);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn may_act<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &str,
+    (action_id, ids, input): Asked<'_>,
+    target: &FactKey,
+) -> Result<bool, Refusal> {
+    crate::actions::v2::native::allows_in_fork(
+        host,
+        actor,
+        &norn_cell_wasm::ActionMsg {
+            action_id: action_id.to_owned(),
+            ids: ids.clone(),
+            input: input.clone(),
+            idempotency_key: String::new(),
+        },
+        target,
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn may_act<E: SqlEngine>(
+    _host: &DevHost<E>,
+    _actor: &str,
+    _asked: Asked<'_>,
+    _target: &FactKey,
+) -> Result<bool, Refusal> {
+    Ok(false)
 }
 
 #[doc = "`pub fn answer<E: SqlEngine>(host: &DevHost<E>, actor: &LocalActor, question: &ForkQuestion) -> Result<ForkAnswer, Refusal>`\n\n# Errors\n\n`Result<ForkAnswer, Refusal>`"]

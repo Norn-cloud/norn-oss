@@ -21,12 +21,16 @@ import { view } from "./view.ts"
 
 declare const valueType: unique symbol
 declare const unitCode: unique symbol
+declare const derivedBrand: unique symbol
 
 export type TypeSpec<V, Unit extends string = string> = {
   readonly kind: string
   readonly spec?: unknown
   readonly [valueType]?: V
   readonly [unitCode]?: Unit
+}
+export type DerivedSpec<V, Unit extends string = string> = TypeSpec<V, Unit> & {
+  readonly [derivedBrand]: true
 }
 export type Expr<V> = { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V }
 export type Native<V> = Expr<V> &
@@ -99,6 +103,20 @@ export const T = {
     type("record", members),
   link,
   protected: marking,
+  derivedCount: <From extends ObjectDef | ObjectTypeName>(spec: {
+    readonly from: From
+    readonly via: string
+    readonly where?: (row: ObjectView<From>) => Operand<boolean>
+    readonly hi?: number
+  }): DerivedSpec<number> => mint<DerivedSpec<number>>(type("derivedCount", spec)),
+  derivedSum: <From extends ObjectDef | ObjectTypeName, V extends Numeric = Decimal, Unit extends string = string>(spec: {
+    readonly from: From
+    readonly via: string
+    readonly field: string
+    readonly type: TypeSpec<V, Unit>
+    readonly where?: (row: ObjectView<From>) => Operand<boolean>
+    readonly negateWhen?: (row: ObjectView<From>) => Operand<boolean>
+  }): DerivedSpec<V, Unit> => mint<DerivedSpec<V, Unit>>(type("derivedSum", spec)),
   through: <V = unknown>(hops: string | readonly [string, ...string[]], property: string): TypeSpec<V> =>
     type("through", [hops, property]),
   snapshot: <V = unknown>(hops: string | readonly [string, ...string[]], property: string): TypeSpec<V> =>

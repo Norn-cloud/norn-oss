@@ -81,15 +81,21 @@ verus! {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == #[verifier::truncate] (size as u8)))]
+fn last_byte(size: u32) -> u8 {
+    let byte = size & 0xff;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(byte <= 255 && byte as u8 == size as u8) by (bit_vector)
+            requires byte == size & 0xff;
+    }
+    u8::try_from(byte).unwrap_or_default()
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r matches Some(bytes) ==> fits(contents(parts@)) && bytes@ == bound(contents(parts@)),
     r is None ==> !fits(contents(parts@)),
 ))]
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "the size is checked first, then each of its bytes is taken on its own"
-)]
 pub(crate) fn bind(parts: &[&[u8]]) -> Option<Vec<u8>> {
     let mut bytes: Vec<u8> = Vec::new();
     let mut at: usize = 0;
@@ -111,18 +117,15 @@ pub(crate) fn bind(parts: &[&[u8]]) -> Option<Vec<u8>> {
         proof! {
             assert(contents(parts@)[at as int] == part@);
         }
-        if part.len() > u32::MAX as usize {
-            return None;
-        }
-        let size = part.len() as u32;
+        let size = u32::try_from(part.len()).ok()?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = bytes@;
         }
-        bytes.push((size >> 24_u32) as u8);
-        bytes.push((size >> 16_u32) as u8);
-        bytes.push((size >> 8_u32) as u8);
-        bytes.push(size as u8);
+        bytes.push(last_byte(size >> 24_u32));
+        bytes.push(last_byte(size >> 16_u32));
+        bytes.push(last_byte(size >> 8_u32));
+        bytes.push(last_byte(size));
         bytes.extend_from_slice(part);
         #[cfg(verus_keep_ghost)]
         proof! {

@@ -18,6 +18,17 @@ use crate::{
     runtime::{CellRuntime, HttpRequest, HttpResponse, parse_query, percent_decode_path},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::actions::v2::native::called;
+
+#[cfg(target_arch = "wasm32")]
+fn called<E: SqlEngine>(
+    _host: &DevHost<E>,
+    _action_id: &str,
+) -> Result<Option<crate::actions::Called>, Refusal> {
+    Ok(None)
+}
+
 const FOLLOWED: [&str; 7] = [
     "action",
     "rule",
@@ -390,8 +401,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             input,
         } = &mut operation
         {
-            let called = crate::actions::v2::native::called(self.host(), action_id)?
-                .ok_or_else(not_permitted)?;
+            let called = called(self.host(), action_id)?.ok_or_else(not_permitted)?;
             if called
                 .personal
                 .iter()

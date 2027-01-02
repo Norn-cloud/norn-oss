@@ -201,7 +201,7 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
 }
 
 #[derive(Debug)]
-#[doc = "`pub struct Directly`"]
+#[doc = "`pub struct Directly<'a, E, C, I, S: SqlEngine>`"]
 pub struct Directly<'a, E, C, I, S: SqlEngine>(&'a mut SqliteCell<E, C, I, S>);
 
 impl<E, C, I, S: SqlEngine> Drop for Directly<'_, E, C, I, S> {
@@ -1128,7 +1128,7 @@ where
         Directly(self)
     }
 
-    #[doc = "`pub fn move_subject_key(&mut self, event: &SubjectKeyEvent, held: SubjectKeyState) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
+    #[doc = "`pub fn move_subject_key(&mut self, event: &crate::subject_keys::SubjectKeyEvent, held: crate::subject_keys::SubjectKeyState) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
     pub fn move_subject_key(
         &mut self,
         event: &crate::subject_keys::SubjectKeyEvent,
@@ -1138,7 +1138,7 @@ where
             .move_subject_key((&self.scope, self.now.as_millis()), event, held)
     }
 
-    #[doc = "`pub fn keep_personal_service(&mut self, service: &PersonalService) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
+    #[doc = "`pub fn keep_personal_service(&mut self, service: &crate::subject_keys::PersonalService) -> Result<CommitOutcome, CellError>`\n\n# Errors\n\n`Result<CommitOutcome, CellError>`"]
     pub fn keep_personal_service(
         &mut self,
         service: &crate::subject_keys::PersonalService,

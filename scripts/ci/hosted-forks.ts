@@ -28,7 +28,7 @@ import {
 } from "./lib/runtime.ts"
 
 export const ENGINE_SHA = "9bf4bbf2103451abc21985bc897e47c9145901b469034ecdd1332dd7ba7ab9cf"
-const FIXTURE = join(import.meta.dir, "../../crates/norn-cell-rivet/tests/fixtures/hosted_fork.json")
+const FIXTURE = join(import.meta.dir, "../../crates/norn-api/tests/fixtures/hosted_fork.json")
 export const CELL = "org_demo/dev"
 const QUERY = "orgId=org_demo&environmentId=dev"
 const DEFINITIONS = "/v1/cell/definitions:"

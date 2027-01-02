@@ -216,17 +216,10 @@ pub(crate) fn binding_types<E: SqlEngine>(
         .collect())
 }
 
-pub(crate) struct Called {
-    pub(crate) binding: String,
-    pub(crate) object_type: String,
-    pub(crate) posts_quantity: bool,
-    pub(crate) personal: Vec<String>,
-}
-
 pub(crate) fn called<E: SqlEngine>(
     host: &DevHost<E>,
     action_id: &str,
-) -> Result<Option<Called>, Refusal> {
+) -> Result<Option<crate::actions::Called>, Refusal> {
     let _epoch = host.definition_read()?;
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let cell = host.cell()?;
@@ -239,7 +232,7 @@ pub(crate) fn called<E: SqlEngine>(
         .transpose()?
         .and_then(|action| {
             let binding = crate::actions::timers::primary_binding(action)?;
-            Some(Called {
+            Some(crate::actions::Called {
                 binding: binding.name,
                 object_type: binding.object_type.0,
                 posts_quantity: crate::actions::timers::posts_quantity(action),

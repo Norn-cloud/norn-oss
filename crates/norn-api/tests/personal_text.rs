@@ -1,9 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "checks over synthetic definitions"
-)]
+#![allow(missing_docs, reason = "checks over synthetic definitions")]
 
 use std::collections::BTreeMap;
 
@@ -17,10 +13,9 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::carried_markings::{Failure, opened};
-use crate::fork_access::{Cell, WORLD, asked, forked_as, through};
+use crate::fork_access::{Cell, WORLD, asked, forked_as, part, through};
 
 const DAY: u64 = 86_400_000;
-const WAIT: u64 = 1_209_600_000;
 const PERSON: &str = "/v1/objects/care.Person/a";
 
 struct Keys {
@@ -121,13 +116,16 @@ fn about(step: &str, more: &Value) -> HttpRequest {
 }
 
 fn code(answer: &(u16, Value)) -> (u16, &str) {
-    (answer.0, answer.1["code"].as_str().unwrap_or_default())
+    (
+        answer.0,
+        part(&answer.1, "/code").as_str().unwrap_or_default(),
+    )
 }
 
 fn story(keys: &mut Keys, cell: &Cell) -> Value {
     let look = asked("GET", PERSON, "", &Value::Null);
     let (_status, told) = keys.sent(cell, "clerk", &look);
-    told["values"]["story"].clone()
+    part(&told, "/values/story").clone()
 }
 
 fn ends(cell: &Cell, by: impl Fn(u64) -> SubjectKeyMove) -> Result<SubjectKeyRow, Failure> {
@@ -159,12 +157,15 @@ fn ends(cell: &Cell, by: impl Fn(u64) -> SubjectKeyMove) -> Result<SubjectKeyRow
 
 #[test]
 fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
+    norn_testkit::finite::check_oracle([7, 14], erases_after)
+}
+
+fn erases_after(days: u64) -> Result<(), Failure> {
+    let wait = days.saturating_mul(DAY);
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("main.sqlite");
     let copied = directory.path().join("fork.sqlite");
-    let documents: Vec<Value> = serde_json::from_str(include_str!(
-        "../../norn-cell-rivet/tests/fixtures/hosted_person.json"
-    ))?;
+    let documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/hosted_person.json"))?;
     let cell = opened(&stored, &documents)?;
     let mut keys = Keys {
         made: BTreeMap::new(),
@@ -229,7 +230,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
         &asked("GET", PERSON, "", &Value::Null),
     );
     assert_eq!(
-        (status, &told["values"]["story"]),
+        (status, part(&told, "/values/story")),
         (200, &json!({"personal": "withheld"}))
     );
     let (status, told) = through(
@@ -239,7 +240,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
         &act("rewrite", &json!({"story": "f"}), "f"),
     );
     assert_eq!(
-        (status, &told["code"]),
+        (status, part(&told, "/code")),
         (403, &json!("personal.not_here")),
         "{told}"
     );
@@ -251,7 +252,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     let short = keys.sent(&cell, "admin", &about("erase", &json!({"waitDays": 6})));
     assert_eq!(short.0, 400, "{short:?}");
     let asked_to = keys.sent(&cell, "admin", &about("erase", &json!({})));
-    assert_eq!(asked_to.1["state"], "suspended", "{asked_to:?}");
+    assert_eq!(part(&asked_to.1, "/state"), "suspended", "{asked_to:?}");
     assert_eq!(story(&mut keys, &cell), json!({"personal": "suspended"}));
     let more = act("rewrite", &json!({"story": "more"}), "k4");
     assert_eq!(
@@ -259,13 +260,13 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
         (409, "personal.suspended")
     );
     let kept = keys.sent(&cell, "admin", &about("keep", &json!({})));
-    assert_eq!(kept.1["state"], "kept", "{kept:?}");
+    assert_eq!(part(&kept.1, "/state"), "kept", "{kept:?}");
     assert_eq!(story(&mut keys, &cell), json!("second"));
 
-    let again = keys.sent(&cell, "admin", &about("erase", &json!({"waitDays": 14})));
+    let again = keys.sent(&cell, "admin", &about("erase", &json!({"waitDays": days})));
     assert_eq!(
-        again.1["destroysAtMs"],
-        cell.clock_ms().saturating_add(WAIT),
+        part(&again.1, "/destroysAtMs"),
+        cell.clock_ms().saturating_add(wait),
         "{again:?}"
     );
     let begin = |now| SubjectKeyMove::Begin { now };
@@ -273,7 +274,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
         ends(&cell, begin).is_err(),
         "deletion began before its time"
     );
-    let _at = cell.advance_clock_to(cell.clock_ms().saturating_add(WAIT));
+    let _at = cell.advance_clock_to(cell.clock_ms().saturating_add(wait));
     let late = keys.sent(&cell, "admin", &about("keep", &json!({})));
     assert_eq!(code(&late), (409, "personal.key_moved"));
     assert!(matches!(
@@ -284,7 +285,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     assert_eq!(stuck.stuck.as_deref(), Some("lost"));
     let retried = keys.sent(&cell, "admin", &about("erase", &json!({})));
     assert_eq!(
-        (&retried.1["state"], &retried.1["stuck"]),
+        (part(&retried.1, "/state"), part(&retried.1, "/stuck")),
         (&json!("destroying"), &Value::Null)
     );
     assert_eq!(story(&mut keys, &cell), json!({"personal": "destroying"}));
@@ -308,7 +309,7 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     for doubt in [1, 2] {
         let recheck = keys.sent(&cell, "admin", &about("recheck", &json!({})));
         assert_eq!(recheck.0, 200, "{recheck:?}");
-        assert_eq!(story(&mut keys, &cell)["personal"], "destroyed");
+        assert_eq!(part(&story(&mut keys, &cell), "/personal"), "destroyed");
         let next = cell.next_erasure(cell.clock_ms(), cell.clock_ms());
         assert!(next.is_ok_and(|next| next.is_some_and(|at| at <= cell.clock_ms())));
         let found = cell.ending_personal_text(true, None);
@@ -317,11 +318,15 @@ fn a_persons_text_is_sealed_shown_hidden_and_erased() -> Result<(), Failure> {
     for (swept, word) in [(1, "destroyed"), (2, "erased")] {
         cell.settle_erase_dates(swept)
             .map_err(|error| format!("{error:?}"))?;
-        assert_eq!(story(&mut keys, &cell)["personal"], word, "after {swept}");
+        assert_eq!(
+            part(&story(&mut keys, &cell), "/personal"),
+            word,
+            "after {swept}"
+        );
     }
     keys.checked = false;
     assert_eq!(
-        story(&mut keys, &cell)["personal"],
+        part(&story(&mut keys, &cell), "/personal"),
         "destroyed",
         "erased without a check"
     );
