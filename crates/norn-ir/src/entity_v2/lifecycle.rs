@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::extension::ObjectTypeExtension;
 use super::interface::{InterfaceDef, InterfaceName};
 use super::lifecycle_meet::{
-    InterfaceLifecycleCache, apply_declared_lifecycles, inline_enum_values,
+    Definitions, InterfaceLifecycleCache, apply_declared_lifecycles, enum_values,
     interface_effective_lifecycles, merge_inherited_lifecycles,
 };
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeDef, PropertyId};
+use super::property::PropertyTypeDef;
 use crate::v2::core::{CoreProgram, ReadPath};
 
 #[doc = " Id of a [`Transition`], unique within its lifecycle. Same grammar as a"]
@@ -44,8 +45,9 @@ crate::members::ir_types! {
         #[doc = " least one outgoing transition. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub terminal: Vec<String>,
-        #[doc = " States in which non-lifecycle properties cannot be written. Declared"]
-        #[doc = " transitions may still leave these states. Omitted when empty."]
+        #[doc = " States in which non-lifecycle properties cannot be written and the"]
+        #[doc = " object cannot be deleted. Declared transitions may still leave these"]
+        #[doc = " states. Omitted when empty."]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub immutable: Vec<String>,
         #[doc = " The allowed transitions, in presentation order. A write that changes"]
@@ -339,19 +341,10 @@ impl Transition {
 }
 
 #[must_use]
-pub fn effective_lifecycles<'a>(
-    lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
-    extensions: &[&ObjectTypeExtension],
-    name: &str,
-) -> BTreeMap<PropertyId, Lifecycle> {
-    let no_interfaces = |_name: &str| -> Option<&'a InterfaceDef> { None };
-    effective_lifecycles_with_interfaces(lookup, &no_interfaces, extensions, name)
-}
-
-#[must_use]
 pub fn effective_lifecycles_with_interfaces<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
     interfaces: &dyn Fn(&str) -> Option<&'a InterfaceDef>,
+    property_types: &[PropertyTypeDef],
     extensions: &[&ObjectTypeExtension],
     name: &str,
 ) -> BTreeMap<PropertyId, Lifecycle> {
@@ -365,12 +358,12 @@ pub fn effective_lifecycles_with_interfaces<'a>(
             continue;
         };
         let states = |property: &PropertyId| -> Option<Vec<String>> {
-            visible_enum_states(visible, extensions, property)
+            visible_enum_states(visible, (property_types, extensions), property)
         };
         let previous = std::mem::take(&mut machines);
         let mut inherited = restrict_inherited(previous, &states);
         fold_level_interfaces(
-            interfaces,
+            (interfaces, property_types),
             def,
             &states,
             &mut seen_interfaces,
@@ -388,7 +381,7 @@ pub fn effective_lifecycles_with_interfaces<'a>(
 
 fn visible_enum_states(
     visible: &[&ObjectTypeDef],
-    extensions: &[&ObjectTypeExtension],
+    (property_types, extensions): (&[PropertyTypeDef], &[&ObjectTypeExtension]),
     property: &PropertyId,
 ) -> Option<Vec<String>> {
     visible
@@ -406,7 +399,7 @@ fn visible_enum_states(
                 })
         })
         .filter(|member| !member.is_read_only())
-        .and_then(|member| inline_enum_values(&member.property_type))
+        .and_then(|member| enum_values(&member.property_type, property_types))
 }
 
 fn restrict_inherited(
@@ -430,7 +423,7 @@ fn restrict_inherited(
 }
 
 fn fold_level_interfaces<'a>(
-    interfaces: &dyn Fn(&str) -> Option<&'a InterfaceDef>,
+    (interfaces, property_types): Definitions<'_, 'a>,
     def: &'a ObjectTypeDef,
     states: &dyn Fn(&PropertyId) -> Option<Vec<String>>,
     seen_interfaces: &mut BTreeSet<&'a str>,
@@ -451,8 +444,12 @@ fn fold_level_interfaces<'a>(
         }
         let owners = iface_def.contract_owners(|n: &InterfaceName| interfaces(n.as_str()));
         if owners.iter().any(|owner| !owner.lifecycles.is_empty()) {
-            let (iface_machines, iface_conflicts) =
-                interface_effective_lifecycles(interfaces, &owners, iface_def, cache);
+            let (iface_machines, iface_conflicts) = interface_effective_lifecycles(
+                (interfaces, property_types),
+                &owners,
+                iface_def,
+                cache,
+            );
             merge_inherited_lifecycles(iface_machines, iface_conflicts, states, inherited);
         }
         for owner in owners {
@@ -479,15 +476,6 @@ fn lineage<'a>(
             .and_then(|parent| lookup(parent.as_str()));
     }
     chain
-}
-
-#[must_use]
-pub fn declared_lifecycle_properties<'a>(
-    lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
-    name: &str,
-) -> BTreeSet<PropertyId> {
-    let no_interfaces = |_name: &str| -> Option<&'a InterfaceDef> { None };
-    declared_lifecycle_properties_with_interfaces(lookup, &no_interfaces, name)
 }
 
 #[must_use]

@@ -128,17 +128,6 @@ fn inherit_metadata(
             }
             policy.links.entry(named).or_insert_with(|| target.clone());
         }
-        if let Some(inherited) = own.lifecycles.get(ancestor) {
-            let held = policy.lifecycles.entry(child.clone()).or_default();
-            let mut properties: BTreeSet<String> =
-                held.iter().map(|kept| kept.property.clone()).collect();
-            held.extend(
-                inherited
-                    .iter()
-                    .filter(|lifecycle| properties.insert(lifecycle.property.clone()))
-                    .cloned(),
-            );
-        }
         if let Some(tz) = own.timezones.get(ancestor) {
             policy
                 .timezones
