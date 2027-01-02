@@ -1080,7 +1080,8 @@ verus! {
         matching(probe(term), engine_corpus(world, caller, probe(term), keys)).len()
     }
 
-    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat) {
+    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat)
+    {
         (edits(term), count(term))
     }
 
