@@ -188,6 +188,7 @@ sources = [
     "crates/norn-api/src/object_routes.rs",
     "crates/norn-api/src/object_routes/best_page.rs",
     "crates/norn-api/src/object_routes/indexed_grid.rs",
+    "crates/norn-api/src/object_routes/named_rows.rs",
     "crates/norn-api/src/object_routes/plain_page.rs",
     "crates/norn-api/src/pack_registry.rs",
     "crates/norn-api/src/policy.rs",

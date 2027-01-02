@@ -12,7 +12,8 @@ use norn_api::objects::NornQueriedRecord;
 use norn_api::refusal::codes::{NO_ACTIVE_ACCESS, UNAUTHENTICATED};
 use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::runtime::{
-    DISCLOSURE_AUTHORITY_HEADER, MAX_PROJECTION_KEYS, ProjectionRevision, valid_projection_key,
+    DISCLOSURE_AUTHORITY_HEADER, MAX_PROJECTION_BODY_BYTES, MAX_PROJECTION_KEYS,
+    ProjectionRevision, valid_projection_key,
 };
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, LocalActor, PolicyEngine};
@@ -251,6 +252,14 @@ impl SearchDisclosure {
 
 pub(crate) const PROJECTIONS: &str = "/v2/search/projections";
 pub(crate) const ADMISSION: &str = "/v2/cell/admission";
+
+pub(crate) fn most_body_bytes(method: &str, path: &str) -> usize {
+    if (method, path) == ("POST", PROJECTIONS) {
+        MAX_PROJECTION_BODY_BYTES
+    } else {
+        norn_api::route_table::max_body_bytes(method, path)
+    }
+}
 
 #[doc = "`pub struct SearchPass`"]
 pub struct SearchPass {
@@ -515,7 +524,7 @@ fn projection_request(
             body.push(b',');
         }
         norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
-        if body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES {
+        if body.len() >= MAX_PROJECTION_BODY_BYTES {
             body.truncate(start);
             break;
         }
@@ -584,11 +593,11 @@ pub(crate) async fn search_disclosures(
             let bytes = response.bytes().await.map_err(|_err| unavailable())?;
             let (revision, rows): Projections =
                 serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
-            offset = range.end;
             let batch = candidates.get(range).ok_or_else(unavailable)?;
-            if rows.len() != batch.len() {
+            if rows.is_empty() || rows.len() > batch.len() {
                 return Err(unavailable());
             }
+            offset = offset.checked_add(rows.len()).ok_or_else(unavailable)?;
             if pin.as_ref().is_some_and(|prior| prior != &revision) {
                 continue 'attempt;
             }

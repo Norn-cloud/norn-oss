@@ -389,6 +389,80 @@ fn point_read_closes_snapshot(file: &syn::File) -> bool {
     )
 }
 
+const READABLE_TYPES: &str = r"{
+    let mut readable = BTreeMap::new();
+    for (object_type, _) in keys {
+        if !readable.contains_key(object_type.as_str()) {
+            let asked = match collection(host, scope, Some(actor), object_type, access) {
+                Ok(_) => true,
+                Err(refusal) if matches!(refusal.status, 403 | 404) => false,
+                Err(refusal) => return Err(refusal),
+            };
+            readable.insert(object_type.as_str(), asked);
+        }
+    }
+    Ok(readable)
+}";
+
+const NAMED_ROWS: &str = r#"{
+    let readable = readable_types(host, (scope, actor), keys, access)?;
+    let mut start = None;
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
+    let mut answer = Vec::with_capacity(keys.len());
+    let mut bytes = 0_usize;
+    for batch in keys.chunks(SCAN_BATCH) {
+        let (places, candidates) = locked(host, access, &mut start, |reader| {
+            let mut places = Vec::with_capacity(batch.len());
+            let mut found = Vec::with_capacity(batch.len());
+            for (object_type, id) in batch {
+                let asked = readable.get(object_type.as_str()) == Some(&true)
+                    && reader.model().has_type(object_type);
+                let row = if asked {
+                    reader
+                        .object(MAIN_WORLD, object_type, id)
+                        .map_err(Refusal::host)?
+                } else {
+                    None
+                };
+                places.push(
+                    row.as_ref()
+                        .map(|row| (row.object_type.clone(), row.id.clone())),
+                );
+                found.extend(row);
+            }
+            Ok((places, rows_with_sources(reader, Ok(found))?))
+        })?;
+        let seen = grid_visibility_cached(&mut visibility_cache, candidates);
+        let checked = held_marked_disclosed(host, access, actor, None, seen, &mut start)?;
+        let mut listed = checked
+            .rows
+            .into_iter()
+            .filter_map(|observed| project_listed_row(host, actor, &checked.catalog, observed))
+            .map(|listed| listed.to_queried())
+            .peekable();
+        for place in places {
+            let row = place.and_then(|(object_type, id)| {
+                listed.next_if(|row| row.object_type == object_type && row.id == id)
+            });
+            let row = to_raw_value(&row).map_err(Refusal::host)?;
+            bytes = bytes.saturating_add(row.get().len());
+            if bytes > most_bytes && !answer.is_empty() {
+                return Ok(answer);
+            }
+            answer.push(row);
+        }
+        if listed.next().is_some() {
+            return Err(Refusal::host("a checked row has no place in its batch"));
+        }
+    }
+    Ok(answer)
+}"#;
+
+fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
+    same_body(file, "readable_types", READABLE_TYPES)
+        && same_body(file, "get_named_rows", NAMED_ROWS)
+}
+
 fn queried_reader(file: &syn::File) -> bool {
     same_body(
         file,
@@ -498,6 +572,14 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "absent, hidden and visible point reads must all close the same snapshot before returning",
         );
     }
+    let named = parse(root, "crates/norn-api/src/object_routes/named_rows.rs")?;
+    if !named_rows_answer_one_snapshot(&named) {
+        fail(
+            findings,
+            "named row batch",
+            "every named row must pass its type grant, row grant and markings in the snapshot of the whole answer, in the order it was asked",
+        );
+    }
     if !queried_reader(&routes) {
         fail(
             findings,
@@ -563,6 +645,34 @@ mod tests {
             let mutant = source.replace(old, new);
             assert_ne!(source, mutant, "{old}");
             assert!(!matches(&mutant), "{old}");
+        }
+    }
+
+    #[test]
+    fn named_rows_keep_one_snapshot_and_every_grant() {
+        let (types, rows) = (super::READABLE_TYPES, super::NAMED_ROWS);
+        let source = format!("fn readable_types() {types} fn get_named_rows() {rows}");
+        assert!(super::named_rows_answer_one_snapshot(&parsed(&source)));
+        for (old, new) in [
+            ("Some(actor), object_type", "None, object_type"),
+            ("403 | 404) => false", "403 | 404) => true"),
+            ("== Some(&true)", "!= Some(&true)"),
+            (
+                "locked(host, access, &mut start",
+                "locked(host, access, &mut None",
+            ),
+            ("new(host, access, actor)", "new(host, access, other)"),
+            ("None, seen, &mut start", "None, seen, &mut None"),
+            ("object_type && row.id == id", "object_type"),
+            ("row.object_type == object_type &&", ""),
+            ("bytes > most_bytes", "false"),
+            ("!answer.is_empty()", "true"),
+            ("listed.next().is_some()", "false"),
+        ] {
+            let mutant = source.replacen(old, new, 1);
+            assert_ne!(source, mutant, "{old}");
+            let code = parsed(&mutant);
+            assert!(!super::named_rows_answer_one_snapshot(&code), "{old}");
         }
     }
 

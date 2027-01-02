@@ -163,6 +163,7 @@
         "crates/norn-api/src/object_routes.rs",
         "crates/norn-api/src/object_query.rs",
         "crates/norn-api/src/object_routes/indexed_grid.rs",
+        "crates/norn-api/src/object_routes/named_rows.rs",
         "crates/norn-cell/src/read/links.rs",
         "crates/norn-cell/src/link_lineage.rs",
         "crates/norn-api/src/runtime.rs"

@@ -37,7 +37,9 @@ use crate::label_routes::{
     LABELS_PATH, LabelsOutcome, LabelsQuery, NornLabelsCatalog, get_labels, get_labels_conditional,
 };
 use crate::object_query::ObjectQueryParams;
-use crate::object_routes::{QueryBounds, get_object_query_within, get_queried_object};
+use crate::object_routes::{
+    QueryBounds, get_named_rows, get_object_query_within, get_queried_object,
+};
 use crate::pack_registry::{CompiledPack, global_pack_registry};
 use crate::policy::{LocalActor, PolicyEngine, PolicyObjectAccess, admitted_request, with_actor};
 use crate::privacy::{
@@ -56,7 +58,9 @@ pub use disclosure::DISCLOSURE_AUTHORITY_HEADER;
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
 
-pub const MAX_PROJECTION_KEYS: usize = 64;
+pub const MAX_PROJECTION_KEYS: usize = 16_384;
+pub const MAX_PROJECTION_BODY_BYTES: usize = 1_048_576;
+const MAX_PROJECTION_ANSWER_BYTES: usize = 8_388_608;
 pub type ProjectionRevision = (u64, u64, (u64, String));
 
 #[must_use]
@@ -794,6 +798,16 @@ impl<E: SqlEngine> CellRuntime<E> {
         request: &HttpRequest,
         actor: Option<&LocalActor>,
     ) -> Result<HttpResponse, Refusal> {
+        self.project_batch_within(request, actor, MAX_PROJECTION_ANSWER_BYTES)
+    }
+
+    #[doc(hidden)]
+    pub fn project_batch_within(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+        most_bytes: usize,
+    ) -> Result<HttpResponse, Refusal> {
         use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
         use crate::live::LiveCell as _;
         let actor = actor
@@ -843,14 +857,18 @@ impl<E: SqlEngine> CellRuntime<E> {
             org_id: Some(scope.org_id.clone()),
             environment_id: Some(scope.environment_id.clone()),
         };
-        let mut rows = Vec::with_capacity(keys.len());
-        for (ty, id) in keys {
-            rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
-                Ok(row) => Some(row),
-                Err(error) if matches!(error.status, 403 | 404) => None,
-                Err(error) => return Err(error),
-            });
-        }
+        let rows = {
+            let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            with_actor(Some(actor), || {
+                get_named_rows(
+                    &self.host.reads(),
+                    (&query, &actor.user_id),
+                    &keys,
+                    &PolicyObjectAccess,
+                    most_bytes,
+                )
+            })?
+        };
         if pin != revision()? {
             return Err(crate::object_routes::snapshot_moved());
         }

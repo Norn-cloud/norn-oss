@@ -257,7 +257,8 @@ PROVIDERS = [
         "assumption": "the supplied row and field evidence is current",
         "claim": "Target claim remains open. Prove governed search binds the current cell projection to its indexed candidate.",
         "producers": [
-            {"domain": "authority", "path": "crates/norn-api/src/runtime.rs", "symbol": "CellRuntime::project_batch"},
+            {"domain": "authority", "path": "crates/norn-api/src/runtime.rs", "symbol": "CellRuntime::project_batch_within"},
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes/named_rows.rs", "symbol": "get_named_rows"},
             {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "projection_request"},
             {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "search_disclosures"},
             {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "matches_projection"},
@@ -437,7 +438,8 @@ REQUIRED_PRODUCERS = {
         ("execution", "crates/norn-core/src/scaled.rs", "rounded_quotient"),
     },
     "SEARCH-CURRENT-DISCLOSURE": {
-        ("authority", "crates/norn-api/src/runtime.rs", "CellRuntime::project_batch"),
+        ("authority", "crates/norn-api/src/runtime.rs", "CellRuntime::project_batch_within"),
+        ("authority", "crates/norn-api/src/object_routes/named_rows.rs", "get_named_rows"),
         ("authority", "crates/norn-cell-rivet/src/access.rs", "projection_request"),
         ("authority", "crates/norn-cell-rivet/src/access.rs", "search_disclosures"),
         ("authority", "crates/norn-cell-rivet/src/access.rs", "matches_projection"),

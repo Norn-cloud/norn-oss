@@ -23,8 +23,20 @@ fn ends_with(block: &syn::Block, template: &str) -> bool {
 }
 
 fn binds_projection_batch(file: &syn::File) -> bool {
-    syn::parse_str::<syn::Item>("pub const MAX_PROJECTION_KEYS: usize = 64;")
-        .is_ok_and(|limit| file.items.contains(&limit))
+    [
+        "pub const MAX_PROJECTION_KEYS: usize = 16_384;",
+        "pub const MAX_PROJECTION_BODY_BYTES: usize = 1_048_576;",
+        "const MAX_PROJECTION_ANSWER_BYTES: usize = 8_388_608;",
+    ]
+    .iter()
+    .all(|limit| syn::parse_str::<syn::Item>(limit).is_ok_and(|limit| file.items.contains(&limit)))
+        && exact(
+            file,
+            "project_batch",
+            "{
+        self.project_batch_within(request, actor, MAX_PROJECTION_ANSWER_BYTES)
+    }",
+        )
         && exact(
             file,
             "valid_projection_key",
@@ -34,7 +46,7 @@ fn binds_projection_batch(file: &syn::File) -> bool {
         )
         && exact(
             file,
-            "project_batch",
+            "project_batch_within",
             r#"{
         use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
         use crate::live::LiveCell as _;
@@ -85,14 +97,18 @@ fn binds_projection_batch(file: &syn::File) -> bool {
             org_id: Some(scope.org_id.clone()),
             environment_id: Some(scope.environment_id.clone()),
         };
-        let mut rows = Vec::with_capacity(keys.len());
-        for (ty, id) in keys {
-            rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
-                Ok(row) => Some(row),
-                Err(error) if matches!(error.status, 403 | 404) => None,
-                Err(error) => return Err(error),
-            });
-        }
+        let rows = {
+            let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            with_actor(Some(actor), || {
+                get_named_rows(
+                    &self.host.reads(),
+                    (&query, &actor.user_id),
+                    &keys,
+                    &PolicyObjectAccess,
+                    most_bytes,
+                )
+            })?
+        };
         if pin != revision()? {
             return Err(crate::object_routes::snapshot_moved());
         }
@@ -495,6 +511,16 @@ fn binds_reuse(file: &syn::File) -> bool {
 fn binds_projection_request(file: &syn::File) -> bool {
     exact(
         file,
+        "most_body_bytes",
+        r#"{
+    if (method, path) == ("POST", PROJECTIONS) {
+        MAX_PROJECTION_BODY_BYTES
+    } else {
+        norn_api::route_table::max_body_bytes(method, path)
+    }
+}"#,
+    ) && exact(
+        file,
         "projection_request",
         r"{
         let mut end = offset;
@@ -511,7 +537,7 @@ fn binds_projection_request(file: &syn::File) -> bool {
                 body.push(b',');
             }
             norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
-            if body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES {
+            if body.len() >= MAX_PROJECTION_BODY_BYTES {
                 body.truncate(start);
                 break;
             }
@@ -643,11 +669,11 @@ fn binds_one_revision(file: &syn::File) -> bool {
             let bytes = response.bytes().await.map_err(|_err| unavailable())?;
             let (revision, rows): Projections =
                 serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
-            offset = range.end;
             let batch = candidates.get(range).ok_or_else(unavailable)?;
-            if rows.len() != batch.len() {
+            if rows.is_empty() || rows.len() > batch.len() {
                 return Err(unavailable());
             }
+            offset = offset.checked_add(rows.len()).ok_or_else(unavailable)?;
             if pin.as_ref().is_some_and(|prior| prior != &revision) {
                 continue 'attempt;
             }
@@ -1103,8 +1129,8 @@ mod tests {
             binds_projection_batch,
             &[
                 (
-                    "MAX_PROJECTION_KEYS: usize = 64",
-                    "MAX_PROJECTION_KEYS: usize = 65",
+                    "MAX_PROJECTION_KEYS: usize = 16_384",
+                    "MAX_PROJECTION_KEYS: usize = 16_385",
                 ),
                 ("a.verified && a.is_valid()", "a.is_valid()"),
                 ("if request.query", "if other.query"),
@@ -1118,11 +1144,18 @@ mod tests {
                 ("head.map_err(|_err| unavailable())?", "0"),
                 ("rules.model.ok_or_else(unavailable)?", "0"),
                 ("rules.policy.ok_or_else(unavailable)?", "other"),
+                ("(&query, &actor.user_id)", "(&query, &other.user_id)"),
+                ("&keys,\n", "&keys[1..],\n"),
                 (
-                    "self.get_object(&query, Some(actor), &ty, &id)",
-                    "self.get_object(&query, None, &ty, &id)",
+                    "BODY_BYTES: usize = 1_048_576",
+                    "BODY_BYTES: usize = 65_536",
                 ),
-                ("matches!(error.status, 403 | 404)", "true"),
+                ("ANSWER_BYTES: usize = 8_388_608", "ANSWER_BYTES: usize = 1"),
+                ("actor, MAX_PROJECTION_ANSWER_BYTES", "actor, usize::MAX"),
+                (
+                    "                    &PolicyObjectAccess,\n                    most_bytes",
+                    "                    &other,\n                    most_bytes",
+                ),
                 ("pin != revision()?", "false"),
                 ("Ok((pin, rows))", "Ok((pin, raw))"),
                 (
@@ -1328,10 +1361,9 @@ mod tests {
                     "meter_json_verbatim(&mut body, key)",
                     "meter_json_verbatim(&mut body, other)",
                 ),
-                (
-                    "body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES",
-                    "false",
-                ),
+                ("body.len() >= MAX_PROJECTION_BODY_BYTES", "false"),
+                ("== (\"POST\", PROJECTIONS)", "!= (\"POST\", PROJECTIONS)"),
+                ("max_body_bytes(method, path)", "max_body_bytes(path, path)"),
                 ("body.truncate(start)", "body.clear()"),
                 ("get(offset..)", "get(0..)"),
                 ("take(MAX_PROJECTION_KEYS)", "take(usize::MAX)"),
@@ -1354,9 +1386,13 @@ mod tests {
                 ("row.scope == scope", "row.scope != scope"),
                 ("&scope.key(), ty, id", "&other.key(), ty, id"),
                 ("let mut offset = 0", "let mut offset = 1"),
-                ("offset = range.end", "offset = range.start"),
+                (
+                    "offset.checked_add(rows.len())",
+                    "offset.checked_add(batch.len())",
+                ),
                 ("candidates.get(range)", "candidates.get(..)"),
-                ("rows.len() != batch.len()", "false"),
+                ("rows.is_empty() ||", ""),
+                ("rows.len() > batch.len()", "false"),
                 ("prior != &revision", "false"),
                 ("pin = Some(revision)", "pin = None"),
                 ("matches_projection(&row, &scope_key, ty, id)", "true"),
