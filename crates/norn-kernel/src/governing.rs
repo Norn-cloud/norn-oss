@@ -120,6 +120,8 @@ mod tests {
             assert_eq!(fresh, Some(digest(0)));
             let alone = GoverningArtifacts::digest(Some(&held[0]), None).expect("digest");
             assert_eq!(alone == digest(0), lists[1].is_empty());
+            let absent = GoverningArtifacts::digest(None, Some(&held[1])).expect("digest");
+            assert_eq!(absent == digest(0), lists[0].is_empty());
         })
         .settings(norn_testkit::hegel_settings(256))
         .run();
