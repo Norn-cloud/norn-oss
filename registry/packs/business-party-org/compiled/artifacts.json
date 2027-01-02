@@ -581,6 +581,159 @@
               ]
             }
           }
+        ],
+        "invariants": [
+          {
+            "id": "effective_date_range",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "effective_date_range",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "directory.Agreement",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "effective_from"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "effective_to"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "date"
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "arg": 1,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "cond": 2,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "effective_from"
+                                }
+                              },
+                              "ty": {
+                                "kind": "date"
+                              }
+                            }
+                          ],
+                          "result": 4
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 1
+                              },
+                              "ty": {
+                                "kind": "date"
+                              }
+                            }
+                          ],
+                          "result": 3
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "from": 0,
+                        "kind": "days-between",
+                        "to": 5
+                      },
+                      "ty": {
+                        "hi": 3652058,
+                        "kind": "int",
+                        "lo": -3652058
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 0
+                        }
+                      },
+                      "ty": {
+                        "hi": 0,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 6,
+                        "rhs": 7
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 8
+                }
+              }
+            },
+            "message": "An agreement has a valid effective date and any end date falls on or after it."
+          }
         ]
       }
     },
@@ -728,6 +881,161 @@
               "kind": "integer"
             }
           }
+        ],
+        "invariants": [
+          {
+            "id": "evidence_digest",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "evidence_digest",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "directory.Document",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "evidence_digest"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "arg": 0,
+                        "fun": "trim",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": ""
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      }
+                    },
+                    {
+                      "id": 3,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 1,
+                        "rhs": 2
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "cond": 3,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 7,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 7
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "digest"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 5,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "evidence_digest"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 6,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 4,
+                                "rhs": 5
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 6
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 8
+                }
+              }
+            },
+            "message": "The document and its evidence contract retain the same non-empty digest."
+          }
         ]
       }
     },
@@ -769,138 +1077,9 @@
       },
       "rationale": "An agreement has a valid effective date and any end date falls on or after it.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "effective_from"
-                  }
-                },
-                "ty": {
-                  "kind": "date"
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "effective_to"
-                  }
-                },
-                "ty": {
-                  "inner": {
-                    "kind": "date"
-                  },
-                  "kind": "option"
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "arg": 1,
-                  "fun": "is-some",
-                  "kind": "un"
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 5,
-                "op": {
-                  "cond": 2,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "effective_from"
-                          }
-                        },
-                        "ty": {
-                          "kind": "date"
-                        }
-                      }
-                    ],
-                    "result": 4
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "unwrap",
-                          "value": 1
-                        },
-                        "ty": {
-                          "kind": "date"
-                        }
-                      }
-                    ],
-                    "result": 3
-                  }
-                },
-                "ty": {
-                  "kind": "date"
-                }
-              },
-              {
-                "id": 6,
-                "op": {
-                  "from": 0,
-                  "kind": "days-between",
-                  "to": 5
-                },
-                "ty": {
-                  "hi": 3652058,
-                  "kind": "int",
-                  "lo": -3652058
-                }
-              },
-              {
-                "id": 7,
-                "op": {
-                  "kind": "const",
-                  "value": {
-                    "kind": "int",
-                    "value": 0
-                  }
-                },
-                "ty": {
-                  "hi": 0,
-                  "kind": "int",
-                  "lo": 0
-                }
-              },
-              {
-                "id": 8,
-                "op": {
-                  "fun": "ge",
-                  "kind": "bin",
-                  "lhs": 6,
-                  "rhs": 7
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 8
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "directory.Agreement",
+        "invariantId": "effective_date_range"
       },
       "scope": {
         "objectTypes": [
@@ -952,140 +1131,9 @@
       },
       "rationale": "The document and its evidence contract retain the same non-empty digest.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "evidence_digest"
-                  }
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "arg": 0,
-                  "fun": "trim",
-                  "kind": "un"
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "kind": "const",
-                  "value": {
-                    "kind": "text",
-                    "value": ""
-                  }
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 0
-                }
-              },
-              {
-                "id": 3,
-                "op": {
-                  "fun": "ne",
-                  "kind": "bin",
-                  "lhs": 1,
-                  "rhs": 2
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 8,
-                "op": {
-                  "cond": 3,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 7,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 7
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "digest"
-                          }
-                        },
-                        "ty": {
-                          "kind": "text",
-                          "maxBytes": 65536
-                        }
-                      },
-                      {
-                        "id": 5,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "evidence_digest"
-                          }
-                        },
-                        "ty": {
-                          "kind": "text",
-                          "maxBytes": 65536
-                        }
-                      },
-                      {
-                        "id": 6,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 4,
-                          "rhs": 5
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 6
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 8
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "directory.Document",
+        "invariantId": "evidence_digest"
       },
       "scope": {
         "objectTypes": [

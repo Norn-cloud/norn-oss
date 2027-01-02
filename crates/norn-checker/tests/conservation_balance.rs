@@ -1906,10 +1906,11 @@ fn two_pinned_events_do_not_falsely_emit_unbalanced() {
 
 #[test]
 fn unmodeled_effects_inverse_linker_prevents_certification() {
-    norn_testkit::finite::check_property([false, true], |writes_unmodeled| {
+    norn_testkit::finite::check_property(0_u8..4, |at| {
+        let (writes_unmodeled, through_interface) = (at & 1 != 0, at & 2 != 0);
         let mut artifacts = valued_interfaces_and_law();
         artifacts.extend(journal_entities());
-        let base_line = env(
+        let mut base_line = env(
             &ArtifactKind::Entity,
             "acme.BaseLine.entity",
             "BaseLine",
@@ -1950,6 +1951,24 @@ fn unmodeled_effects_inverse_linker_prevents_certification() {
                 }
             }),
         );
+        if through_interface {
+            let link = json!({
+                "id": "event", "target": "core.ValuedEvent", "inverse": "effects",
+                "cardinality": {"to": "one", "from": "many"}
+            });
+            let feeds = json!({"name": "acme.Feeds", "properties": [], "links": [link]});
+            artifacts.push(env(
+                &ArtifactKind::Entity,
+                "acme.Feeds.interface",
+                "Feeds",
+                json!({"entityVersion": "2.0", "interface": feeds}),
+            ));
+            mutate_payload(&mut base_line, |payload| {
+                payload["objectType"]["implements"] = json!(["acme.Feeds"]);
+                let link = payload["objectType"]["links"][0].as_object_mut();
+                assert!(link.and_then(|link| link.remove("inverse")).is_some());
+            });
+        }
         artifacts.push(base_line);
         let d = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
         let c = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
@@ -2015,6 +2034,6 @@ fn unmodeled_effects_inverse_linker_prevents_certification() {
         artifacts.push(policy);
         let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
         let cert = report.balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID);
-        assert_eq!(cert.is_some(), !writes_unmodeled);
+        assert_eq!(cert.is_some(), !writes_unmodeled, "{through_interface}");
     });
 }

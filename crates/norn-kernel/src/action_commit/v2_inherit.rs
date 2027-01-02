@@ -22,6 +22,7 @@ pub(super) fn resolve(
 ) -> Result<V2Policy, String> {
     carry_markings(&mut policy, artifacts)?;
     let contracts = RuleContracts::of_artifacts(artifacts)?;
+    policy.types = contracts.types_by_kind();
     if !contracts.parents().is_empty() {
         let own = policy.clone();
         for child in contracts.parents().keys() {
@@ -40,6 +41,8 @@ pub(super) fn resolve(
     for (name, laws) in inherited.chain(contracts.interface_laws()?) {
         policy.laws.entry(name).or_default().extend(laws);
     }
+    policy.list_laws = norn_checker::v2_ext::list_laws::list_laws(artifacts, &contracts);
+    policy.index_far_laws(&contracts);
     Ok(policy)
 }
 

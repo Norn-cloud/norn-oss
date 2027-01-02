@@ -302,3 +302,133 @@ fn a_limit_covers_every_type_below_the_one_that_states_it() -> TestResult {
         Ok(())
     })
 }
+
+const DRAFT: &str = "stock.Draft";
+const SHEET: &str = "stock.Sheet";
+
+#[derive(Clone, Copy, Debug)]
+struct Shared {
+    memo: Option<&'static str>,
+    letter: Option<&'static str>,
+    draft: Option<&'static str>,
+    first: &'static str,
+    second: &'static str,
+    saved: Saved,
+}
+
+fn shared() -> impl Iterator<Item = Shared> {
+    let stated = [None, Some("stock.Written"), Some("stock.Signed")];
+    let kinds = [MEMO, LETTER, DRAFT];
+    stated.into_iter().flat_map(move |memo| {
+        stated.into_iter().flat_map(move |letter| {
+            stated.into_iter().flat_map(move |draft| {
+                kinds.into_iter().flat_map(move |first| {
+                    kinds.into_iter().flat_map(move |second| {
+                        [Saved::Together, Saved::InTurn, Saved::Replaced].map(|saved| Shared {
+                            memo,
+                            letter,
+                            draft,
+                            first,
+                            second,
+                            saved,
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn shared_model(case: Shared) -> TestResult<Model> {
+    let text = json!([{"id": "text", "type": {"kind": "text"}}]);
+    let held = |interface: Option<&'static str>| interface.into_iter().collect::<Vec<_>>();
+    let links = json!([link((false, false), SHEET)]);
+    let mut types = [
+        json!({"name": SHEET, "properties": text}),
+        json!({"name": MEMO, "properties": text, "implements": held(case.memo), "links": links}),
+        json!({"name": LETTER, "properties": text, "implements": held(case.letter), "links": links}),
+        json!({"name": DRAFT, "extends": LETTER, "properties": [],
+            "implements": held(case.draft)}),
+    ]
+    .into_iter()
+    .map(from_value::<ObjectTypeDef>)
+    .collect::<Result<Vec<_>, _>>()?;
+    types.extend(kernel_record_types_recording_claim_deltas());
+    let interfaces = [
+        json!({"name": "stock.Listed", "links": [link((false, true), SHEET)]}),
+        json!({"name": "stock.Written", "extends": ["stock.Listed"]}),
+        json!({"name": "stock.Signed", "links": [link((false, true), SHEET)]}),
+    ]
+    .into_iter()
+    .map(from_value)
+    .collect::<Result<Vec<_>, _>>()?;
+    Ok(Model::from_definitions_with_interfaces(
+        &types,
+        &[],
+        &interfaces,
+    )?)
+}
+
+#[test]
+fn a_limit_of_an_interface_covers_every_type_that_has_it() -> TestResult {
+    check_oracle(shared(), |case| {
+        let mut store = HostStore::open_in_memory(shared_model(case)?)?;
+        let text = || BTreeMap::from([("text".to_owned(), RuntimeValue::from("given"))]);
+        let rows = [(case.first, "a"), (case.second, "b"), (SHEET, "x")];
+        let rows = rows.map(|(kind, key)| put_row(kind, key, text()));
+        store.commit(&writes_batch(SCOPE, 1, rows.into()))?;
+        let mut cell: Cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+        let add = |kind: &str, source: &str| LinkWrite {
+            key: LinkKey::new(
+                FactKey::new(kind, source),
+                "corrects",
+                FactKey::new(SHEET, "x"),
+            ),
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        };
+        let (held, then) = (add(case.first, "a"), add(case.second, "b"));
+        let mut save = |links: Vec<LinkWrite>| {
+            let saved = cell.commit(CellCommit {
+                links,
+                ..CellCommit::empty()
+            });
+            let version = cell.load_link(&held.key).map(|link| link.version);
+            (saved.map(|_| ()), version)
+        };
+        let last = if case.saved == Saved::Together {
+            save(vec![held.clone(), then]).0
+        } else {
+            let (saved, version) = save(vec![held.clone()]);
+            saved.map_err(|refused| format!("{case:?} {refused}"))?;
+            let mut links = vec![then];
+            if case.saved == Saved::Replaced {
+                links.push(LinkWrite {
+                    key: held.key.clone(),
+                    expected: version?,
+                    mutation: LinkMutation::Remove,
+                });
+            }
+            save(links).0
+        };
+        let stated = |kind: &str| match kind {
+            MEMO => [case.memo, None],
+            DRAFT => [case.letter, case.draft],
+            _ => [case.letter, None],
+        };
+        let (first, second) = (stated(case.first), stated(case.second));
+        let shared = first
+            .iter()
+            .flatten()
+            .any(|held| second.contains(&Some(*held)));
+        let limited = case.saved != Saved::Replaced && shared;
+        match last {
+            Ok(()) => assert!(!limited, "{case:?}"),
+            Err(CommitError::LinkCardinality { .. }) => assert!(limited, "{case:?}"),
+            Err(other) => return Err(format!("{case:?} {other}").into()),
+        }
+        Ok(())
+    })
+}

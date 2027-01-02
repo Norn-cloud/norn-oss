@@ -364,6 +364,77 @@ fn the_browser_leaves_records_with_change_rules_to_the_server() -> TestResult {
     })
 }
 
+fn with_law_on_list(owner: &str) -> TestResult<Vec<Value>> {
+    let mut documents = documents(false)?;
+    let bin = documents
+        .iter()
+        .find(|doc| doc.pointer("/payload/objectType/name") == Some(&json!("stock.Bin")))
+        .ok_or("bin")?
+        .clone();
+    let up = json!({"from": "many", "to": "one"});
+    for (name, target, inverse) in [
+        ("Crate", "stock.Bin", "crates"),
+        ("Label", "stock.Crate", "labels"),
+    ] {
+        let mut member = bin.clone();
+        set(
+            &mut member,
+            "artifactId",
+            json!(format!("stock.{name}.entity")),
+        );
+        set(&mut member, "name", json!(name));
+        set(
+            &mut member,
+            "payload",
+            json!({"entityVersion": "2.0", "objectType": {"name": format!("stock.{name}"),
+                "properties": [{"id": "note", "type": {"kind": "integer"}}],
+                "links": [{"id": "on", "target": target, "inverse": inverse,
+                    "cardinality": up}]}}),
+        );
+        documents.push(member);
+    }
+    let role = match owner {
+        "stock.Bin" => "crates",
+        "stock.Crate" => "labels",
+        _ => return Ok(documents),
+    };
+    let digit = json!({"kind": "int", "lo": 0, "hi": 9});
+    let list = json!({"kind": "list", "maxLen": 100,
+        "elem": {"kind": "record", "members": {"note": digit}}});
+    let expression = json!({"params": [], "body": {"result": 2, "lets": [
+        {"id": 0, "ty": list, "op": {"kind": "read", "path": {"alias": "self", "property": role}}},
+        {"id": 1, "ty": digit, "op": {"kind": "const", "value": {"kind": "int", "value": 9}}},
+        {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "tally", "list": 0,
+            "measure": {"kind": "sum-compare", "field": "note", "cmp": "less-or-equal", "rhs": 1}}}
+    ]}});
+    let mut law = bin;
+    set(&mut law, "artifactId", json!("stock.adds_up.law"));
+    set(&mut law, "name", json!("adds_up"));
+    set(&mut law, "kind", json!("law"));
+    set(
+        &mut law,
+        "payload",
+        json!({"id": "stock.adds_up", "lawVersion": "0.1", "owner": "stock",
+            "severity": "error", "subject": owner, "modality": {"kind": "always"},
+            "response": {"kind": "predicate", "expression": expression}}),
+    );
+    documents.push(law);
+    Ok(documents)
+}
+
+#[test]
+fn the_browser_leaves_records_in_an_added_up_list_to_the_server() -> TestResult {
+    let domain = ["", "stock.Bin", "stock.Crate"];
+    norn_testkit::finite::check_oracle(domain, |owner| {
+        let preflight = pick(&pack(&with_law_on_list(owner)?)?, 5);
+        let code = preflight.refusal.map(|refusal| refusal.code);
+        let expected = (owner == "stock.Bin").then_some("v2.wasm.unsupported_clause");
+        assert_eq!(code.as_deref(), expected, "{owner}");
+        assert_eq!(preflight.can_run, expected.is_none(), "{owner}");
+        Ok(())
+    })
+}
+
 #[test]
 fn a_resubmitted_call_has_the_same_input_and_any_ids_it_recorded() -> TestResult {
     let ids = |bin: &str| BTreeMap::from([("bin".to_owned(), bin.to_owned())]);

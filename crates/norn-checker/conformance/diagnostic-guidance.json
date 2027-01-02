@@ -1264,6 +1264,10 @@
     "fix": "Fix the LawIR document to match the closed law schema with valid scope, response, bindings, and predicate fields."
   },
   {
+    "code": "law.validation.not_applied",
+    "fix": "State the rule in the invariants of the type it is about and let the law refer to it, or let the law add up one list of linked records."
+  },
+  {
     "code": "law.validation.unsupported_temporal",
     "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
   },
@@ -3018,6 +3022,10 @@
   {
     "code": "ui.tier.custom_contract",
     "fix": "Declare the entry's density with its renderer, and never let an opaque island render or handle field values."
+  },
+  {
+    "code": "v2.action.link_not_set",
+    "fix": "Give the link in the action's write, bind the one existing record it points to, or declare the link optional."
   },
   {
     "code": "v2.bound.refuted",

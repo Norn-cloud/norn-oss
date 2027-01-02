@@ -47,6 +47,21 @@ fn direct_program_reads(program: &CoreProgram) -> BTreeSet<String> {
     props
 }
 
+pub(super) fn kernel_links<'a>(
+    catalog: &TypeCatalog<'a>,
+    held: &ObjectTypeName,
+) -> impl Iterator<Item = &'a str> + use<'a> {
+    let on_event = catalog.reversals_for_event(held).into_iter();
+    let on_event = on_event.flat_map(|spec| {
+        let chain = spec.chain.iter();
+        let chained = chain.flat_map(|chain| [&chain.previous_link, &chain.parent_link]);
+        [&spec.link].into_iter().chain(chained)
+    });
+    let on_parent = catalog.reversals_for_parent(held).into_iter();
+    let on_parent = on_parent.filter_map(|spec| Some(&spec.chain.as_ref()?.latest_link));
+    on_event.chain(on_parent).map(norn_ir::LinkId::as_str)
+}
+
 fn join_expr(parts: Vec<LabelExpr>) -> LabelExpr {
     if parts.is_empty() {
         LabelExpr::Static {
@@ -1232,4 +1247,46 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn every_link_the_kernel_writes_is_named_for_the_type_that_holds_it() {
+    use serde_json::json;
+    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+        {"name": "demo.Entry", "properties": []},
+        {"name": "demo.Special", "extends": "demo.Entry", "properties": []},
+        {"name": "demo.Account", "properties": []},
+        {"name": "demo.Other", "properties": []}
+    ]))
+    .unwrap_or_default();
+    assert_eq!(types.len(), 4);
+    let domain = ["demo.Entry", "demo.Special", "demo.Account", "demo.Other"]
+        .into_iter()
+        .flat_map(|held| [(held, false), (held, true)]);
+    norn_testkit::finite::check_property(domain, |(held, chained)| {
+        let mut spec = json!({"event": "demo.Entry", "link": "undoes",
+            "reversedProperty": "undone", "isReversalProperty": "undoing"});
+        if chained && let Some(spec) = spec.as_object_mut() {
+            let chain = json!({"parent": "demo.Account", "parentLink": "account",
+                "previousLink": "before", "latestLink": "latest", "revisionProperty": "revision"});
+            spec.insert("order".to_owned(), json!("latest_first"));
+            spec.insert("chain".to_owned(), chain);
+        }
+        let specs: Vec<norn_ir::v2::ReversalSpec> =
+            serde_json::from_value(json!([spec])).unwrap_or_default();
+        let catalog = TypeCatalog::new(&types).with_reversals(&specs);
+        let found: BTreeSet<_> = kernel_links(&catalog, &ObjectTypeName(held.to_owned())).collect();
+        let expected: &[&str] = match (held, chained) {
+            ("demo.Entry" | "demo.Special", false) => &["undoes"],
+            ("demo.Entry" | "demo.Special", true) => &["undoes", "before", "account"],
+            ("demo.Account", true) => &["latest"],
+            _ => &[],
+        };
+        assert_eq!(
+            found,
+            expected.iter().copied().collect(),
+            "{held} {chained}"
+        );
+    });
 }

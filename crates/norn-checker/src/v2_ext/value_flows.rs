@@ -5,8 +5,8 @@ use super::law_flow::{self, canonical_declassify_rule};
 use super::{
     ActionFlows, ArtifactEnvelope, Audit, BTreeMap, BTreeSet, CoreProgram, EXT, GoverningLaw,
     LabelExpr, LabelSet, MarkingId, ObjectTypeName, Op, ProgramFacts, PropertyId, ReadPath, Sink,
-    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, member, programs,
-    snapshot_env, strings,
+    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, programs, snapshot_env,
+    strings,
 };
 use crate::ifc::flow_core::covers;
 
@@ -109,17 +109,17 @@ impl World {
         &self,
         aliases: &BTreeMap<String, String>,
         path: &ReadPath,
+        types: &law_flow::TypesByKind,
     ) -> Option<Vec<MarkedPlace>> {
-        let mut object_type = aliases.get(&path.alias)?.clone();
-        let mut places = vec![MarkedPlace::whole(&object_type)];
-        for hop in &path.hops {
-            let links = at(self.objects.get(&object_type)?, "/links");
-            object_type = at(member(links, hop.as_str()), "/target")
-                .as_str()?
-                .to_owned();
-            places.push(MarkedPlace::whole(&object_type));
-        }
-        places.push(MarkedPlace::field(&object_type, path.property.as_str()));
+        let start = ObjectTypeName(aliases.get(&path.alias)?.clone());
+        let stages = self.stages(&start, path, types)?;
+        let mut places = vec![MarkedPlace::whole(start.as_str())];
+        let reached = stages.iter().flatten();
+        places.extend(reached.map(|reached| MarkedPlace::whole(reached.as_str())));
+        let alone = BTreeSet::from([start]);
+        let ends = stages.last().unwrap_or(&alone).iter();
+        let field = path.property.as_str();
+        places.extend(ends.map(|end| MarkedPlace::field(end.as_str(), field)));
         Some(places)
     }
 
@@ -127,10 +127,11 @@ impl World {
         &self,
         aliases: &BTreeMap<String, String>,
         read: impl IntoIterator<Item = (ReadPath, Option<MarkingId>)>,
+        types: &law_flow::TypesByKind,
     ) -> Option<Sources> {
         let mut sources = Sources::new();
         for (path, released) in read {
-            let places = self.places(aliases, &path)?.into_iter();
+            let places = self.places(aliases, &path, types)?.into_iter();
             sources.extend(places.map(|place| Source {
                 place,
                 released: released.clone(),
@@ -177,7 +178,7 @@ impl World {
             let released = released.map(|marking| MarkingId(marking.to_owned()));
             read.extend(paths.into_iter().map(|path| (path, released.clone())));
         }
-        self.sources(aliases, read)
+        self.sources(aliases, read, &law_flow::TypesByKind::new())
     }
 
     fn value_flows(
@@ -298,12 +299,16 @@ impl World {
                     fields.insert(key);
                     continue;
                 }
-                let read = self.places(&law.slice_aliases, &path);
-                if let Some(read) = read.and_then(|mut places| places.pop()) {
+                let read = self.places(&law.slice_aliases, &path, &self.types);
+                for read in read.into_iter().flatten() {
                     fields.extend(self.written_into(&read, derived, found));
                 }
                 if decides {
-                    sources.extend(self.sources(&law.slice_aliases, [(path, None)])?);
+                    sources.extend(self.sources(
+                        &law.slice_aliases,
+                        [(path, None)],
+                        &self.types,
+                    )?);
                 }
             }
             comparing.push(Comparing {
