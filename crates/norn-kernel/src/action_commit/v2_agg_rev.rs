@@ -360,14 +360,15 @@ fn ensure_bound_row<'b, X>(
             agg_refusal(
                 "core.parent_not_bound",
                 &format!(
-                    "action must pin or produce parent {key} to update its derived or chain fields"
+                    "action must pin or produce parent `{}` to update its derived or chain fields",
+                    key.object_type.as_str()
                 ),
             )
         })?;
     if row.mode != BindingMode::Produce && !row.state.exists() {
         return Err(agg_refusal(
             "core.missing_parent",
-            &format!("referenced record {} does not exist", row.key),
+            "referenced parent record does not exist",
         ));
     }
     let version = if let Some(existing) = fact_writes

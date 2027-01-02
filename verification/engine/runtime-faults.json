@@ -1952,6 +1952,18 @@
             }
           ]
         },
+        "rev-guard-ignore-outgoing-link-change": {
+          "suite": "agg_rev",
+          "test": "reversal_guard_enforces_lifo_single_reversal_payload_freeze_and_occ_precedence",
+          "failure": "outgoing link repoint on reversed event must fail with ReversalViolation",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
+              "before": "!is_reversal_link && (!adds.is_empty() || !removes.is_empty())",
+              "after": "{ let _ = (is_reversal_link, adds, removes); false }"
+            }
+          ]
+        },
         "rev-guard-skip-transition-check": {
           "suite": "agg_rev",
           "test": "reversal_guard_enforces_lifo_single_reversal_payload_freeze_and_occ_precedence",

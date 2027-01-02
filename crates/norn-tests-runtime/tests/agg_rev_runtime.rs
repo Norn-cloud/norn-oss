@@ -415,7 +415,7 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
             mig.is_err(),
             "changing derived aggregate filter on non-empty table must be refused"
         );
-    } else {
+    } else if case == 2 {
         let (docs_v2, _) = map_err(compile_and_check(LEDGER_V2_CHANGED_FILTER))?;
         let (model_v2, _, install_v2) = map_err(installable(docs_v2))?;
         let mig = h
@@ -437,13 +437,82 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
             reopened.is_ok(),
             "reopening cell with persisted derived/reversal contracts must match model hash: {reopened:?}"
         );
+    } else {
+        let any_src = LEDGER_V1.replace(
+            r#"reversible: { order: "latest_first", parent: "bucket" },"#,
+            r#"reversible: { order: "any" },"#,
+        );
+        let (any_docs, _) = map_err(compile_and_check(&any_src))?;
+        let (any_model, any_artifacts, any_install) = map_err(installable(any_docs))?;
+        let any_policy = map_err(V2Policy::from_artifacts(&any_artifacts))?;
+        let any_dir = map_err(tempfile::tempdir())?;
+        let any_db = any_dir.path().join("any.db");
+        let mut any_cell = map_err(Cell::open(
+            &any_db,
+            any_model.clone(),
+            StoreOptions::default(),
+            "example/dev",
+            |_| RuntimeObject::new(),
+        ))?;
+        map_err(any_cell.install_definitions(any_model.clone(), any_install, Some(0)))?;
+        any_cell.advance_to(LogicalTime::from_millis(100));
+        let mut ah = Harness {
+            cell: any_cell,
+            model: any_model,
+            auth: OpenPolicy {
+                policy: any_policy,
+                reveal: BTreeSet::new(),
+            },
+            artifacts: any_artifacts,
+        };
+        let _ = map_err(ah.run_action(
+            "vault.open_bucket.action",
+            "any-open",
+            &ids(&[("bucket", "b1")]),
+            &json!({ "currency": "USD" }),
+        )?)?;
+        let _ = map_err(ah.run_action(
+            "vault.post.action",
+            "any-p1",
+            &ids(&[("bucket", "b1"), ("posting", "e1")]),
+            &json!({ "amount": "12.50" }),
+        )?)?;
+        let _ = map_err(ah.run_action(
+            "vault.post.action",
+            "any-p2",
+            &ids(&[("bucket", "b1"), ("posting", "e2")]),
+            &json!({ "amount": "7.50" }),
+        )?)?;
+        let undo_older = map_err(ah.run_action(
+            "vault.undo.action",
+            "any-undo-e1",
+            &ids(&[("bucket", "b1"), ("orig", "e1"), ("rev", "r1")]),
+            &json!({}),
+        )?)?;
+        assert!(matches!(undo_older, ActionOutcome::Committed { .. }));
+        let bvals = some(
+            map_err(ah.cell.load(&FactKey::new("vault.Bucket", "b1")))?.values,
+            "any bucket vals",
+        )?;
+        assert_eq!(bvals.get("active_count"), Some(&RuntimeValue::from(1_i64)));
+        assert_eq!(
+            bvals.get("balance"),
+            Some(&RuntimeValue::String("7.50".to_owned()))
+        );
+        let dup = ah.run_action(
+            "vault.undo.action",
+            "any-undo-dup",
+            &ids(&[("bucket", "b1"), ("orig", "e1"), ("rev", "r1b")]),
+            &json!({}),
+        )?;
+        assert!(dup.is_err(), "double reversal in any order must be refused");
     }
     Ok(())
 }
 
 #[test]
 fn derived_aggregates_and_latest_first_reversals_execute_and_guard_migrations() {
-    check_property([0_u8, 1, 2], |case| {
+    check_property([0_u8, 1, 2, 3], |case| {
         let res = run_runtime_case(case);
         assert!(res.is_ok(), "{res:?}");
     });

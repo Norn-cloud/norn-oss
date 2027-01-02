@@ -636,6 +636,11 @@ fn reversal_types() -> Res<Vec<ObjectTypeDef>> {
                 "required": true
             },
             {
+                "id": "ledger",
+                "to": ACCOUNT,
+                "cardinality": { "from": "many", "to": "one" }
+            },
+            {
                 "id": "reverses",
                 "to": EVENT,
                 "cardinality": { "from": "one", "to": "one" }
@@ -1038,6 +1043,34 @@ fn run_reversal_case(case: u8) -> Res {
                     rev_of_rev,
                     Err(CommitError::ReversalViolation { .. })
                 ));
+            } else if case == 7 {
+                let a2 = FactKey::new(ACCOUNT, "a2");
+                let _ = map_err(cell.commit(CellCommit {
+                    writes: vec![FactWrite {
+                        key: a2.clone(),
+                        expected: FactVersion::ABSENT,
+                        mutation: FactMutation::Put {
+                            values: obj(&[("rev_entry", 0_i64.into())]),
+                        },
+                    }],
+                    ..CellCommit::empty()
+                }))?;
+                let link_on_reversed = cell.commit(CellCommit {
+                    links: vec![add_link(ev_key("e2"), "ledger", a2.clone())],
+                    ..CellCommit::empty()
+                });
+                assert!(
+                    matches!(link_on_reversed, Err(CommitError::ReversalViolation { .. })),
+                    "outgoing link repoint on reversed event must fail with ReversalViolation"
+                );
+                let link_on_reversal = cell.commit(CellCommit {
+                    links: vec![add_link(ev_key("r2"), "ledger", a2)],
+                    ..CellCommit::empty()
+                });
+                assert!(
+                    matches!(link_on_reversal, Err(CommitError::ReversalViolation { .. })),
+                    "outgoing link repoint on reversed event must fail with ReversalViolation"
+                );
             } else {
                 let pop1 = cell.commit(CellCommit {
                     writes: vec![
@@ -1085,10 +1118,103 @@ fn run_reversal_case(case: u8) -> Res {
     Ok(())
 }
 
+fn run_any_order_link_freeze() -> Res {
+    let mut cell = MemoryCell::<(), (), ()>::new(|_| ())
+        .with_types(reversal_types()?)
+        .with_reversals(vec![reversal_spec(ReversalOrder::Any)?]);
+    let a1 = FactKey::new(ACCOUNT, "a1");
+    let a2 = FactKey::new(ACCOUNT, "a2");
+    let _ = map_err(cell.commit(CellCommit {
+        writes: vec![
+            FactWrite {
+                key: a1.clone(),
+                expected: FactVersion::ABSENT,
+                mutation: FactMutation::Put {
+                    values: obj(&[("rev_entry", 0_i64.into())]),
+                },
+            },
+            FactWrite {
+                key: a2.clone(),
+                expected: FactVersion::ABSENT,
+                mutation: FactMutation::Put {
+                    values: obj(&[("rev_entry", 0_i64.into())]),
+                },
+            },
+        ],
+        ..CellCommit::empty()
+    }))?;
+    let c1 = map_err(cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: ev_key("e1"),
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put {
+                values: obj(&[
+                    ("qty", 100_i64.into()),
+                    ("reversed", false.into()),
+                    ("is_reversal", false.into()),
+                ]),
+            },
+        }],
+        links: vec![add_link(ev_key("e1"), "account", a1.clone())],
+        ..CellCommit::empty()
+    }))?;
+    let e1_v0 = some(c1.written.first(), "e1_v0")?.version;
+    let l1_v0 = some(c1.linked.first(), "l1_v0")?.version;
+
+    let _ = map_err(cell.commit(CellCommit {
+        writes: vec![
+            FactWrite {
+                key: ev_key("e1"),
+                expected: e1_v0,
+                mutation: FactMutation::Put {
+                    values: obj(&[
+                        ("qty", 100_i64.into()),
+                        ("reversed", true.into()),
+                        ("is_reversal", false.into()),
+                    ]),
+                },
+            },
+            FactWrite {
+                key: ev_key("r1"),
+                expected: FactVersion::ABSENT,
+                mutation: FactMutation::Put {
+                    values: obj(&[
+                        ("qty", 100_i64.into()),
+                        ("reversed", false.into()),
+                        ("is_reversal", true.into()),
+                    ]),
+                },
+            },
+        ],
+        links: vec![
+            add_link(ev_key("r1"), "account", a1.clone()),
+            add_link(ev_key("r1"), "reverses", ev_key("e1")),
+        ],
+        ..CellCommit::empty()
+    }))?;
+
+    let repoint = cell.commit(CellCommit {
+        links: vec![
+            remove_link(ev_key("e1"), "account", a1, l1_v0),
+            add_link(ev_key("e1"), "account", a2),
+        ],
+        ..CellCommit::empty()
+    });
+    assert!(
+        matches!(repoint, Err(CommitError::ReversalViolation { .. })),
+        "outgoing link repoint on reversed event must fail with ReversalViolation"
+    );
+    Ok(())
+}
+
 #[test]
 fn reversal_guard_enforces_lifo_single_reversal_payload_freeze_and_occ_precedence() {
-    check_property([0_u8, 1, 2, 3, 4, 5, 6], |case| {
-        let res = run_reversal_case(case);
+    check_property([0_u8, 1, 2, 3, 4, 5, 6, 7, 8], |case| {
+        let res = if case == 8 {
+            run_any_order_link_freeze()
+        } else {
+            run_reversal_case(case)
+        };
         assert!(res.is_ok(), "{res:?}");
     });
 }

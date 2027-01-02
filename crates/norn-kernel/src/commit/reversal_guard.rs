@@ -246,17 +246,10 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
         } else {
             link.key.source.object_type.clone()
         };
-        for spec in model.catalog.reversals_for_event(&src_type) {
-            let matches_event_link = spec.link.as_str() == link.key.link
-                || spec.chain.as_ref().is_some_and(|chain| {
-                    chain.parent_link.as_str() == link.key.link
-                        || chain.previous_link.as_str() == link.key.link
-                });
-            if matches_event_link {
-                touched_events
-                    .entry(src_canon.clone())
-                    .or_insert_with(|| link.key.source.clone());
-            }
+        if !model.catalog.reversals_for_event(&src_type).is_empty() {
+            touched_events
+                .entry(src_canon.clone())
+                .or_insert_with(|| link.key.source.clone());
         }
         for spec in model.catalog.reversals_for_parent(&src_type) {
             if spec
@@ -477,7 +470,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 (false, false, 0, 0)
             };
 
-            let payload_changed = match (&pre_row, &post_row) {
+            let property_changed = match (&pre_row, &post_row) {
                 (Some(pre), Some(post)) => {
                     let keys: BTreeSet<&String> = pre.keys().chain(post.keys()).collect();
                     keys.into_iter().any(|k| {
@@ -486,6 +479,21 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 }
                 _ => false,
             };
+            let outgoing_link_changed =
+                pending_links
+                    .iter()
+                    .any(|((src, link_name), (adds, removes))| {
+                        if *src != event_canon {
+                            return false;
+                        }
+                        let is_reversal_link = link_name == spec.link.as_str()
+                            || spec.chain.as_ref().is_some_and(|chain| {
+                                link_name == chain.parent_link.as_str()
+                                    || link_name == chain.previous_link.as_str()
+                            });
+                        !is_reversal_link && (!adds.is_empty() || !removes.is_empty())
+                    });
+            let payload_changed = property_changed || outgoing_link_changed;
 
             event_ops.push(reversal_core::EventReversalOp {
                 event_id,
