@@ -17,6 +17,7 @@
     "scripts/studio-*.ts",
     "worker/studio-*.ts",
     "worker/mcp-firewall.ts",
+    "worker/mcp-firewall-net.ts",
     "test/studio-agent-bridge.test.ts",
     "test/studio-board-bots.test.ts",
     "test/studio-executor.test.ts",

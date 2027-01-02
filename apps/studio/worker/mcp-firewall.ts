@@ -10,10 +10,15 @@ const maxDocumentBytes = 16384
 const fetchTimeoutMs = 3000
 const maxTtlSeconds = 300
 const clockSkewSeconds = 30
-const replayLimit = 4096
+export const replayLimit = 4096
+export const maxRpcBytes = 262144
+export const maxRpcDepth = 24
 const clientCacheLimit = 256
 const clientCacheTtlMs = 300000
 const maxTokenBytes = 8192
+const defaultRateCapacity = 64
+const defaultRateRefill = 16
+const bucketLimit = 4096
 const allowedAlgs = ["EdDSA","ES256","RS256"] as const
 const knownScopes = ["norn.mcp.read","norn.mcp.call","norn.mcp.resume"]
 const approvalScope = /(^|[.:_-])approv/i
@@ -31,6 +36,11 @@ export type McpAudit = {
   decision:"allow"|"refuse"
 }
 
+export type McpRateLimit = {
+  capacity:number
+  refillPerSecond:number
+}
+
 export type McpFirewallConfig = {
   origin:string
   authorizationServers:readonly string[]
@@ -40,13 +50,97 @@ export type McpFirewallConfig = {
   resolveHost:(hostname:string)=>Promise<readonly string[]>
   fetchClient?:(url:string,init:RequestInit,addresses:readonly string[])=>Promise<Response>
   now?:()=>number
+  rateLimit?:false|McpRateLimit
+  maxBodyBytes?:number
+  maxJsonDepth?:number
 }
 
 type Alg = typeof allowedAlgs[number]
 type Admitted = {request:Request;actor:string;clientId:string;scopes:readonly string[]}
 type CachedClient = {document:Record<string,unknown>;expires:number}
+type ReplayNode = {until:number;key:string}
+type Bucket = {tokens:number;updated:number}
 
 function fail():never { throw Error("Unavailable MCP firewall") }
+
+class ReplayHeap {
+  private readonly nodes:ReplayNode[] = []
+  get length() { return this.nodes.length }
+  peek() { return this.nodes[0] }
+  push(until:number,key:string) {
+    this.nodes.push({until,key})
+    this.up(this.nodes.length-1)
+  }
+  pop() {
+    const top = this.nodes[0]
+    const last = this.nodes.pop()
+    if (this.nodes.length && last) {
+      this.nodes[0] = last
+      this.down(0)
+    }
+    return top
+  }
+  private up(index:number) {
+    while (index > 0) {
+      const parent = (index-1) >> 1
+      const current = this.nodes[index]
+      const above = this.nodes[parent]
+      if (!current || !above || above.until <= current.until) break
+      this.nodes[index] = above
+      this.nodes[parent] = current
+      index = parent
+    }
+  }
+  private down(index:number) {
+    for (;;) {
+      const left = index*2+1
+      const right = left+1
+      let smallest = index
+      const here = this.nodes[smallest]
+      const leftNode = this.nodes[left]
+      const rightNode = this.nodes[right]
+      if (leftNode && here && leftNode.until < here.until) smallest = left
+      const chosen = this.nodes[smallest]
+      if (rightNode && chosen && rightNode.until < chosen.until) smallest = right
+      if (smallest === index) break
+      const swap = this.nodes[index]
+      const next = this.nodes[smallest]
+      if (!swap || !next) break
+      this.nodes[index] = next
+      this.nodes[smallest] = swap
+      index = smallest
+    }
+  }
+}
+
+export function jsonNestingDepth(text:string) {
+  let depth = 0, max = 0, quoted = false, escape = false
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]!
+    if (quoted) {
+      if (escape) escape = false
+      else if (char === "\\") escape = true
+      else if (char === "\"") quoted = false
+      continue
+    }
+    if (char === "\"") quoted = true
+    else if (char === "{" || char === "[") {
+      depth++
+      if (depth > max) max = depth
+    } else if (char === "}" || char === "]") {
+      if (depth > 0) depth--
+    }
+  }
+  return max
+}
+
+async function defaultCimdFetch(url:string,init:RequestInit,addresses:readonly string[]) {
+  const bun = typeof Bun !== "undefined"
+  const node = typeof process !== "undefined" && !!process.versions?.node
+  if (!bun && !node) fail()
+  const loaded = await import("./mcp-firewall-net.ts")
+  return loaded.pinnedCimdFetch(url,init,addresses)
+}
 
 function clip(value:string) {
   return value.length <= 128 ? value : value.slice(0,128)
@@ -313,16 +407,26 @@ export function stripMcpHeaders(request:Request) {
   headers.delete(clientHeader)
   headers.delete(scopeHeader)
   headers.delete(subjectHeader)
-  return new Request(request,{headers})
+  const stripped = new Request(request,{headers})
+  stripped.headers.delete(actorHeader)
+  stripped.headers.delete(clientHeader)
+  stripped.headers.delete(scopeHeader)
+  stripped.headers.delete(subjectHeader)
+  return stripped
 }
 
 export class McpFirewall {
   readonly origin:string
   readonly resource:string
   readonly metadataUrl:string
+  readonly maxBodyBytes:number
+  readonly maxJsonDepth:number
   readonly audit:McpAudit[] = []
   private readonly replay = new Map<string,number>()
+  private readonly expiry = new ReplayHeap()
   private readonly clients = new Map<string,CachedClient>()
+  private readonly buckets = new Map<string,Bucket>()
+  private readonly rate:McpRateLimit|undefined
   constructor(readonly config:McpFirewallConfig) {
     const origin = httpsUrl(config.origin,false)
     if (config.origin !== origin.origin) fail()
@@ -336,9 +440,21 @@ export class McpFirewall {
     for (const scope of config.scopesSupported) if (!knownScopes.includes(scope) || approvalScope.test(scope)) fail()
     const documentation = httpsUrl(config.resourceDocumentation,true)
     if (documentation.origin !== origin.origin) fail()
+    const maxBodyBytes = config.maxBodyBytes ?? maxRpcBytes
+    const maxJsonDepth = config.maxJsonDepth ?? maxRpcDepth
+    if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || !Number.isInteger(maxJsonDepth) || maxJsonDepth < 1) fail()
+    if (config.rateLimit !== undefined && config.rateLimit !== false) {
+      if (!Number.isInteger(config.rateLimit.capacity) || config.rateLimit.capacity < 1 ||
+          !(config.rateLimit.refillPerSecond > 0) || !Number.isFinite(config.rateLimit.refillPerSecond) ||
+          !Number.isSafeInteger(Math.ceil(1/config.rateLimit.refillPerSecond))) fail()
+    }
     this.origin = origin.origin
     this.resource = origin.origin + "/v1/mcp"
     this.metadataUrl = origin.origin + metadataSuffix + "/v1/mcp"
+    this.maxBodyBytes = maxBodyBytes
+    this.maxJsonDepth = maxJsonDepth
+    this.rate = config.rateLimit === false ? undefined :
+      config.rateLimit ?? {capacity:defaultRateCapacity,refillPerSecond:defaultRateRefill}
   }
 
   metadataPath(pathname:string) {
@@ -409,6 +525,86 @@ export class McpFirewall {
     return (request.headers.get(scopeHeader) ?? "").split(" ").filter(Boolean)
   }
 
+  replaySize() {
+    return this.replay.size
+  }
+
+  tooLarge() {
+    return new Response(null,{status:413,headers:{"cache-control":"no-store"}})
+  }
+
+  tooDeep() {
+    return new Response(null,{status:400,headers:{"cache-control":"no-store"}})
+  }
+
+  limited(retryAfter:number) {
+    return new Response(null,{status:429,headers:{"cache-control":"no-store","retry-after":String(retryAfter)}})
+  }
+
+  async readBody(request:Request) {
+    const length = request.headers.get("content-length")
+    if (length && (!/^\d+$/.test(length) || Number(length) > this.maxBodyBytes)) return this.tooLarge()
+    const reader = request.body?.getReader()
+    if (!reader) return new Uint8Array()
+    const chunks:Uint8Array[] = []
+    let size = 0
+    try {
+      for (;;) {
+        const {done,value} = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > this.maxBodyBytes) {
+          await reader.cancel()
+          return this.tooLarge()
+        }
+        chunks.push(value)
+      }
+    } catch {
+      return this.tooDeep()
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk,offset)
+      offset += chunk.byteLength
+    }
+    return bytes
+  }
+
+  decodeRpc(bytes:Uint8Array) {
+    let text:string
+    try { text = decoder.decode(bytes) } catch { return this.tooDeep() }
+    if (jsonNestingDepth(text) > this.maxJsonDepth) return this.tooDeep()
+    try { return JSON.parse(text) as unknown } catch { return null }
+  }
+
+  take(subject:string) {
+    if (!this.rate) return
+    if (!subject) return this.challenge()
+    const now = this.now()
+    let bucket = this.buckets.get(subject)
+    if (!bucket) {
+      if (this.buckets.size >= bucketLimit) {
+        const oldest = this.buckets.keys().next().value
+        if (oldest) this.buckets.delete(oldest)
+      }
+      bucket = {tokens:this.rate.capacity,updated:now}
+    } else {
+      const elapsed = Math.max(0,now-bucket.updated)/1000
+      bucket.tokens = Math.min(this.rate.capacity,bucket.tokens+elapsed*this.rate.refillPerSecond)
+      bucket.updated = now
+    }
+    if (bucket.tokens < 1) {
+      this.buckets.delete(subject)
+      this.buckets.set(subject,bucket)
+      const wait = Math.ceil((1-bucket.tokens)/this.rate.refillPerSecond)
+      return this.limited(Number.isSafeInteger(wait) ? Math.max(1,wait) : 1)
+    }
+    bucket.tokens -= 1
+    this.buckets.delete(subject)
+    this.buckets.set(subject,bucket)
+  }
+
   async admit(request:Request):Promise<Admitted|Response> {
     try {
       const headers = new Headers(request.headers)
@@ -419,12 +615,25 @@ export class McpFirewall {
       const authorization = headers.get("authorization")
       if (!authorization || !/^Bearer [^\s]+$/.test(authorization)) return this.challenge()
       const claims = await this.verify(authorization.slice(7))
+      this.prune(claims.now)
+      if (this.replay.has(claims.replayKey)) {
+        this.record({actor:claims.actor,clientId:claims.clientId,method:"",name:"",catalogDigest:"",decision:"refuse"})
+        return this.challenge()
+      }
+      const limited = this.take(claims.subject)
+      if (limited) return limited
+      if (this.replay.size >= replayLimit) {
+        this.record({actor:claims.actor,clientId:claims.clientId,method:"",name:"",catalogDigest:"",decision:"refuse"})
+        return this.challenge()
+      }
+      this.replay.set(claims.replayKey,claims.until)
+      this.expiry.push(claims.until,claims.replayKey)
       await this.clientDocument(claims.clientId)
       headers.set(actorHeader,claims.actor)
       headers.set(clientHeader,claims.clientId)
       headers.set(scopeHeader,claims.scopes.join(" "))
       headers.set(subjectHeader,claims.subject)
-      return {request:new Request(request,{headers}),actor:claims.actor,clientId:claims.clientId,scopes:claims.scopes}
+      return {request:new Request(request,{headers,signal:request.signal}),actor:claims.actor,clientId:claims.clientId,scopes:claims.scopes}
     } catch {
       return this.challenge()
     }
@@ -435,8 +644,12 @@ export class McpFirewall {
   }
 
   private prune(now:number) {
-    for (const [key,until] of this.replay) if (until <= now) this.replay.delete(key)
-    if (this.replay.size >= replayLimit) fail()
+    for (;;) {
+      const next = this.expiry.peek()
+      if (!next || next.until > now) break
+      const expired = this.expiry.pop()
+      if (expired && this.replay.get(expired.key) === expired.until) this.replay.delete(expired.key)
+    }
   }
 
   private async verify(token:string) {
@@ -476,11 +689,8 @@ export class McpFirewall {
       }
     }
     if (!verified) fail()
-    const replayKey = JSON.stringify([iss,jti])
-    this.prune(now)
-    if (this.replay.has(replayKey)) fail()
-    this.replay.set(replayKey,exp + clockSkewSeconds)
-    return {actor:JSON.stringify([iss,sub,clientId]),subject:JSON.stringify([iss,sub]),clientId,scopes}
+    return {actor:JSON.stringify([iss,sub,clientId]),subject:JSON.stringify([iss,sub]),clientId,scopes,
+      replayKey:JSON.stringify([iss,jti]),until:exp + clockSkewSeconds,now}
   }
 
   private remember(clientId:string,document:Record<string,unknown>) {
@@ -498,7 +708,7 @@ export class McpFirewall {
     const url = assertClientIdentifierUrl(clientId)
     const addresses = await this.config.resolveHost(url.hostname)
     if (!addresses.length || addresses.some(blockedAddress)) fail()
-    const fetchClient = this.config.fetchClient ?? ((target,init)=>fetch(target,init))
+    const fetchClient = this.config.fetchClient ?? defaultCimdFetch
     const response = await fetchClient(clientId,{
       method:"GET",redirect:"error",cache:"no-store",
       headers:{accept:"application/json"},
