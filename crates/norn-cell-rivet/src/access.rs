@@ -497,6 +497,12 @@ impl Disclosures {
 
 type Candidate = ((String, String), LiveDocRef);
 
+fn trial_keys() -> usize {
+    std::env::var("NORN_TRIAL").ok().map_or(64, |mode| {
+        mode.rsplit('-').next().and_then(|size| size.parse().ok()).unwrap_or(MAX_PROJECTION_KEYS)
+    })
+}
+
 fn projection_request(
     candidates: &[Candidate],
     offset: usize,
@@ -508,14 +514,14 @@ fn projection_request(
         .get(offset..)
         .ok_or(())?
         .iter()
-        .take(MAX_PROJECTION_KEYS)
+        .take(trial_keys())
     {
         let start = body.len();
         if end != offset {
             body.push(b',');
         }
         norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
-        if body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES {
+        if body.len() >= norn_api::route_table::PROVISION_MAX_BODY_BYTES {
             body.truncate(start);
             break;
         }

@@ -115,7 +115,7 @@ try {
   const serve = () => start("runner", runner, {
     RIVET_ENDPOINT: `https://default:${admin}@localhost:${port.tls}`, SSL_CERT_FILE: join(root, "ca.pem"), NORN_LISTEN: `127.0.0.1:${port.runner}`,
     NORN_JWT_ISSUER: "https://trial.invalid", NORN_JWKS_URL: `http://127.0.0.1:${port.keys}/jwks`, NORN_JWT_AUDIENCE: "norn-cell",
-    NORN_SEARCH_ENABLED: "true", NORN_LAKE_DIR: join(root, "lake"),
+    NORN_SEARCH_ENABLED: "true", ...(process.env.NORN_TRIAL ? { NORN_TRIAL: process.env.NORN_TRIAL } : {}), NORN_LAKE_DIR: join(root, "lake"),
   })
   let host = serve()
   await ready(port.runner, "/healthz")
@@ -160,6 +160,7 @@ try {
   await Promise.all(Array.from({ length: 8 }, async () => { for (let n = next++; n < bulk; n = next++) { await write("bulk" + n, `Ticket ${n} ${n % 100 === 0 ? "rare" : "usual"}`, "pump valve gasket seal ".repeat(8)); if (n % 500 === 0) step(`bulk ${n}`) } }))
   step("bulk saved")
   const first = await caughtUp("bm25_wand", "rare")
+  const checks = () => readFileSync(join(root, "runner.log"), "utf8").split("\n").filter(line => line.startsWith("TRIAL"))
   check(first.ids.length === 30, "the rare word", first.ids.length)
   step(`caught up after ${Math.round(first.ms)} ms`)
   const quiet = [], saved = [], rounds = Number(process.env.ROUNDS ?? 20)
@@ -191,5 +192,7 @@ try {
   const most = all => Math.round(Math.max(...all) * 10) / 10
   console.log(JSON.stringify(["saves", { aloneMs: median(alone), aloneMostMs: most(alone), duringMs: median(during), duringMostMs: most(during), during: during.length, rebuildMs: Math.round(rebuilt.ms) }]))
   console.log(JSON.stringify(["search", { records: bulk + 4, catchUpMs: Math.round(first.ms), catchUpQueries: first.queries, queryMs: median(quiet), queryAfterSaveMs: median(saved) }]))
+  const told = checks().map(line => line.split(" ")).map(part => [Number(part[1]), Number(part[3])])
+  for (const most of [64, 1e9]) { const some = told.filter(([rows]) => most === 64 ? rows === 64 : rows > 1000); if (some.length) console.log(JSON.stringify({ requests: some.length, rows: some.at(-1)[0], medianUs: median(some.map(one => one[1])), mostUs: Math.max(...some.map(one => one[1])) })) }
   await finish()
 } catch (error) { await finish(String(error?.stack ?? error)) }

@@ -56,7 +56,7 @@ pub use disclosure::DISCLOSURE_AUTHORITY_HEADER;
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
 
-pub const MAX_PROJECTION_KEYS: usize = 64;
+pub const MAX_PROJECTION_KEYS: usize = 8192;
 pub type ProjectionRevision = (u64, u64, (u64, String));
 
 #[must_use]
@@ -843,14 +843,30 @@ impl<E: SqlEngine> CellRuntime<E> {
             org_id: Some(scope.org_id.clone()),
             environment_id: Some(scope.environment_id.clone()),
         };
+        let began = std::time::Instant::now();
+        let asked = keys.len();
         let mut rows = Vec::with_capacity(keys.len());
-        for (ty, id) in keys {
-            rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
-                Ok(row) => Some(row),
-                Err(error) if matches!(error.status, 403 | 404) => None,
-                Err(error) => return Err(error),
-            });
+        if std::env::var("NORN_TRIAL").is_ok_and(|mode| mode.starts_with("bulk")) {
+            let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            rows = with_actor(Some(actor), || {
+                crate::object_routes::get_queried_objects(
+                    &self.host.reads(),
+                    &query,
+                    &actor.user_id,
+                    &keys,
+                    &PolicyObjectAccess,
+                )
+            })?;
+        } else {
+            for (ty, id) in keys {
+                rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
+                    Ok(row) => Some(row),
+                    Err(error) if matches!(error.status, 403 | 404) => None,
+                    Err(error) => return Err(error),
+                });
+            }
         }
+        eprintln!("TRIAL {asked} rows {} us", began.elapsed().as_micros());
         if pin != revision()? {
             return Err(crate::object_routes::snapshot_moved());
         }

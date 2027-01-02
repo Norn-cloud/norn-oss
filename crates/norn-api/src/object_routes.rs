@@ -1022,6 +1022,49 @@ pub fn get_queried_object<E: SqlEngine>(
         .ok_or_else(not_found)
 }
 
+pub(crate) fn get_queried_objects<E: SqlEngine>(
+    host: &Reads<'_, E>,
+    scope: &ScopeQuery,
+    actor: &str,
+    keys: &[(String, String)],
+    access: &dyn ObjectAccess,
+) -> Result<Vec<Option<DisclosedQueriedObject>>, Refusal> {
+    let mut open = BTreeMap::new();
+    for (ty, _) in keys {
+        if !open.contains_key(ty.as_str()) {
+            let allowed = match collection(host, scope, Some(actor), ty, access) {
+                Ok(_) => true,
+                Err(refusal) if matches!(refusal.status, 403 | 404) => false,
+                Err(refusal) => return Err(refusal),
+            };
+            open.insert(ty.as_str(), allowed);
+        }
+    }
+    let mut start = None;
+    let found = locked(host, access, &mut start, |reader| {
+        let mut found = Vec::with_capacity(keys.len());
+        for (ty, id) in keys {
+            if open.get(ty.as_str()) != Some(&true) || !reader.model().has_type(ty) {
+                continue;
+            }
+            if let Some(row) = reader.object(MAIN_WORLD, ty, id).map_err(Refusal::host)? {
+                found.push(row);
+            }
+        }
+        rows_with_sources(reader, Ok(found))
+    })?;
+    let mut cache = RowVisibilityCache::new(host, access, actor);
+    let seen = grid_visibility_cached(&mut cache, found);
+    let checked = held_marked_disclosed(host, access, actor, None, seen, &mut start)?;
+    let mut told = BTreeMap::new();
+    for observed in checked.rows {
+        if let Some(listed) = project_listed_row(host, actor, &checked.catalog, observed) {
+            told.insert(listed.id().to_owned(), listed.to_queried());
+        }
+    }
+    Ok(keys.iter().map(|(_, id)| told.remove(id)).collect())
+}
+
 pub(crate) fn observed_object<E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,

@@ -427,6 +427,9 @@ pub fn lookup(method: &str, path: &str) -> Option<&'static RouteMeta> {
 
 #[must_use]
 pub fn max_body_bytes(method: &str, path: &str) -> usize {
+    if path == "/v2/search/projections" {
+        return PROVISION_MAX_BODY_BYTES;
+    }
     lookup(method, path).map_or(DEFAULT_MAX_BODY_BYTES, |entry| entry.max_body_bytes)
 }
 
