@@ -3444,7 +3444,7 @@
     },
     {
       "name": "fork-time-goes-back",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "aim",
       "before": "if to < now",
@@ -3452,7 +3452,7 @@
     },
     {
       "name": "open-advance-shortened",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "aim",
       "before": "Some(target) if to < target => Aim::Open",
@@ -3460,7 +3460,7 @@
     },
     {
       "name": "fork-time-without-a-limit",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "aim",
       "before": "if to > limit",
@@ -3468,7 +3468,7 @@
     },
     {
       "name": "late-timer-turns-time-back",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "reached",
       "before": "if due > now { due } else { now }",
@@ -3476,7 +3476,7 @@
     },
     {
       "name": "refused-timer-tried-again",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_clock_core.rs",
       "function": "tries_again",
       "before": "Some(target) => target != to",
@@ -3484,7 +3484,7 @@
     },
     {
       "name": "fork-moves-onto-itself",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "!facts.from_itself\n                && ",
@@ -3492,7 +3492,7 @@
     },
     {
       "name": "fork-of-another-main",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "facts.holds_old_base\n                && ",
@@ -3500,7 +3500,7 @@
     },
     {
       "name": "changed-fork-overwritten",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "facts.untouched\n                && ",
@@ -3508,7 +3508,7 @@
     },
     {
       "name": "fork-moves-to-an-older-main",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "facts.untouched\n                && facts.old_base <= facts.new_base",
@@ -3516,7 +3516,7 @@
     },
     {
       "name": "fork-moves-twice",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell/src/fork_rebase_core.rs",
       "function": "step",
       "before": "(Some(false), _) | (None, None) => Step::Refused",
