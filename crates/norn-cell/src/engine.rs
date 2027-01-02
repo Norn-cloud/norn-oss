@@ -549,15 +549,93 @@ mod native {
         pub checkpointed_frames: u64,
     }
 
+    const READ_ONLY_INTROSPECTION_PRAGMAS: &[&str] = &[
+        "collation_list",
+        "compile_options",
+        "database_list",
+        "foreign_key_list",
+        "function_list",
+        "index_info",
+        "index_list",
+        "index_xinfo",
+        "module_list",
+        "pragma_list",
+        "table_info",
+        "table_list",
+        "table_xinfo",
+    ];
+
+    const READ_ONLY_VALUE_PRAGMAS: &[&str] = &[
+        "application_id",
+        "auto_vacuum",
+        "busy_timeout",
+        "cache_size",
+        "data_version",
+        "encoding",
+        "foreign_keys",
+        "freelist_count",
+        "locking_mode",
+        "max_page_count",
+        "page_count",
+        "page_size",
+        "query_only",
+        "schema_version",
+        "synchronous",
+        "temp_store",
+        "user_version",
+        "writable_schema",
+    ];
+
+    fn read_only_pragma(pragma_name: &str, pragma_value: Option<&str>) -> bool {
+        if READ_ONLY_INTROSPECTION_PRAGMAS
+            .iter()
+            .any(|allowed| pragma_name.eq_ignore_ascii_case(allowed))
+        {
+            return true;
+        }
+        pragma_value.is_none()
+            && READ_ONLY_VALUE_PRAGMAS
+                .iter()
+                .any(|allowed| pragma_name.eq_ignore_ascii_case(allowed))
+    }
+
+    fn read_only_auth_action(action: AuthAction<'_>, user_sql: bool) -> bool {
+        if matches!(action, AuthAction::Select | AuthAction::Recursive) {
+            return true;
+        }
+        if let AuthAction::Read { table_name, .. } = action {
+            return !table_name
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pragma_"))
+                || super::statement::is_read_only_pragma_tvf(table_name);
+        }
+        if let AuthAction::Function { function_name } = action {
+            return !function_name.eq_ignore_ascii_case("load_extension");
+        }
+        if let AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } = action
+        {
+            return read_only_pragma(pragma_name, pragma_value);
+        }
+        if matches!(action, AuthAction::Transaction { .. }) {
+            return !user_sql;
+        }
+        false
+    }
+
     #[derive(Debug)]
     pub struct NativeEngine {
         pub(crate) conn: Connection,
         user_sql: Arc<AtomicBool>,
         definitions: Arc<AtomicBool>,
         target: Arc<Mutex<Option<String>>>,
+        refusing: Arc<AtomicBool>,
+        denied_write: Arc<AtomicBool>,
         journal_mode: Cell<Option<&'static str>>,
         reading: Cell<Option<ReadNumber>>,
-        refusing: Cell<bool>,
+        prepared_writable: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
         payload_limit: crate::PayloadLimit,
         state: Arc<StoreState>,
@@ -595,17 +673,27 @@ mod native {
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
             conn.set_prepared_statement_cache_capacity(512);
-            let (user_sql, definitions, target) = (
+            let (user_sql, definitions, target, refusing, denied_write) = (
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(Mutex::new(None::<String>)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
             );
-            let (af, inst, st) = (
+            let (af, inst, st, ro, dw) = (
                 Arc::clone(&user_sql),
                 Arc::clone(&definitions),
                 Arc::clone(&target),
+                Arc::clone(&refusing),
+                Arc::clone(&denied_write),
             );
             conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                if ro.load(Ordering::Relaxed)
+                    && !read_only_auth_action(ctx.action, af.load(Ordering::Relaxed))
+                {
+                    dw.store(true, Ordering::Relaxed);
+                    return Authorization::Deny;
+                }
                 let written = if let AuthAction::Insert { table_name }
                 | AuthAction::Update { table_name, .. }
                 | AuthAction::Delete { table_name } = ctx.action
@@ -653,9 +741,11 @@ mod native {
                 user_sql,
                 definitions,
                 target,
+                refusing,
+                denied_write,
                 journal_mode: Cell::new(None),
                 reading: Cell::new(None),
-                refusing: Cell::new(false),
+                prepared_writable: Cell::new(false),
                 checkpoint_key: None,
                 payload_limit: crate::PayloadLimit::default(),
                 state,
@@ -746,10 +836,47 @@ mod native {
         }
 
         fn may_run(&self, statement: &rusqlite::Statement<'_>) -> Result<(), CellError> {
-            if self.refusing.get() && !statement.readonly() {
+            if self.refusing.load(Ordering::Relaxed) && !statement.readonly() {
                 return Err(super::write_refused());
             }
             Ok(())
+        }
+
+        fn begin_user_sql(&self) -> UserSql<'_> {
+            self.denied_write.store(false, Ordering::Relaxed);
+            self.user_sql.store(true, Ordering::Relaxed);
+            UserSql {
+                user_sql: &self.user_sql,
+                denied_write: &self.denied_write,
+            }
+        }
+
+        fn map_auth_error<T>(&self, result: rusqlite::Result<T>) -> Result<T, CellError> {
+            match result {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    if self.denied_write.swap(false, Ordering::Relaxed) {
+                        Err(super::write_refused())
+                    } else {
+                        Err(error.into())
+                    }
+                }
+            }
+        }
+
+        fn prepare_cached_user(
+            &self,
+            sql: &str,
+        ) -> Result<rusqlite::CachedStatement<'_>, CellError> {
+            self.next_statement();
+            if !self.refusing.load(Ordering::Relaxed) {
+                self.prepared_writable.set(true);
+            }
+            let stmt = self.map_auth_error(self.conn.prepare_cached(sql))?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
+            Ok(stmt)
         }
 
         fn backup_into(&self, dst: &mut Connection, label: &str) -> Result<(), CellError> {
@@ -821,6 +948,9 @@ mod native {
         }
 
         fn run_wal_checkpoint(&self, pragma: &str) -> Result<WalCheckpoint, CellError> {
+            if self.refusing.load(Ordering::Relaxed) {
+                return Err(super::write_refused());
+            }
             if !self.conn.is_autocommit() {
                 return Err(CellError::Engine(
                     "a WAL checkpoint needs committed state; a transaction is open".to_owned(),
@@ -878,6 +1008,9 @@ mod native {
             Ok(u64::try_from(pages.saturating_mul(size)).unwrap_or(u64::MAX))
         }
         fn cap_bytes(&self, bytes: u64) -> Result<(), CellError> {
+            if self.refusing.load(Ordering::Relaxed) {
+                return Err(super::write_refused());
+            }
             let size: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
             let pages = i64::try_from(bytes)
                 .unwrap_or(i64::MAX)
@@ -909,10 +1042,14 @@ mod native {
             self.0.conn.flush_prepared_statement_cache();
         }
     }
-    struct UserSql<'a>(&'a AtomicBool);
+    struct UserSql<'a> {
+        user_sql: &'a AtomicBool,
+        denied_write: &'a AtomicBool,
+    }
     impl Drop for UserSql<'_> {
         fn drop(&mut self) {
-            self.0.store(false, Ordering::Relaxed);
+            self.user_sql.store(false, Ordering::Relaxed);
+            self.denied_write.store(false, Ordering::Relaxed);
         }
     }
 
@@ -1024,6 +1161,7 @@ mod native {
     #[cfg(feature = "fault-injection")]
     fn told_apart(sql: &str, statement: &rusqlite::Statement<'_>) -> Result<(), CellError> {
         if super::statement::may_read(sql)
+            && !super::statement::uses_mutating_pragma_tvf(sql)
             && super::statement::only_reads(sql) != statement.readonly()
         {
             return Err(CellError::Engine(format!(
@@ -1052,7 +1190,11 @@ mod native {
             ReadIsolation::Revisioned
         }
         fn refuse_writes(&self, refuse: bool) {
-            self.refusing.set(refuse);
+            let refuse = refuse || self.reads_beside;
+            if refuse && self.prepared_writable.replace(false) {
+                self.conn.flush_prepared_statement_cache();
+            }
+            self.refusing.store(refuse, Ordering::Relaxed);
         }
         fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
             self.checkpoint_key
@@ -1076,7 +1218,7 @@ mod native {
             reader::prepare(&engine.conn)?;
             engine.state = Arc::clone(&source.state);
             engine.reads_beside = true;
-            engine.refusing.set(true);
+            engine.refusing.store(true, Ordering::Relaxed);
             engine.checkpoint_key = source.checkpoint_key;
             let deadline = Arc::clone(&engine.deadline);
             engine
@@ -1139,11 +1281,18 @@ mod native {
             Ok(value)
         }
         fn admitted(&self) -> Result<(), CellError> {
-            if let Some(mode) = self.journal_mode.take() {
-                let applied: String =
-                    self.conn
-                        .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
-                self.write_ahead.set(applied.eq_ignore_ascii_case("wal"));
+            if self.journal_mode.get().is_some() {
+                if self.refusing.load(Ordering::Relaxed) {
+                    return Err(super::write_refused());
+                }
+                if let Some(mode) = self.journal_mode.take() {
+                    let applied: String =
+                        self.conn
+                            .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| {
+                                r.get(0)
+                            })?;
+                    self.write_ahead.set(applied.eq_ignore_ascii_case("wal"));
+                }
             }
             Ok(())
         }
@@ -1151,6 +1300,9 @@ mod native {
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
         ) -> Result<T, CellError> {
+            if self.refusing.load(Ordering::Relaxed) {
+                return Err(super::write_refused());
+            }
             if self.definitions.swap(true, Ordering::Relaxed) {
                 return Err(CellError::Engine(
                     "nested definition writes refused".to_owned(),
@@ -1171,7 +1323,7 @@ mod native {
             Ok(Some((self.state.changes(), opened)))
         }
         fn shrink_memory(&self) {
-            if self.conn.is_autocommit() {
+            if self.conn.is_autocommit() && !self.refusing.load(Ordering::Relaxed) {
                 let _shrunk = self.conn.execute_batch("PRAGMA shrink_memory");
             }
         }
@@ -1199,47 +1351,32 @@ mod native {
         fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
             let _c = StatementCount::start(&self.conn, params);
             validate_bindings(sql, params)?;
-            self.user_sql.store(true, Ordering::Relaxed);
-            let _u = UserSql(&self.user_sql);
-            self.next_statement();
+            let _u = self.begin_user_sql();
             self.write_alone(|| {
-                let mut stmt = self.conn.prepare_cached(sql)?;
-                #[cfg(feature = "fault-injection")]
-                told_apart(sql, &stmt)?;
-                self.may_run(&stmt)?;
-                stmt.execute(rusqlite::params_from_iter(params))?;
+                let mut stmt = self.prepare_cached_user(sql)?;
+                self.map_auth_error(stmt.execute(rusqlite::params_from_iter(params)))?;
                 Ok(())
             })
         }
         fn execute_ref(&self, sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
             let _c = StatementCount::start_ref(&self.conn, params);
             validate_bindings_ref(sql, params)?;
-            self.user_sql.store(true, Ordering::Relaxed);
-            let _u = UserSql(&self.user_sql);
-            self.next_statement();
+            let _u = self.begin_user_sql();
             self.write_alone(|| {
-                let mut stmt = self.conn.prepare_cached(sql)?;
-                #[cfg(feature = "fault-injection")]
-                told_apart(sql, &stmt)?;
-                self.may_run(&stmt)?;
-                stmt.execute(rusqlite::params_from_iter(params))?;
+                let mut stmt = self.prepare_cached_user(sql)?;
+                self.map_auth_error(stmt.execute(rusqlite::params_from_iter(params)))?;
                 Ok(())
             })
         }
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             let _c = StatementCount::start(&self.conn, params);
             validate_bindings(sql, params)?;
-            self.user_sql.store(true, Ordering::Relaxed);
-            let _u = UserSql(&self.user_sql);
-            self.next_statement();
-            let mut stmt = self.conn.prepare_cached(sql)?;
-            #[cfg(feature = "fault-injection")]
-            told_apart(sql, &stmt)?;
-            self.may_run(&stmt)?;
+            let _u = self.begin_user_sql();
+            let mut stmt = self.prepare_cached_user(sql)?;
             let width = stmt.column_count();
-            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+            let mut rows = self.map_auth_error(stmt.query(rusqlite::params_from_iter(params)))?;
             let mut result = Vec::new();
-            while let Some(row) = rows.next()? {
+            while let Some(row) = self.map_auth_error(rows.next())? {
                 let mut values = Vec::with_capacity(width);
                 for i in 0..width {
                     let v = match row.get_ref(i)? {
@@ -1267,17 +1404,12 @@ mod native {
         ) -> Result<Vec<Vec<SqlValue>>, CellError> {
             let _c = StatementCount::start_ref(&self.conn, params);
             validate_bindings_ref(sql, params)?;
-            self.user_sql.store(true, Ordering::Relaxed);
-            let _u = UserSql(&self.user_sql);
-            self.next_statement();
-            let mut stmt = self.conn.prepare_cached(sql)?;
-            #[cfg(feature = "fault-injection")]
-            told_apart(sql, &stmt)?;
-            self.may_run(&stmt)?;
+            let _u = self.begin_user_sql();
+            let mut stmt = self.prepare_cached_user(sql)?;
             let width = stmt.column_count();
-            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+            let mut rows = self.map_auth_error(stmt.query(rusqlite::params_from_iter(params)))?;
             let mut result = Vec::new();
-            while let Some(row) = rows.next()? {
+            while let Some(row) = self.map_auth_error(rows.next())? {
                 let mut values = Vec::with_capacity(width);
                 for i in 0..width {
                     let v = match row.get_ref(i)? {
@@ -1299,13 +1431,13 @@ mod native {
             Ok(result)
         }
         fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-            if self.refusing.get() {
+            if self.refusing.load(Ordering::Relaxed) {
                 return Err(super::write_refused());
             }
             let _c = StatementCount::start(&self.conn, &[]);
             validate_bindings(sql, &[])?;
-            self.user_sql.store(true, Ordering::Relaxed);
-            let _u = UserSql(&self.user_sql);
+            let _u = self.begin_user_sql();
+            self.prepared_writable.set(true);
             self.rebuilt.set(true);
             self.write_alone(|| {
                 if self.definitions.load(Ordering::Relaxed) {

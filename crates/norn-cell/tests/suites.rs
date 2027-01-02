@@ -38,6 +38,9 @@ mod link_limits;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
+#[path = "read_refusal.rs"]
+mod read_refusal;
+#[cfg(feature = "native")]
 #[cfg(test)]
 mod snapshots;
 #[cfg(feature = "native")]

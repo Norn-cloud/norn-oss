@@ -1100,6 +1100,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == "/readyz" {
             return if method == "GET" {
+                let _one_time = self.clock.hold();
                 match self.installed_app_definitions_version() {
                     Ok(Some(version)) => HttpResponse::json(
                         200,

@@ -337,9 +337,7 @@ impl<E: SqlEngine> DevHost<E> {
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
         let guard = guard.map_err(Refusal::host)?;
-        let cell = guard
-            .as_ref()
-            .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
+        let cell = CellGuard::taken(guard, &self.door)?;
         self.door.admit_request(cell.owner())
     }
     fn admit_during_a_save(&self) -> Option<Result<(), Refusal>> {

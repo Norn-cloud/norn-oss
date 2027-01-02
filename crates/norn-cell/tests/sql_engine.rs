@@ -89,7 +89,7 @@ fn sql_engine_transactions_identifiers_and_limits_hold(tc: TestCase) {
     );
 }
 
-const READS: [&str; 7] = [
+const READS: [&str; 8] = [
     "SELECT id FROM item",
     "/* INSERT ; */ SELECT 'DELETE; it''s' AS \"update\" FROM item",
     "WITH a AS (SELECT id FROM item) SELECT count(*) FROM a",
@@ -97,8 +97,9 @@ const READS: [&str; 7] = [
     "VALUES (1), (2);",
     "-- INSERT\n  select [id] FROM item ; /* REPLACE */",
     "WITH RECURSIVE a(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM a WHERE n < 3) SELECT n FROM a",
+    "SELECT name FROM pragma_table_info('item', 'main')",
 ];
-const WRITES: [&str; 11] = [
+const WRITES: [&str; 12] = [
     "WITH a(n) AS (VALUES (?1)) REPLACE INTO item SELECT n FROM a RETURNING id",
     "WITH a(n) AS (VALUES ($value(--?1))) INSERT OR IGNORE INTO item SELECT n FROM a",
     "WITH a(n) AS (VALUES (?1)) \u{feff}INSERT OR IGNORE INTO item SELECT n FROM a",
@@ -110,6 +111,7 @@ const WRITES: [&str; 11] = [
     "WITH a(n) AS (VALUES (?1)) UPDATE OR IGNORE item SET id = id + 1 WHERE id IN (SELECT n FROM a)",
     "CREATE TABLE IF NOT EXISTS other AS SELECT 1 AS id",
     "DROP TABLE IF EXISTS other",
+    "SELECT * FROM pragma_optimize(0x10002)",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
