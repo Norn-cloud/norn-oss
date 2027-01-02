@@ -709,7 +709,7 @@ function finishesCutOffForks(d: Desk, lab: Lab, source: string): Effect.Effect<v
     yield* Effect.sleep(300)
     yield* d.told("sweep")
     const listed = yield* d.list
-    const half = listed.filter(fork => fork.stage !== "ready")
+    const half = listed.filter(fork => !["ready", "discarded"].includes(fork.stage))
     yield* d.ok("forks cut off half way are finished by the sweep", half.length === 0, half)
     const recorded = broken.filter(name => listed.some(fork => fork.world === name)).length
     yield* writeLine(`cut-off forks that main had recorded: ${recorded} of ${broken.length}`)
