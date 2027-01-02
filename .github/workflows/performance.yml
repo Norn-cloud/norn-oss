@@ -34,6 +34,8 @@ jobs:
           if v $c > out.txt 2>&1; then echo "SURVIVED core fault"; bad=1; else grep -A8 '^error' out.txt | head -20; fi; cp c.rs $c
           cp $m m.rs; sed -i 's/Some(view) => match close(key, view)/Some(view) => match close(world.docs.len(), view)/' $m; cmp -s m.rs $m && bad=1
           if v $m > out.txt 2>&1; then echo "SURVIVED model fault"; bad=1; else grep -A8 '^error' out.txt | head -40; fi
+          cp m.rs $m; sed -i 's/(edits(term), count(term))/(edits(term), count(term) + 1)/' $m; cmp -s m.rs $m && bad=1
+          if v $m > out.txt 2>&1; then echo "SURVIVED spelling fault"; bad=1; else grep -A8 '^error' out.txt | head -40; fi
           exit "$bad"
   search:
     runs-on: ubuntu-24.04
