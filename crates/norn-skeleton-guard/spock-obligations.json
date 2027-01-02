@@ -81,6 +81,20 @@
     },
     "specification_sha256": "9eec7abd820479e4f5c45025d92ed730edd86ca9a19e9689e5d2a020686a7cfe"
   },
+  "spock:prove:tallies": {
+    "model": "tallies",
+    "obligation_statements": {
+      "State::bits": "c3834ac8212caf96b1da6e8ecfeba156f57de570f73d5f9be6a34f16f5e67fa6",
+      "State::counted": "e0e447b72d536cde7bd3b875c082740f693d2b7ef688ad11ec1354c14e322c91",
+      "State::dated": "2fe4d2e17b10bc2eaae5d87b05bbe046476f6b2d5a02a5dcca53e59598bceb3d",
+      "State::exact": "e5898bb8f179c09a9dd32353eed51acd3cf81d5949f5a9516a720a2966cde50c",
+      "State::held": "e1d1858550713c61eb70c320de7355d73d0633740b11f8fc908c21884b565f67",
+      "State::kept_on_undo": "f0638f241d5b205de4a9b7bb56838bb8b5bcabd0fd1d2375e274d0645df4fab0",
+      "State::one_content_per_stamp": "07d2a739b4c3244c6b81f99ea086867e8c5f645acab9ed3a74f85b81345cfaaf",
+      "State::spoken": "800ff954a7fc06400f1ea775d7423f6d335723c7256a3c6e814404e69984e43e"
+    },
+    "specification_sha256": "d56810e41bb4f6afd9247b0d0f3cc92031b98bc521301ce46d9876f638e630af"
+  },
   "spock:prove:timers": {
     "model": "timers",
     "obligation_statements": {

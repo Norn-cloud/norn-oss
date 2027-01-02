@@ -66,6 +66,9 @@ mod saved_text_limit;
 #[path = "../tests/saved_values.rs"]
 mod saved_values;
 #[cfg(feature = "native")]
+#[path = "../tests/search_follow.rs"]
+mod search_follow;
+#[cfg(feature = "native")]
 #[path = "../tests/setting_dates.rs"]
 mod setting_dates;
 #[path = "../tests/sql_engine.rs"]

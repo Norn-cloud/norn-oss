@@ -3059,6 +3059,62 @@
       "after": "if false {"
     },
     {
+      "name": "certify-over-foreign-certificate",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "(Paper::Displaced, Offer::Move) => true",
+      "after": "(Paper::Displaced | Paper::Foreign, Offer::Move) => true"
+    },
+    {
+      "name": "certify-displaced-store-without-order",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "(Paper::Displaced, Offer::Move) => true",
+      "after": "(Paper::Displaced, _) => true"
+    },
+    {
+      "name": "renew-with-previous-key",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "(Paper::Own(_), Offer::Current)\n",
+      "after": "(Paper::Own(_), Offer::Current | Offer::Previous)\n"
+    },
+    {
+      "name": "refuse-honest-move",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "if !replaces {",
+      "after": "if !replaces || matches!(offer, Offer::Move) {"
+    },
+    {
+      "name": "admit-forked-store",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "pin: now.pin,",
+      "after": "pin: Pin::Absent,"
+    },
+    {
+      "name": "admit-copied-lineage",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "lineage: now.lineage,",
+      "after": "lineage: Lineage::Origin,"
+    },
+    {
+      "name": "admit-quarantined-store",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "admits",
+      "before": "quarantined: now.quarantined,",
+      "after": "quarantined: false,"
+    },
+    {
       "name": "act-on-foreign-certificate",
       "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",

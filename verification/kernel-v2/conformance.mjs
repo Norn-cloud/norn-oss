@@ -83,6 +83,12 @@ const LIVE_DRIVERS = {
       [step("request", 1, 2, true), apply("Dispatch", 1), step("request", 2, 2, true), apply("Outcome", 1)],
     ],
   },
+  tallies: {
+    pkg: "norn-cell",
+    target: "lib",
+    test: "suites::kept_counts::tallies_trace::trace_tallies",
+    model: "tallies_driven",
+  },
 };
 
 const UNCOMPILED_DRIVERS = new Set([
@@ -111,13 +117,64 @@ function observe(model, steps) {
   return observations;
 }
 
+const SEEN = ["at", "kept", "rows", "stage"];
+const OBSERVED = { begin: [], commit: [], read: [...SEEN, "reader"].sort() };
+
+function replayHistories(name) {
+  const { pkg, target, test, model } = LIVE_DRIVERS[name];
+  const args = ["trace", "verification/kernel-v2/models/" + name + ".spock", "-", "--model", model, "--json"];
+  const check = (steps, status) => {
+    const input = steps.map(s => JSON.stringify(s)).join("\n") + "\n";
+    const result = spawnSync(spock, args, { cwd: root, input, encoding: "utf8" });
+    if (result.error) throw result.error;
+    assert.equal(result.status, status, result.stderr + result.stdout.slice(0, 2000) + "\n" + input);
+    return JSON.parse(result.stdout);
+  };
+  const start = performance.now();
+  const histories = [];
+  for (const observed of driver(pkg, target, test, "")()) {
+    if (observed.action === "init") histories.push([]);
+    histories.at(-1).push(observed);
+  }
+  assert.equal(histories.length, 2048);
+  const seen = new Set();
+  let leaves;
+  let refused = 0;
+  for (const steps of histories) {
+    for (const { action, state } of steps) {
+      assert.deepEqual(Object.keys(state).sort(), OBSERVED[action] ?? SEEN);
+      if (state.kept && !state.kept.at) assert.deepEqual(state.kept, { total: 0, upto: 0 });
+    }
+    const report = check(steps, 0);
+    assert.equal(report.outcome.kind, "matches");
+    assert.equal(report.matched, steps.length);
+    for (const action of report.coverage.actions) seen.add(action);
+    leaves = new Set(report.coverage.leaf_actions);
+    const last = steps.at(-1);
+    if (refused < 16 && last.state.reader.said > 0) {
+      const wrong = structuredClone(last);
+      wrong.state.reader.said += 1;
+      assert.equal(check([...steps.slice(0, -1), wrong], 14).outcome.line, steps.length);
+      refused += 1;
+    }
+  }
+  assert.equal(refused, 16);
+  assert.deepEqual(seen, leaves);
+  console.log(name, histories.length, "histories", seen.size, "actions", Math.round(performance.now() - start), "ms");
+}
+
 let executed = 0;
 for (const model of targets) {
+  if (LIVE_DRIVERS[model].model) {
+    replayHistories(model);
+    executed += 1;
+    continue;
+  }
   const { extra } = LIVE_DRIVERS[model];
   const spec = "verification/kernel-v2/models/" + model + ".spock";
   const args = ["--model", model, "--json"];
   const generated = generate(spec, args);
-  assert.equal(generated.covered_actions.length + 1, generated.total_leaf_actions);
+  assert.equal(generated.covered_actions.length, generated.total_leaf_actions);
   const tests = generated.traces.map(({ events }) => {
     assert.ok(events.length >= 2);
     return events.slice(1).map(s => step(s.action.split("::").at(-1), ...(s.args ?? [])));
