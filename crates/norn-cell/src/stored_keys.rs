@@ -419,20 +419,11 @@ pub(crate) fn settle<E: SqlEngine>(
     for (owner, key) in key_tables(model).filter(|(_, key)| !standing.contains(key.table.as_str()))
     {
         let rows = KeyRows::new(model, owner, true)?;
-        let required = key.columns.iter().filter(|column| !column.nullable);
-        let filled: Vec<_> = required
-            .filter_map(|column| rows.property(&column.property))
-            .map(|(_, expression)| format!("{expression} IS NOT NULL"))
-            .collect();
-        let only = if filled.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", filled.join(" AND "))
-        };
         engine.execute_batch(&format!(
-            "{} {}{only}",
+            "{} {} WHERE {}",
             insert_prefix(key),
-            rows.physical_key(key)?
+            rows.physical_key(key)?,
+            rows.filled(key)
         ))?;
     }
     let state = Settled {
@@ -472,6 +463,17 @@ pub(crate) fn held_keys<E: SqlEngine>(engine: &E) -> Result<Vec<String>, CellErr
 }
 
 pub(crate) type Sharing = BTreeMap<(String, Vec<String>), Vec<SqlValue>>;
+
+pub(crate) fn follow<E: SqlEngine>(
+    engine: &E,
+    model: &Model,
+    version: Option<u64>,
+) -> Result<(), CellError> {
+    if settled(engine)?.is_some_and(|state| state.version == version) {
+        return Ok(());
+    }
+    settle(engine, model, model, None, Repeats::Refused)
+}
 
 pub(crate) fn sharing<E: SqlEngine>(
     engine: &E,

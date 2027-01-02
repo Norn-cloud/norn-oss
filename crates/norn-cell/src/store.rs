@@ -2382,6 +2382,9 @@ impl<E: SqlEngine> HostStore<E> {
             let sharing = if retained.is_some() {
                 crate::stored_keys::Sharing::new()
             } else {
+                if installation.is_none() {
+                    crate::stored_keys::follow(&self.conn, commit_model, actual_version)?;
+                }
                 crate::stored_keys::sharing(&self.conn, commit_model, effective_batch)?
             };
             let saving_model = match origin {

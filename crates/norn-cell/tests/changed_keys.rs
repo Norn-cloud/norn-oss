@@ -2,9 +2,10 @@ use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use norn_cell::test_door::{TestCommit as _, with_earlier_keys};
+use norn_cell::engine::NativeEngine;
+use norn_cell::test_door::{TestCommit as _, with_earlier_install_checks, with_earlier_keys};
 use norn_cell::{CellError, FactWriteRow, HostStore, Model, StoreOptions, WithoutSights};
-use norn_ir::{ObjectTypeDef, RuntimeValue};
+use norn_ir::{FactChange, ObjectTypeDef, RuntimeValue};
 use serde_json::{Value, json};
 
 use super::builders::{
@@ -106,6 +107,24 @@ impl Rule {
             .any(|(id, row)| self.alike(held, *id, row).len() > 1)
     }
 
+    fn accepts(self, held: &BTreeMap<usize, Row>, rows: &BTreeMap<usize, Row>) -> bool {
+        let mut after = held.clone();
+        if !self.is_shared(held) {
+            return rows.iter().all(|(id, row)| {
+                after.insert(*id, row.clone());
+                self.alike(&after, *id, row).len() <= 1
+            });
+        }
+        after.extend(rows.clone());
+        rows.iter().all(|(id, row)| {
+            let now = self.alike(&after, *id, row).len();
+            let stays = |old: &Row| {
+                self.key(old) == self.key(row) && now <= self.alike(held, *id, old).len()
+            };
+            now <= 1 || held.get(id).is_some_and(stays)
+        })
+    }
+
     fn finds(self, store: &HostStore, held: &BTreeMap<usize, Row>) {
         if self.fields == 0 {
             return;
@@ -115,7 +134,13 @@ impl Rule {
             let asked = asked.map(|at| (FIELDS[at].to_owned(), row[at].clone()));
             let found = store
                 .read()
-                .governed_objects_by_text_key(self.world(*id), SCOPE, FIRM, &asked.collect())
+                .governed_objects_by_text_key(
+                    self.world(*id),
+                    SCOPE,
+                    FIRM,
+                    &asked.collect(),
+                    (None, 256),
+                )
                 .expect("look up");
             let alike = self.alike(held, *id, row).into_iter();
             let wanted = Some(alike.map(|id| format!("p{id}")).collect::<Vec<_>>());
@@ -125,19 +150,50 @@ impl Rule {
     }
 }
 
+fn firm(id: usize, row: &Row, as_fact: bool) -> (Option<FactWriteRow>, Option<FactChange>) {
+    let values = FIELDS
+        .iter()
+        .zip(row)
+        .map(|(field, text)| ((*field).to_owned(), RuntimeValue::from(text.as_str())));
+    let (key, values) = (format!("p{id}"), values.collect::<BTreeMap<_, _>>());
+    if as_fact {
+        let object_type = norn_ir::ObjectTypeName(FIRM.to_owned());
+        return (
+            None,
+            Some(FactChange::Create {
+                object_type,
+                key,
+                values,
+            }),
+        );
+    }
+    (Some(put_row(FIRM, key, values)), None)
+}
+
 fn put(
     store: &mut HostStore,
     at: u64,
-    (world, id): (&str, usize),
-    row: &Row,
+    (world, as_facts): (&str, bool),
+    rows: &BTreeMap<usize, Row>,
 ) -> Result<(), CellError> {
-    let values = FIELDS.iter().zip(row);
-    let values =
-        values.map(|(field, text)| ((*field).to_owned(), RuntimeValue::from(text.as_str())));
-    let row: FactWriteRow = put_row(FIRM, format!("p{id}"), values.collect());
-    store
-        .commit(&world_writes_batch(world, SCOPE, at, vec![row]))
-        .map(|_saved| ())
+    let (writes, facts): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .map(|(id, row)| firm(*id, row, as_facts))
+        .unzip();
+    let writes = writes.into_iter().flatten().collect();
+    let mut batch = world_writes_batch(world, SCOPE, at, writes);
+    batch.facts = facts.into_iter().flatten().collect();
+    store.commit(&batch).map(|_saved| ())
+}
+
+fn drawn_rows(tc: &TestCase, apart: bool) -> BTreeMap<usize, Row> {
+    let (id, other, two) = draw(tc, (0usize..5, 0usize..5, 0u8..2));
+    let ids = [Some(id), (two == 1 && !apart).then_some(other)];
+    let rows = ids.into_iter().flatten().map(|id| {
+        let row = draw(tc, (0u8..3, 0u8..3, 0u8..3));
+        (id, [row.0, row.1, row.2].map(|n| n.to_string()))
+    });
+    rows.collect()
 }
 
 fn restored(types: &[Value; 2], path: &Path, dir: &Path) -> (HostStore, Vec<String>) {
@@ -162,6 +218,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     let path = dir.path().join("cell.sqlite");
     let apart = draw(&tc, 0u8..2) == 1;
     let mut rule = Rule::of(draw(&tc, 0usize..32), apart);
+    let (first, back, reopened) = (rule, draw(&tc, 0u8..2), draw(&tc, 0u8..2));
     let mut store = rule.open(&path);
     rule.install(&mut store, 1).expect("install");
     let mut held: BTreeMap<usize, Row> = BTreeMap::new();
@@ -169,28 +226,30 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     for (step, at) in (0..steps).zip((10_u64..).step_by(10)) {
         let later = at.saturating_add(1);
         if step < earlier {
-            let next = Rule::of(draw(&tc, 0usize..32), apart);
-            let id = draw(&tc, 0usize..5);
-            let row = draw(&tc, (0u8..3, 0u8..3, 0u8..3));
-            let row = [row.0, row.1, row.2].map(|n| n.to_string());
+            let mut next = Rule::of(draw(&tc, 0usize..32), apart);
+            if back == 1 && step.saturating_add(1) == earlier {
+                next = first;
+            }
+            let rows = drawn_rows(&tc, apart);
+            let world = rule.world(rows.keys().next().copied().unwrap_or_default());
             with_earlier_keys(|| {
                 if next.install(&mut store, at).is_ok() {
                     rule = next;
                 }
-                if put(&mut store, later, (rule.world(id), id), &row).is_ok() {
-                    held.insert(id, row);
+                if put(&mut store, later, (world, false), &rows).is_ok() {
+                    held.extend(rows);
                 }
             });
             continue;
         }
-        if step == earlier {
+        if step == earlier && reopened == 1 {
             drop(store);
             store = rule.open(&path);
             rule.finds(&store, &held);
         }
-        let (number, id, row) = draw(&tc, (0usize..32, 0usize..5, (0u8..3, 0u8..3, 0u8..3)));
-        let row = [row.0, row.1, row.2].map(|n| n.to_string());
-        let next = Rule::of(number, apart);
+        let next = Rule::of(draw(&tc, 0usize..32), apart);
+        let rows = drawn_rows(&tc, apart);
+        let world = rule.world(rows.keys().next().copied().unwrap_or_default());
         let changes =
             (next.fields, next.inherited, next.name) != (rule.fields, rule.inherited, rule.name);
         let installed = next.install(&mut store, at);
@@ -203,21 +262,16 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         if installed.is_ok() {
             rule = next;
         }
-        let mut after = held.clone();
-        after.insert(id, row.clone());
-        let saved = put(&mut store, later, (rule.world(id), id), &row);
-        let others = rule.alike(&after, id, &row).len() > 1;
-        let stays = held
-            .get(&id)
-            .is_some_and(|old| rule.key(old) == rule.key(&row));
-        let allowed = !others || stays;
+        let as_facts = draw(&tc, 0u8..2) == 1 && !rows.keys().any(|id| held.contains_key(id));
+        let saved = put(&mut store, later, (world, as_facts), &rows);
+        let allowed = rule.accepts(&held, &rows);
         assert_eq!(
             saved.is_ok(),
             allowed,
-            "{rule:?} {held:?} {row:?} {saved:?}"
+            "{rule:?} {held:?} {rows:?} {saved:?}"
         );
         if allowed {
-            held = after;
+            held.extend(rows);
         } else {
             assert!(matches!(saved, Err(CellError::UniqueConflict)), "{saved:?}");
         }
@@ -238,7 +292,12 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
     assert_eq!(!told.is_empty(), rule.is_shared(&held), "{rule:?} {told:?}");
     rule.finds(&copy, &held);
     for (id, row) in &held {
-        let saved = put(&mut copy, 1_001, ("main", id.saturating_add(90)), row);
+        let saved = put(
+            &mut copy,
+            1_001,
+            ("main", false),
+            &BTreeMap::from([(id.saturating_add(90), row.clone())]),
+        );
         assert_eq!(
             saved.is_ok(),
             rule.fields == 0,
@@ -347,9 +406,12 @@ fn a_store_keeps_exactly_the_link_limits_its_definitions_state(tc: TestCase) {
     assert_eq!(!told.is_empty(), shared, "{limits} {held:?} {told:?}");
 }
 
-fn widened(keyed: bool, inherited: bool) -> [Value; 2] {
+fn widened(keyed: bool, inherited: bool, default: Option<&str>) -> [Value; 2] {
     let one = json!({"id": "one", "type": {"kind": "text"}});
-    let two = json!({"id": "two", "type": {"kind": "text"}, "default": "x"});
+    let mut two = json!({"id": "two", "type": {"kind": "text"}});
+    if let Some(default) = default {
+        two["default"] = json!(default);
+    }
     let mut party = json!({"name": PARTY, "properties": [one]});
     let mut firm = json!({"name": FIRM, "extends": PARTY});
     if keyed {
@@ -375,7 +437,7 @@ fn a_key_over_an_added_field_counts_its_default(tc: TestCase) {
     let held: Vec<&String> = texts.iter().take(count).collect();
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
-    let [before, after] = [false, true].map(|keyed| widened(keyed, inherited == 1));
+    let [before, after] = [false, true].map(|keyed| widened(keyed, inherited == 1, Some("x")));
     let mut store = HostStore::open(&path, model(&before), StoreOptions::default()).expect("open");
     install_types(&mut store, &before, 1).expect("install");
     let rows = held
@@ -395,4 +457,62 @@ fn a_key_over_an_added_field_counts_its_default(tc: TestCase) {
             assert!(matches!(again, Err(CellError::UniqueConflict)), "{again:?}");
         }
     }
+}
+
+#[hegel::test(cases(16))]
+fn an_older_record_without_its_key_field_leaves_the_store_usable(tc: TestCase) {
+    let (inherited, count) = draw(&tc, (0u8..2, 1usize..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let [before, after] = [false, true].map(|keyed| widened(keyed, inherited == 1, None));
+    let mut store = HostStore::open(&path, model(&before), StoreOptions::default()).expect("open");
+    install_types(&mut store, &before, 1).expect("install");
+    let rows = (0..count).map(|id| wide_firm(id, "a", None));
+    store
+        .commit(&writes_batch(SCOPE, 2, rows.collect()))
+        .expect("save");
+    with_earlier_install_checks(|| with_earlier_keys(|| install_types(&mut store, &after, 3)))
+        .expect("install");
+    drop(store);
+    let mut store = HostStore::open(&path, model(&after), StoreOptions::default()).expect("open");
+    let mut save = |at, id| {
+        let row = wide_firm(id, "a", Some("x"));
+        store
+            .commit(&writes_batch(SCOPE, at, vec![row]))
+            .map(|_saved| ())
+    };
+    save(4, 0).expect("save");
+    let again = save(5, 9);
+    assert!(matches!(again, Err(CellError::UniqueConflict)), "{again:?}");
+}
+
+#[hegel::test(cases(16))]
+fn a_repeated_setup_follows_the_definitions_in_force(tc: TestCase) {
+    let (fields, other) = draw(&tc, (1usize..8, 0usize..8));
+    let keyed = Rule::of(fields.saturating_add(8), false);
+    let between = Rule::of(other, false);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let set = artifacts(&keyed.types()).expect("artifacts");
+    let input = install_input(set, format!("{:064x}", 1), json!({}), 1);
+    let setup = || {
+        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+        HostStore::provision_definitions(engine, model(&keyed.types()), &input, SCOPE)
+            .expect("setup")
+    };
+    let [old, new] = ["0", "1"].map(|text| [text; 3].map(str::to_owned));
+    let one = |id: usize, row: &Row| BTreeMap::from([(id, row.clone())]);
+    let mut store = setup();
+    put(&mut store, 2, ("main", false), &one(0, &old)).expect("save");
+    with_earlier_keys(|| {
+        between.install(&mut store, 3).expect("install");
+        put(&mut store, 4, ("main", false), &one(0, &new)).expect("save");
+        keyed.install(&mut store, 5).expect("install");
+    });
+    drop(store);
+    let mut store = setup();
+    keyed.finds(&store, &one(0, &new));
+    let taken = put(&mut store, 6, ("main", false), &one(1, &new));
+    assert!(matches!(taken, Err(CellError::UniqueConflict)), "{taken:?}");
+    put(&mut store, 7, ("main", false), &one(1, &old)).expect("save");
 }

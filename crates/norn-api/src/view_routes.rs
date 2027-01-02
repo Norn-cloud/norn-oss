@@ -877,11 +877,6 @@ fn run_datafusion_view<E: SqlEngine>(
         Ok(true)
     };
     let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;
-    if !scan.exhausted && lookup.is_some() {
-        return Err(Refusal::invalid(
-            "more than one record has this key, so it doesn't name a single row",
-        ));
-    }
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
@@ -972,22 +967,35 @@ impl<E: SqlEngine> Reading<'_, '_, E> {
         scan: &ViewScan,
         labels: &pages::Labels,
         closed: norn_olap_datafusion::v2_view::ClosedParts,
-        snapshot: impl FnOnce(&ViewIrV2, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
+        snapshot: impl Fn(&ViewIrV2, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
     ) -> Result<Read, Refusal> {
-        let mut seen = labels.clone();
-        seen.absorb(&scan.rows);
-        let now = seen.closed(self.view)?;
-        if !self.refuses(&now) {
+        let mut found = None;
+        for (row, (id, _)) in scan.rows.iter().zip(&scan.row_keys) {
+            let row = std::slice::from_ref(row);
+            let mut seen = labels.clone();
+            seen.absorb(row);
+            let now = seen.closed(self.view)?;
+            if self.refuses(&now) {
+                continue;
+            }
             let open = open_columns(self.view, &now);
-            let table = seen.table(&open, &scan.rows, &mut pages::Budget::new())?;
+            let table = seen.table(&open, row, &mut pages::Budget::new())?;
             let page = snapshot(&open, scan.version, table)?;
             let rows = seen.read(&open, &page, self.limit)?;
-            if !rows.is_empty() {
-                let found = scan.row_keys.first().map(|(id, _)| id.clone());
-                return self.answer(seen, now, rows, scan.version, found);
+            if rows.is_empty() {
+                continue;
             }
+            if found.is_some() {
+                return Err(Refusal::invalid(
+                    "more than one record has this key, so it doesn't name a single row",
+                ));
+            }
+            found = Some((seen, now, rows, id.clone()));
         }
-        self.answer(labels.clone(), closed, Vec::new(), scan.version, None)
+        match found {
+            Some((seen, now, rows, id)) => self.answer(seen, now, rows, scan.version, Some(id)),
+            None => self.answer(labels.clone(), closed, Vec::new(), scan.version, None),
+        }
     }
 
     fn small(
@@ -1095,7 +1103,6 @@ fn scan_view_rows<E: SqlEngine>(
     let mut rows = Vec::new();
     let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
-    let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
@@ -1110,6 +1117,7 @@ fn scan_view_rows<E: SqlEngine>(
                         &host.scope().key(),
                         object_type,
                         &request.key,
+                        (cursor.as_deref(), SCAN_BATCH),
                     )
                     .map_err(Refusal::host)?
                     .ok_or_else(|| {
@@ -1129,7 +1137,7 @@ fn scan_view_rows<E: SqlEngine>(
             (Some(current), rev) if *current != rev => *current = None,
             (Some(_), _) => {}
         }
-        let ended = lookup.is_some() || batch.len() < SCAN_BATCH;
+        let ended = batch.len() < SCAN_BATCH;
         if let Some((last, _)) = batch.last() {
             if cursor.as_ref().is_some_and(|id| &last.id <= id) {
                 return Err(crate::object_routes::scan_bound_exceeded());
@@ -1145,7 +1153,7 @@ fn scan_view_rows<E: SqlEngine>(
             };
             row_keys.push((identity.id, values.version));
             rows.push((values.values, Some(markings)));
-            if rows.len() > max {
+            if rows.len() > MAX_QUERY_SCAN {
                 return Ok(ViewScan {
                     rows,
                     row_keys,

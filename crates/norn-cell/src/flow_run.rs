@@ -16,8 +16,6 @@ use crate::read::{
     HostReader, IdPage, ObjectRecord, bounded_binding, decode_row, query_projected, to_u64,
 };
 
-const MOST_ALIKE: usize = 1_000;
-
 macro_rules! grid_dto {
     ($( $(#[derive($($d:path),+)])? $(#[serde($($s:meta),+)])? pub struct $n:ident $(<$lt:lifetime>)? { $( $(#[$fm:meta])* $vis:vis $f:ident : $t:ty ),* $(,)? } )*) => {$(
         $(#[derive($($d),+)])?
@@ -207,6 +205,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         scope: &str,
         object_type: &str,
         fields: &BTreeMap<String, String>,
+        (after, limit): (Option<&str>, usize),
     ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
         if fields.is_empty() {
             return Ok(None);
@@ -248,24 +247,29 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 args.push(SqlValue::from(value.as_str()));
                 let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
             }
-            let _limited = write!(
-                sql,
-                " ORDER BY {} LIMIT {}",
-                quote_identifier(ID_COLUMN),
-                MOST_ALIKE + 1
-            );
-            let found = self.conn.query(&sql, &args)?;
-            if found.len() > MOST_ALIKE {
-                return Err(CellError::OutOfRange("records with one key"));
+            let place = args.len().saturating_add(1);
+            let id = quote_identifier(ID_COLUMN);
+            let _paged = write!(sql, " AND {id}>?{place} ORDER BY {id} LIMIT {limit}");
+            args.push(SqlValue::from(after.unwrap_or_default()));
+            let mut rows = Vec::new();
+            loop {
+                let found = self.conn.query(&sql, &args)?;
+                let ids: Vec<&str> = found
+                    .iter()
+                    .filter_map(|row| match row.as_slice() {
+                        [SqlValue::Text(id)] => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                rows.extend(self.governed_objects(world, object_type, &ids)?);
+                let (Some(last), Some(place)) = (ids.last(), args.last_mut()) else {
+                    break;
+                };
+                if ids.len() < limit || rows.len() >= limit {
+                    break;
+                }
+                *place = SqlValue::from(*last);
             }
-            let ids: Vec<&str> = found
-                .iter()
-                .filter_map(|row| match row.as_slice() {
-                    [SqlValue::Text(id)] => Some(id.as_str()),
-                    _ => None,
-                })
-                .collect();
-            let rows = self.governed_objects(world, object_type, &ids)?;
             if !rows.iter().all(|row| {
                 row.scope == scope
                     && fields.iter().all(|(field, value)| {
